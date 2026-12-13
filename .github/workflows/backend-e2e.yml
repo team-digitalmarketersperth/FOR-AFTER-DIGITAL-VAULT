@@ -98,7 +98,7 @@ jobs:
           cache-dependency-path: for-after-backend/package-lock.json
       # The lockfile is written by npm 11; Node 22's bundled npm 10 resolves a TypeScript peer differently and refuses it.
       - run: npm install -g npm@11.20.0 && npm ci
-      - run: npx prisma migrate deploy
+      - run: npx prisma generate && npx prisma migrate deploy
       - name: Typecheck, unit tests
         run: npx tsc --noEmit -p tsconfig.json && npx vitest run
       - name: Full e2e suite (run ${{ matrix.run }})
