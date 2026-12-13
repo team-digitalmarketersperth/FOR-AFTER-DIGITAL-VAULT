@@ -20,6 +20,7 @@ import {
   AuditActorType,
   AuditEventType,
   type Prisma,
+  SmsDeliveryStatus,
   TrustedContactInvitationStatus as Stored,
 } from '../generated/prisma/client.js';
 import { positiveInt } from '../media/media.service.js';
@@ -52,13 +53,15 @@ export const SEND_FAILED =
   "We couldn't send the invitation just now. Please try again.";
 
 /**
- * What the Customer sees per Trusted Contact. EXPIRED is a PENDING row past
- * expiresAt. NOT_SENT: never sent, the send failed, or the address it was sent
- * to (email or mobile) changed since. Every contact has an email or a mobile
+ * What the Customer sees per Trusted Contact: the delivery and answer state of
+ * the newest invitation, never authority (see declinedRole). EXPIRED is a
+ * PENDING row past expiresAt. SEND_FAILED: the newest send failed (its link was
+ * cancelled at once). NOT_SENT: never sent, or the address it was sent to
+ * (email or mobile) changed since. Every contact has an email or a mobile
  * (CHECK constraint), so one channel is always available.
  */
 export type InvitationState =
-  'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED' | 'NOT_SENT';
+  'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED' | 'NOT_SENT' | 'SEND_FAILED';
 
 /** What the invitee sees on the invitation page. CANCELLED: no longer valid. */
 export type InvitationView = {
@@ -78,6 +81,7 @@ export const latestInvitation = {
     expiresAt: true,
     acceptedAt: true,
     createdAt: true,
+    smsDelivery: true,
   },
 } satisfies Prisma.TrustedContact$invitationsArgs;
 
@@ -88,9 +92,19 @@ type InvitationRow = {
   expiresAt: Date;
   acceptedAt?: Date | null;
   createdAt: Date;
+  smsDelivery?: SmsDeliveryStatus | null;
+};
+
+/** Twilio MessageStatus → what the Customer is told. Unknown values are ignored (null). */
+export const smsDeliveryFrom = (status: string): SmsDeliveryStatus | null => {
+  if (['queued', 'accepted', 'scheduled', 'sending', 'sent'].includes(status)) return SmsDeliveryStatus.PENDING;
+  if (status === 'delivered') return SmsDeliveryStatus.DELIVERED;
+  if (['undelivered', 'failed', 'canceled'].includes(status)) return SmsDeliveryStatus.FAILED;
+  return null;
 };
 
 type ContactAddresses = { email: string | null; mobile: string | null };
+type ContactConsent = ContactAddresses & { declinedAt: Date | null };
 
 /** The link still points at the contact's current address for its channel. */
 const sentToCurrent = (
@@ -101,6 +115,19 @@ const sentToCurrent = (
     ? row.mobile === contact.mobile
     : row.emailNormalized === contact.email;
 
+/**
+ * PROD-001 with the approved consent rules (Step 1): the person declined this
+ * Customer relationship and has not since accepted an invitation issued after
+ * that decline (TrustedContact.declinedAt, set and cleared only by respond()).
+ * A resend, a failed send or an edited email/mobile changes nothing. Such a
+ * relationship authorizes nothing: no sign-in, portal read, report, evidence
+ * or confirmation weight. Never-declined relationships keep the V1 rule:
+ * never invited, pending, expired and accepted are eligible. Per relationship:
+ * declining one Customer revokes nothing for another.
+ */
+export const declinedRole = (contact: { declinedAt: Date | null }) =>
+  contact.declinedAt !== null;
+
 export const invitationState = (
   contact: ContactAddresses,
   latest: InvitationRow | undefined,
@@ -109,19 +136,33 @@ export const invitationState = (
   status: InvitationState;
   sentAt: Date | null;
   channel: InvitationChannel | null;
+  /**
+   * SMS only (null for email): PENDING until Twilio reports delivered or failed. Twilio accepting the text is PENDING,
+   * and so is any text sent without a status callback (delivery not confirmed).
+   */
+  delivery: SmsDeliveryStatus | null;
 } => {
-  if (
-    !latest ||
-    latest.status === Stored.CANCELLED ||
-    !sentToCurrent(contact, latest)
-  ) {
-    return { status: 'NOT_SENT', sentAt: null, channel: null };
+  if (!latest || !sentToCurrent(contact, latest)) {
+    return { status: 'NOT_SENT', sentAt: null, channel: null, delivery: null };
   }
+  const channel = latest.mobile ? 'SMS' : 'EMAIL';
+  // The newest link is only ever CANCELLED by its own failed send (a newer send
+  // supersedes older ones; a removed contact is not listed).
+  if (latest.status === Stored.CANCELLED) {
+    return { status: 'SEND_FAILED', sentAt: null, channel, delivery: null };
+  }
+  const delivery = latest.mobile ? (latest.smsDelivery ?? SmsDeliveryStatus.PENDING) : null;
   const expired = latest.status === Stored.PENDING && latest.expiresAt <= now;
+  // A text the carrier couldn't deliver, still unanswered, is a failed send for the Customer (send it again). Only
+  // delivery: an accepted or declined answer always stands, and nothing here grants or restores authority.
+  if (latest.status === Stored.PENDING && !expired && delivery === SmsDeliveryStatus.FAILED) {
+    return { status: 'SEND_FAILED', sentAt: latest.createdAt, channel, delivery };
+  }
   return {
     status: expired ? 'EXPIRED' : latest.status,
     sentAt: latest.createdAt,
-    channel: latest.mobile ? 'SMS' : 'EMAIL',
+    channel,
+    delivery,
   };
 };
 
@@ -136,30 +177,49 @@ export const invitationState = (
 export type ReadinessStatus = 'READY' | 'INVITATION_PENDING' | 'INVITATION_EXPIRED' | 'ACTION_NEEDED';
 export type TrustedContactReadiness = {
   status: ReadinessStatus;
-  /** ACTION_NEEDED only: nothing (successfully) sent, or declined. */
-  reason: 'NOT_SENT' | 'DECLINED' | null;
+  /**
+   * Why it is not READY. DECLINED: this person refused and has not accepted a
+   * newer invitation, whatever the delivery state of a resend (status says
+   * that: INVITATION_PENDING = awaiting their answer). SEND_FAILED: the newest
+   * send failed. NOT_SENT: nothing reached their current address.
+   */
+  reason: 'NOT_SENT' | 'SEND_FAILED' | 'DECLINED' | null;
+  /** Authority, separate from delivery: false while a decline stands. */
+  canAct: boolean;
   invitationSentAt: Date | null;
   invitationAcceptedAt: Date | null;
 };
 
 export const trustedContactReadiness = (
-  contact: ContactAddresses,
+  contact: ContactConsent,
   latest: InvitationRow | undefined,
   now = new Date(),
 ): TrustedContactReadiness => {
   const { status, sentAt } = invitationState(contact, latest, now);
-  const base = { invitationSentAt: sentAt, invitationAcceptedAt: null, reason: null };
+  const declined = declinedRole(contact);
+  const base = {
+    invitationSentAt: sentAt,
+    invitationAcceptedAt: null,
+    reason: declined ? ('DECLINED' as const) : null,
+    canAct: !declined,
+  };
   switch (status) {
     case 'ACCEPTED':
-      return { ...base, status: 'READY', invitationAcceptedAt: latest?.acceptedAt ?? null };
+      // An acceptance after the decline cleared it, so a standing decline here
+      // means the address changed back to one that accepted before: not ready.
+      return declined
+        ? { ...base, status: 'ACTION_NEEDED' }
+        : { ...base, status: 'READY', invitationAcceptedAt: latest?.acceptedAt ?? null };
     case 'PENDING':
       return { ...base, status: 'INVITATION_PENDING' };
     case 'EXPIRED':
       return { ...base, status: 'INVITATION_EXPIRED' };
     case 'DECLINED':
       return { ...base, status: 'ACTION_NEEDED', reason: 'DECLINED' };
+    case 'SEND_FAILED':
+      return { ...base, status: 'ACTION_NEEDED', reason: base.reason ?? 'SEND_FAILED' };
     case 'NOT_SENT':
-      return { ...base, status: 'ACTION_NEEDED', reason: 'NOT_SENT' };
+      return { ...base, status: 'ACTION_NEEDED', reason: base.reason ?? 'NOT_SENT' };
   }
 };
 
@@ -296,14 +356,27 @@ export class TrustedContactInvitationsService {
     const { appBaseUrl } = this.emailConfig.settings;
     try {
       if (issued.mobile) {
-        await this.sms.send({
+        const sent = await this.sms.send({
           to: issued.mobile,
           body: trustedContactInvitationSms(
             appBaseUrl,
             issued.token,
             this.ttlSeconds,
           ),
+          ref: issued.id,
         });
+        // Accepted by Twilio: PENDING, never DELIVERED. A callback that already arrived (it can beat this write)
+        // is kept: only a row with no delivery state yet is set.
+        if (sent?.sid) {
+          await this.prisma.trustedContactInvitation
+            .updateMany({
+              where: { id: issued.id, smsDelivery: null },
+              data: { smsSid: sent.sid, smsDelivery: SmsDeliveryStatus.PENDING, smsDeliveryAt: new Date() },
+            })
+            .catch((err: unknown) =>
+              this.logger.warn(`trusted_contact_sms_sid_not_recorded (code: ${errorCode(err)})`),
+            );
+        }
       } else {
         await this.email.send({
           kind: 'trusted-contact-invitation',
@@ -332,6 +405,44 @@ export class TrustedContactInvitationsService {
       `trusted_contact_invitation_sent trusted_contact ${trustedContactId} channel ${channel} ${issued.mobile ? maskMobile(issued.mobile) : maskEmail(issued.emailNormalized!)}`,
     );
     return true;
+  }
+
+  /**
+   * Twilio's status callback, after the controller checked its signature. Ownership: `ref` must be one of our SMS
+   * invitations, and its stored message id (when known) must equal this one. Only moves PENDING → DELIVERED/FAILED
+   * (or sets the first state): duplicates, late intermediate statuses and a second final status change nothing.
+   * Touches delivery fields only. Returns whether anything changed; unknown or mismatched callbacks are ignored.
+   */
+  async recordSmsStatus(input: { ref: string; messageSid: string; status: string; errorCode?: string }) {
+    const delivery = smsDeliveryFrom(input.status);
+    if (!delivery || !/^[0-9a-f-]{36}$/i.test(input.ref) || !/^(SM|MM)[0-9a-f]{32}$/i.test(input.messageSid)) {
+      return false;
+    }
+    const final = delivery !== SmsDeliveryStatus.PENDING;
+    const { count } = await this.prisma.trustedContactInvitation.updateMany({
+      where: {
+        id: input.ref,
+        mobile: { not: null },
+        OR: [{ smsSid: null }, { smsSid: input.messageSid }],
+        // PENDING may only fill an empty state; a final state may only replace an empty or PENDING one.
+        ...(final
+          ? { AND: [{ OR: [{ smsDelivery: null }, { smsDelivery: SmsDeliveryStatus.PENDING }] }] }
+          : { smsDelivery: null }),
+      },
+      data: {
+        smsSid: input.messageSid,
+        smsDelivery: delivery,
+        smsDeliveryAt: new Date(),
+        smsErrorCode:
+          delivery === SmsDeliveryStatus.FAILED && input.errorCode && /^\d{1,6}$/.test(input.errorCode)
+            ? input.errorCode
+            : null,
+      },
+    });
+    if (count) {
+      this.logger.log(`trusted_contact_sms_delivery invitation ${input.ref} ${delivery}${input.errorCode && final ? ` (code: ${input.errorCode})` : ''}`);
+    }
+    return count > 0;
   }
 
   /** Invitee: what the link is for. Unknown token → 404. */
@@ -395,6 +506,11 @@ export class TrustedContactInvitationsService {
         },
       });
       if (!row) throw new NotFoundException(INVITATION_NOT_FOUND);
+      // Same Customer lock as send and death reports (User, then children): a
+      // decline commits wholly before or after a report's eligibility check
+      // and confirmation sizing, never in between.
+      await tx.$queryRaw`SELECT u.id FROM "User" u JOIN "TrustedContact" t ON t."ownerUserId" = u.id
+        WHERE t.id = ${row.trustedContactId}::uuid FOR UPDATE OF u`;
       const { count } = await tx.trustedContactInvitation.updateMany({
         where: {
           id: row.id,
@@ -414,6 +530,16 @@ export class TrustedContactInvitationsService {
             : { status: Stored.DECLINED, declinedAt: now },
       });
       if (!count) return null;
+      // The relationship's consent, under the same Customer lock: a decline
+      // stands until this person accepts an invitation issued after it. That
+      // holds without comparing clocks: send() cancels every PENDING row under
+      // this lock, so at most one is ever PENDING, and a decline answers it.
+      // Any PENDING row accepted here was therefore created after the last
+      // decline (a link to a former address never matches the current one).
+      await tx.trustedContact.update({
+        where: { id: row.trustedContactId },
+        data: { declinedAt: answer === 'DECLINED' ? now : null, declinedAtEstimated: false },
+      });
       await writeAuditLog(tx, {
         eventType:
           answer === 'ACCEPTED'

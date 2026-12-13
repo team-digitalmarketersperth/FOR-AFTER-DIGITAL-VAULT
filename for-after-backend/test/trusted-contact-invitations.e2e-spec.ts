@@ -9,6 +9,7 @@ import { FakeEmailProvider } from './fake-email.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { EmailProvider } from '../src/email/email-provider.js';
+import { revisionOf } from './revision.js';
 // MessagesModule only for the 401 check with a Trusted Contact session.
 import { MessagesModule } from '../src/messages/messages.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
@@ -19,6 +20,7 @@ import { SmsVerification } from '../src/sms/sms-verification.js';
 import { TrustedContactAuthModule } from '../src/trusted-contact-auth/trusted-contact-auth.module.js';
 import { TrustedContactPortalModule } from '../src/trusted-contact-portal/trusted-contact-portal.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 10 end to end: the two-contact maximum (incl. concurrent creates) and
 // email invitations through the real API, PostgreSQL and Redis. Emails land in
@@ -127,7 +129,7 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
           firstName: email.split('.')[1],
           lastName: 'Test',
         })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     [lisa, john, nora] = await Promise.all([LISA, JOHN, NORA].map(signIn));
   });
@@ -174,7 +176,7 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
     it('removing one (soft delete) frees a place; edits stay possible at the limit', async () => {
       await john
         .patch(api(`/trusted-contacts/${ids[0]}`))
-        .send({ relationship: 'Friend' })
+        .send({ baseRevision: await revisionOf(`/trusted-contacts/${ids[0]}`), relationship: 'Friend' })
         .expect(200);
       await john.delete(api(`/trusted-contacts/${ids[0]}`)).expect(204);
       await add(john, { firstName: 'D', mobile: '+61400000004' }).expect(201);
@@ -226,6 +228,7 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
         status: 'PENDING',
         sentAt: expect.any(String),
         channel: 'EMAIL',
+        delivery: null,
       });
 
       const mails = inbox.to(DAVID, 'trusted-contact-invitation');
@@ -424,12 +427,13 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
       const token = tokenFor(FRED);
       const res = await lisa
         .patch(api(`/trusted-contacts/${fredId}`))
-        .send({ email: at('inv.fred2') })
+        .send({ baseRevision: await revisionOf(`/trusted-contacts/${fredId}`), email: at('inv.fred2') })
         .expect(200);
       expect(res.body.invitation).toEqual({
         status: 'NOT_SENT',
         sentAt: null,
         channel: null,
+        delivery: null,
       });
       expect((await invitation('accept', token).expect(200)).body.status).toBe(
         'CANCELLED',
@@ -468,8 +472,9 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
       await lisa
         .post(api(`/trusted-contacts/${sarah.id}/invitation`))
         .expect(503);
+      // Step 1: a failed send is its own state (not "never sent").
       expect((await contact(lisa, sarah.id)).invitation.status).toBe(
-        'NOT_SENT',
+        'SEND_FAILED',
       );
     });
 
@@ -483,6 +488,7 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
         status: 'NOT_SENT',
         sentAt: null,
         channel: null,
+        delivery: null,
       });
       const refused = await lisa
         .post(api(`/trusted-contacts/${res.body.id}/invitation`))
@@ -522,7 +528,7 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
         await http()
           .post(api('/auth/register'))
           .send({ email, password, firstName: 'owen', lastName: 'Test' })
-          .expect(201);
+          .expect(202).then(() => verifyEmail(email));
       }
       owen = await signIn(OWEN);
     });
@@ -540,6 +546,7 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
         status: 'PENDING',
         sentAt: expect.any(String),
         channel: 'SMS',
+        delivery: 'PENDING',
       });
       expect(res.body.readiness.status).toBe('INVITATION_PENDING');
       const [text] = texts.filter((t) => t.to === MO);
@@ -600,16 +607,16 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
 
       const changed = await owen
         .patch(api(`/trusted-contacts/${both.id}`))
-        .send({ mobile: '+61400000303' })
+        .send({ baseRevision: await revisionOf(`/trusted-contacts/${both.id}`), mobile: '+61400000303' })
         .expect(200);
-      expect(changed.body.invitation).toEqual({ status: 'NOT_SENT', sentAt: null, channel: null });
+      expect(changed.body.invitation).toEqual({ status: 'NOT_SENT', sentAt: null, channel: null, delivery: null });
       expect((await invitation('view', smsToken).expect(200)).body.status).toBe('CANCELLED');
       expect((await invitation('accept', smsToken).expect(200)).body.status).toBe('CANCELLED');
 
       // Changing the email does not disturb a live SMS link.
       await sendBy(owen, both.id, 'SMS').expect(200);
       const fresh = smsTokenFor('+61400000303');
-      await owen.patch(api(`/trusted-contacts/${both.id}`)).send({ email: at('inv.bo2') }).expect(200);
+      await owen.patch(api(`/trusted-contacts/${both.id}`)).send({ baseRevision: await revisionOf(`/trusted-contacts/${both.id}`), email: at('inv.bo2') }).expect(200);
       expect((await invitation('accept', fresh).expect(200)).body.status).toBe('ACCEPTED');
       expect((await contact(owen, both.id)).readiness.status).toBe('READY');
       await owen.delete(api(`/trusted-contacts/${both.id}`)).expect(204);
@@ -662,7 +669,7 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
       const res = await sendBy(owen, id, 'SMS').expect(503);
       expect(res.body.message).toBe("We couldn't send the invitation just now. Please try again.");
       expect(JSON.stringify(res.body)).not.toMatch(/twilio|30003/i);
-      expect((await contact(owen, id)).invitation.status).toBe('NOT_SENT');
+      expect((await contact(owen, id)).invitation.status).toBe('SEND_FAILED');
       const row = await prisma.trustedContactInvitation.findFirstOrThrow({ where: { trustedContactId: id } });
       expect(row.status).toBe('CANCELLED');
       await owen.delete(api(`/trusted-contacts/${id}`)).expect(204);
@@ -718,6 +725,7 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
       expect(created.body.readiness).toEqual({
         status: 'INVITATION_PENDING',
         reason: null,
+        canAct: true,
         invitationSentAt: expect.any(String),
         invitationAcceptedAt: null,
       });
@@ -761,10 +769,10 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
     });
 
     it('changing a READY contact’s email resets readiness (never stale)', async () => {
-      const res = await rita.patch(api(`/trusted-contacts/${firstId}`)).send({ email: at('inv.rita.tc1b') }).expect(200);
+      const res = await rita.patch(api(`/trusted-contacts/${firstId}`)).send({ baseRevision: await revisionOf(`/trusted-contacts/${firstId}`), email: at('inv.rita.tc1b') }).expect(200);
       expect(res.body.readiness).toMatchObject({ status: 'ACTION_NEEDED', reason: 'NOT_SENT', invitationAcceptedAt: null });
       // Back to the old address: the earlier acceptance was for that address, so it counts again.
-      const back = await rita.patch(api(`/trusted-contacts/${firstId}`)).send({ email: at('inv.rita.tc1') }).expect(200);
+      const back = await rita.patch(api(`/trusted-contacts/${firstId}`)).send({ baseRevision: await revisionOf(`/trusted-contacts/${firstId}`), email: at('inv.rita.tc1') }).expect(200);
       expect(back.body.readiness.status).toBe('READY');
     });
 
@@ -796,9 +804,9 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
       // Exactly these fields: nothing about the report, its case, evidence, OTP, tokens or sessions.
       for (const row of await list()) {
         expect(Object.keys(row).sort()).toEqual(
-          ['createdAt', 'email', 'firstName', 'id', 'invitation', 'lastName', 'mobile', 'readiness', 'relationship', 'updatedAt'],
+          ['createdAt', 'email', 'firstName', 'id', 'invitation', 'lastName', 'mobile', 'readiness', 'relationship', 'revision', 'updatedAt'], // revision: Readiness S2-004 (an integer only)
         );
-        expect(Object.keys(row.readiness).sort()).toEqual(['invitationAcceptedAt', 'invitationSentAt', 'reason', 'status']);
+        expect(Object.keys(row.readiness).sort()).toEqual(['canAct', 'invitationAcceptedAt', 'invitationSentAt', 'reason', 'status']);
       }
       // Reporting doesn't change setup readiness.
       expect((await readinessOf(firstId)).status).toBe('READY');

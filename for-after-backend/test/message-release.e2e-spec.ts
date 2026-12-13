@@ -9,6 +9,7 @@ import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MediaModule } from '../src/media/media.module.js';
 import { MediaStorage } from '../src/media/storage/media-storage.service.js';
+import { AttentionModule } from '../src/attention/attention.module.js';
 import { releaseJobId } from '../src/message-release/message-release-queue.service.js';
 import { MessageReleaseReconciler } from '../src/message-release/message-release-reconciler.service.js';
 import { MessageReleaseService } from '../src/message-release/message-release.service.js';
@@ -18,6 +19,8 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
+import { revisionOf } from './revision.js';
 
 // Real HTTP, sessions (MemoryStore), PostgreSQL, local Redis (REDIS_URL) and a
 // real BullMQ worker on a queue used only by this run. Object storage is
@@ -81,6 +84,7 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
         RecipientsModule,
         MessagesModule,
         MessageSchedulesModule,
+        AttentionModule,
         MediaModule,
       ],
     })
@@ -98,7 +102,7 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
     await request(app.getHttpServer())
       .post('/api/v1/auth/register')
       .send({ email: emails[0], password, firstName: 'Lisa', lastName: 'Test' })
-      .expect(201);
+      .expect(202).then(() => verifyEmail(emails[0]));
     lisa = request.agent(app.getHttpServer());
     await lisa
       .post('/api/v1/auth/login')
@@ -166,7 +170,7 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
     }).expect(201);
     await waitFor(async () => (await statusOf(id)) === 'RELEASED');
     const msg = `/api/v1/messages/${id}`;
-    await lisa.patch(msg).send({ title: 'Changed' }).expect(409);
+    await lisa.patch(msg).send({ baseRevision: await revisionOf(msg), title: 'Changed' }).expect(409);
     await lisa.delete(msg).expect(409);
     await lisa
       .post(`${msg}/media/upload-url`)
@@ -195,7 +199,7 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
     const id = await addMessage();
     await lisa
       .patch(`/api/v1/messages/${id}`)
-      .send({ status: 'RELEASED' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), status: 'RELEASED' })
       .expect(400);
     for (const extra of [
       { releasedAt: new Date().toISOString() },
@@ -332,6 +336,36 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
     await waitFor(async () => (await jobState(id)) === 'completed');
     expect(await statusOf(id)).toBe('SCHEDULED');
     expect(await releases(id)).toEqual([]);
+
+    // Readiness S2-005: the block is recorded, so reconciliation no longer re-queues it every run.
+    const blocked = await prisma.messageSchedule.findUniqueOrThrow({ where: { messageId: id } });
+    expect(blocked.releaseBlockedReason).toBe('NO_LIVE_RECIPIENTS');
+    expect(blocked.releaseBlockedAt).toBeInstanceOf(Date);
+    await queue.remove(releaseJobId(id));
+    await app.get(MessageReleaseReconciler).reconcile();
+    expect(await jobState(id)).toBeUndefined();
+    // The Customer sees it (high priority) without any content or names.
+    const attention = (await lisa.get('/api/v1/users/me/attention').expect(200)).body as { items: { key: string; priority: string }[] };
+    expect(attention.items).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'MESSAGES_NO_RECIPIENTS', priority: 'HIGH' })]));
+    // The fix: unschedule (deletes the schedule and its block), add someone, schedule again → released.
+    await lisa.delete(`/api/v1/messages/${id}/schedule`).expect(204);
+    const kim = (await lisa.post('/api/v1/recipients').send({ firstName: 'Kim' }).expect(201)).body.id;
+    const m = (await lisa.get(`/api/v1/messages/${id}`).expect(200)).body;
+    await lisa.patch(`/api/v1/messages/${id}`).send({ baseRevision: m.revision, recipientIds: [kim] }).expect(200);
+    await schedule(id, { triggerType: 'FIXED_DATE', scheduledFor: inSeconds(2).toISOString() }).expect(201);
+    expect((await prisma.messageSchedule.findUniqueOrThrow({ where: { messageId: id } })).releaseBlockedAt).toBeNull();
+    await waitFor(async () => (await statusOf(id)) === 'RELEASED');
+    expect(await releases(id)).toHaveLength(1);
+  }, 45_000);
+
+  it('Readiness S2-005: a blocked schedule is cleared by a reschedule (PATCH) and evaluated again', async () => {
+    const id = await addMessage();
+    await schedule(id, { triggerType: 'FIXED_DATE', scheduledFor: inSeconds(3600).toISOString() }).expect(201);
+    // Simulate an earlier block on this schedule (the worker's write), then reschedule.
+    await prisma.messageSchedule.update({ where: { messageId: id }, data: { releaseBlockedAt: new Date(), releaseBlockedReason: 'NO_LIVE_RECIPIENTS' } });
+    const res = await lisa.patch(`/api/v1/messages/${id}/schedule`).send({ scheduledFor: inSeconds(2).toISOString() }).expect(200);
+    expect(res.body.schedule ?? res.body).toMatchObject({ releaseBlockedAt: null, releaseBlockedReason: null });
+    await waitFor(async () => (await statusOf(id)) === 'RELEASED');
   }, 30_000);
 
   // Phase 18: every grant this suite released carries its sender's display

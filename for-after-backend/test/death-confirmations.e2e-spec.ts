@@ -5,6 +5,7 @@ import { ThrottlerGuard } from '@nestjs/throttler';
 import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
+import { revisionOf } from './revision.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
@@ -37,6 +38,7 @@ import { TrustedContactOtpDelivery } from '../src/trusted-contact-auth/trusted-c
 import { TrustedContactPortalModule } from '../src/trusted-contact-portal/trusted-contact-portal.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 19B end to end: real HTTP, guards, PostgreSQL, Redis, the safeguard
 // worker (2 s) and the release queue; notices, OTPs, storage and the scanner
@@ -198,7 +200,7 @@ describe('Death verification confirmations (e2e)', () => {
     deathQueue = new Queue(deathQueueName, { connection: { url: process.env.REDIS_URL! } });
 
     for (const [key, email] of Object.entries(users)) {
-      await http().post(api('/auth/register')).send({ email, password, firstName: key, lastName: 'Test' }).expect(201);
+      await http().post(api('/auth/register')).send({ email, password, firstName: key, lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
     }
     await prisma.user.update({ where: { email: users.admin }, data: { role: 'ADMIN' } });
     for (const [key, email] of Object.entries(users)) {
@@ -356,7 +358,7 @@ describe('Death verification confirmations (e2e)', () => {
     const kase = await caseOf(users.dee);
     expect(kase.requiredConfirmations).toBe(2);
     // The Customer changes the second row to David's address (different case).
-    await agents.dee.patch(api(`/trusted-contacts/${tc['dee:Sarah']}`)).send({ email: DAVID.toUpperCase() }).expect(200);
+    await agents.dee.patch(api(`/trusted-contacts/${tc['dee:Sarah']}`)).send({ baseRevision: await revisionOf(`/trusted-contacts/${tc['dee:Sarah']}`), email: DAVID.toUpperCase() }).expect(200);
     expect((await caseOf(users.dee)).requiredConfirmations).toBe(2);
     // David now reaches the account through both rows and files a second report.
     await report(agents.david, tc['dee:Sarah']).expect(201);
@@ -403,7 +405,7 @@ describe('Death verification confirmations (e2e)', () => {
     it('two contacts reporting at once: one case, two reports, sized 2; one contact twice: one report', async () => {
       // A fresh Customer with two contacts.
       const email = at('cf.jo');
-      await http().post(api('/auth/register')).send({ email, password, firstName: 'jo', lastName: 'Test' }).expect(201);
+      await http().post(api('/auth/register')).send({ email, password, firstName: 'jo', lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
       users['jo' as Customer] = email;
       const jo = request.agent(app.getHttpServer());
       await jo.post(api('/auth/login')).send({ email, password }).expect(200);
@@ -420,7 +422,7 @@ describe('Death verification confirmations (e2e)', () => {
 
     it('verify racing the second report never verifies on a stale count', async () => {
       const email = at('cf.kai');
-      await http().post(api('/auth/register')).send({ email, password, firstName: 'kai', lastName: 'Test' }).expect(201);
+      await http().post(api('/auth/register')).send({ email, password, firstName: 'kai', lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
       users['kai' as Customer] = email;
       const kai = request.agent(app.getHttpServer());
       await kai.post(api('/auth/login')).send({ email, password }).expect(200);
@@ -476,7 +478,7 @@ describe('Death verification confirmations (e2e)', () => {
   describe('authorization', () => {
     it('a report cannot carry requiredConfirmations or other injected fields', async () => {
       const email = at('cf.lu');
-      await http().post(api('/auth/register')).send({ email, password, firstName: 'lu', lastName: 'Test' }).expect(201);
+      await http().post(api('/auth/register')).send({ email, password, firstName: 'lu', lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
       users['lu' as Customer] = email;
       const lu = request.agent(app.getHttpServer());
       await lu.post(api('/auth/login')).send({ email, password }).expect(200);

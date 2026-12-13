@@ -5,12 +5,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  type OnApplicationBootstrap,
+  type OnModuleDestroy,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type Stripe from 'stripe';
 import { paginate, writeAuditLog, type AuditActor } from '../audit/audit-log.service.js';
-import { AuditActorType, AuditEventType, type PaidTier, Prisma, UserRole } from '../generated/prisma/client.js';
+import { AuditActorType, AuditEventType, CheckoutAttemptStatus, type PaidTier, Prisma, UserRole } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   ACCESS_STATES,
@@ -46,6 +48,27 @@ export const NOT_AVAILABLE = 'Plans and free trials aren’t available yet.';
 const isUniqueViolation = (err: unknown) => err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 const stripeId = (v: unknown) => (typeof v === 'string' ? v : v && typeof v === 'object' && typeof (v as { id?: unknown }).id === 'string' ? (v as { id: string }).id : null);
 type BillingAccount = Prisma.BillingAccountGetPayload<object>;
+type CheckoutAttempt = Prisma.CheckoutAttemptGetPayload<object>;
+
+const ALREADY_SUBSCRIBED = 'You already have a subscription. Manage it from your plan page.';
+// The refusal-time sync failed: the plan page may not show the subscription (or Manage billing) yet. No control promised.
+export const SUBSCRIPTION_CONFIRMING =
+  'You already have a subscription. It can take a few minutes to appear on your plan page; if it doesn’t, contact support.';
+export const PAYMENT_CONFIRMING = 'Your payment is being confirmed. Your plan page will update shortly.';
+const CHECKOUT_UNAVAILABLE = 'Checkout isn’t available right now. Please try again.';
+export const CHECKOUT_BUSY = 'Checkout is already being prepared. Please try again in a moment.';
+const ACTIVE_ATTEMPT = [CheckoutAttemptStatus.PENDING, CheckoutAttemptStatus.OPEN];
+// Stripe accepts 30 minutes to 24 hours. Short keeps the payable window of an abandoned tab small.
+const CHECKOUT_TTL_MS = 60 * 60 * 1000;
+// A PENDING attempt this young may still be inside its own create call (Stripe timeout 20 s, one retry).
+const IN_FLIGHT_MS = 60 * 1000;
+// An open session with less time than this left is expired and replaced rather than handed out.
+const MIN_REMAINING_MS = 10 * 60 * 1000;
+// Past expires_at Stripe refuses payment (sandbox: /confirm 400 seconds after it) and marks the session expired; this
+// margin covers its expiry sweep and clock skew before an OPEN attempt is read back to record its real outcome.
+const SETTLE_AFTER_EXPIRY_MS = 5 * 60 * 1000;
+/** Stripe statuses that can still charge or become active. canceled and incomplete_expired are final. */
+export const isLiveSubscription = (status: string) => status !== 'canceled' && status !== 'incomplete_expired';
 
 const billingSelect = {
   id: true,
@@ -63,6 +86,7 @@ const billingSelect = {
       cancelAtPeriodEnd: true,
       currentPeriodEnd: true,
       stripeSubscriptionId: true,
+      additionalSubscriptionIds: true,
       syncedAt: true,
     },
   },
@@ -75,11 +99,13 @@ const SYNC_ATTEMPTS = 3;
 class SyncConflict extends Error {}
 
 @Injectable()
-export class BillingService {
+export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(BillingService.name);
   readonly policy: BillingPolicy;
   private readonly prices: PriceCatalog;
   private readonly appUrl: string;
+  private readonly reconcileMs: number;
+  private timer?: NodeJS.Timeout;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -96,6 +122,80 @@ export class BillingService {
     this.prices = PriceCatalog.fromConfig((key) => config.get<string>(key));
     // Fixed return URLs on the app's own origin; never from the request.
     this.appUrl = (config.get<string>('FRONTEND_URL') ?? '').split(',')[0]!.trim().replace(/\/$/, '');
+    // 0 turns the periodic run off (automated tests share one database).
+    const seconds = Number(config.get('BILLING_CHECKOUT_RECONCILE_INTERVAL_SECONDS') ?? 60);
+    if (!Number.isInteger(seconds) || seconds < 0) {
+      throw new Error('BILLING_CHECKOUT_RECONCILE_INTERVAL_SECONDS must be a whole number (0 = off).');
+    }
+    this.reconcileMs = seconds * 1000;
+  }
+
+  // Same pattern as the media cleanup: a tick only re-reads PostgreSQL and Stripe, so a missed one loses nothing.
+  onApplicationBootstrap(): void {
+    if (!this.reconcileMs || !this.policy.enabled || !this.stripe.configured) return;
+    this.timer = setInterval(() => void this.reconcileOpenCheckouts().catch(() => undefined), this.reconcileMs);
+    this.timer.unref();
+  }
+
+  onModuleDestroy(): void {
+    clearInterval(this.timer);
+  }
+
+  /**
+   * An open session whose expiry failed stays payable at Stripe until its 60-minute expiry, and a refusal only retries
+   * it when that Customer asks again. Here every OPEN attempt is re-checked against Stripe: a customer who already holds
+   * a live subscription has it synced and the session expired (same path as a refusal). Stripe unreachable: retried
+   * next tick. Several API instances may run this at once: expiry and the versioned sync are both idempotent.
+   * shortcut: 100 attempts and one Stripe read each per tick; batch or page if open checkouts ever reach that.
+   */
+  async reconcileOpenCheckouts() {
+    const open = await this.prisma.checkoutAttempt.findMany({
+      // Past expiresAt (the session's own expires_at) Stripe refuses payment: nothing to close, so no Stripe read.
+      where: { status: CheckoutAttemptStatus.OPEN, stripeSessionId: { not: null }, expiresAt: { gt: new Date() } },
+      select: { userId: true, user: { select: { billingAccount: true } } },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+    });
+    for (const { userId, user } of open) {
+      const account = user.billingAccount;
+      if (!account || account.livemode !== this.stripe.livemode) continue;
+      await this.refuseIfStripeHolds(userId, account).catch((err: unknown) => {
+        if (!(err instanceof ConflictException)) this.logger.warn(`billing_checkout_reconcile_unavailable user ${userId}`);
+      });
+    }
+    await this.settleExpiredAttempts();
+  }
+
+  /**
+   * An attempt still OPEN well past its expires_at missed its webhook: nothing is payable any more, but its outcome is
+   * unknown here (a payment accepted just before expiry completes the session). Read it back and record what Stripe
+   * says; a completed one also has its subscription synced, so a lost webhook never leaves a payer without their plan.
+   * Still open, or Stripe unreachable: left OPEN (counted on the admin page) and read again next tick.
+   */
+  private async settleExpiredAttempts(now = new Date()) {
+    const stale = await this.prisma.checkoutAttempt.findMany({
+      where: {
+        status: CheckoutAttemptStatus.OPEN,
+        stripeSessionId: { not: null },
+        expiresAt: { lte: new Date(now.getTime() - SETTLE_AFTER_EXPIRY_MS) },
+        user: { billingAccount: { livemode: this.stripe.livemode } },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+    });
+    for (const attempt of stale) {
+      try {
+        const session = await this.stripe.retrieveCheckout(attempt.stripeSessionId!);
+        if (session.status === 'expired') await this.finish(attempt, CheckoutAttemptStatus.EXPIRED);
+        else if (session.status === 'complete') {
+          await this.finish(attempt, CheckoutAttemptStatus.COMPLETED);
+          const subscription = stripeId(session.subscription);
+          if (subscription) await this.syncHeld(attempt.userId, subscription);
+        } else this.logger.warn(`billing_checkout_past_expiry_still_open user ${attempt.userId} attempt ${attempt.id}`);
+      } catch {
+        this.logger.warn(`billing_checkout_settle_unavailable user ${attempt.userId} attempt ${attempt.id}`);
+      }
+    }
   }
 
   private state(row: BillingRow, now: Date) {
@@ -152,6 +252,8 @@ export class BillingService {
             // Step 6 (additive): how the subscription's price resolved. "unmapped" = an existing or legacy subscription
             // with no tier (its access is preserved); "unresolved" = a price no configured plan matches.
             mapping: acct.priceUnresolved ? 'unresolved' : acct.tier ? 'mapped' : 'unmapped',
+            // S2-001 (additive): more than one live subscription was found; the plan page asks them to contact support.
+            multipleSubscriptions: acct.additionalSubscriptionIds.length > 0,
           }
         : null,
       // Step 6: tier + interval pairs that can be bought now (billing on, Stripe configured, that price set). From
@@ -226,6 +328,16 @@ export class BillingService {
   /**
    * Server-allowlisted tier + interval → its configured price (never a client price id); Stripe Checkout hosts the
    * payment. The price is checked with Stripe first (active, recurring, that interval, this mode).
+   *
+   * Readiness S2-001: one tracked purchase attempt per account (CheckoutAttempt). No transaction is held across a
+   * Stripe call; the guarantees come from the partial unique index (one PENDING or OPEN attempt per account, across
+   * every API process), compare-and-set status updates, and an idempotency key per attempt:
+   * - a retry or a second tab for the same plan gets the same session back;
+   * - another plan first resolves the open attempt: expired at Stripe, or refused if it completed;
+   * - an attempt whose Stripe answer was lost (timeout, restart) is replayed with its stored parameters and key, so
+   *   the session Stripe created is found instead of a second one being made;
+   * - before any new session, Stripe's own subscription list is read: a live subscription refuses the purchase even
+   *   when its webhook has not arrived yet.
    */
   async checkout(userId: string, tier: PaidTier, interval: Plan, now = new Date()) {
     if (!this.policy.enabled || !this.stripe.configured) throw new ServiceUnavailableException(NOT_AVAILABLE);
@@ -235,7 +347,8 @@ export class BillingService {
     // Step 8: payment_pending too. A first payment still being confirmed is a subscription; a second Checkout could be
     // paid as well (double charge). The Customer finishes or fixes it through Manage billing, or it expires.
     if (['paid_active', 'cancellation_scheduled', 'payment_issue', 'payment_pending', 'plan_unresolved'].includes(a.state)) {
-      throw new ConflictException('You already have a subscription. Manage it from your plan page.');
+      await this.closeOpenAttempt(userId);
+      throw new ConflictException(ALREADY_SUBSCRIBED);
     }
     const problem = priceProblem(await this.stripe.retrievePrice(price), interval, this.stripe.livemode);
     if (problem) {
@@ -244,18 +357,201 @@ export class BillingService {
       throw new ServiceUnavailableException('This plan isn’t available right now.');
     }
     const account = await this.ensureCustomer(userId);
-    const session = await this.stripe.createCheckout({
-      customer: account.stripeCustomerId,
-      price,
-      userId,
-      successUrl: `${this.appUrl}/settings/plan?checkout=success`,
-      cancelUrl: `${this.appUrl}/settings/plan?checkout=cancelled`,
-      // Same account, tier, interval and hour → the same Checkout session (double clicks, retries).
-      idempotencyKey: `checkout-${userId}-${tier}-${interval}-${Math.floor(now.getTime() / 3_600_000)}`,
+    // Stripe is the authority on what the customer already holds; webhooks may be late or still retrying. Read before
+    // any URL leaves here, a reused one included: an open session must never be handed out beside a subscription.
+    await this.refuseIfStripeHolds(userId, account);
+    for (let round = 0; round < 3; round++) {
+      const active = await this.prisma.checkoutAttempt.findFirst({ where: { userId, status: { in: ACTIVE_ATTEMPT } } });
+      if (active) {
+        const samePlan = active.tier === tier && active.interval === interval;
+        const open = await this.resolveAttempt(active, account.stripeCustomerId, samePlan, now);
+        if (open) {
+          if (samePlan && open.url) {
+            this.logger.log(`billing_checkout_reused user ${userId} attempt ${active.id}`);
+            return { url: open.url };
+          }
+          await this.expireAttempt(active, open.id);
+        }
+        continue; // re-read: the active slot is free now, or another request took it
+      }
+      // Again just before a new session: a subscription may have appeared while the slot was being resolved.
+      await this.refuseIfStripeHolds(userId, account);
+      let attempt;
+      try {
+        attempt = await this.prisma.checkoutAttempt.create({
+          data: { userId, tier, interval, priceId: price, expiresAt: new Date(now.getTime() + CHECKOUT_TTL_MS) },
+        });
+      } catch (err) {
+        if (isUniqueViolation(err)) continue; // a concurrent request (any process) took the slot: resolve theirs
+        throw err;
+      }
+      const session = await this.createSession(attempt, account.stripeCustomerId);
+      if (!session?.url) throw new ServiceUnavailableException(NOT_AVAILABLE);
+      this.logger.log(`billing_checkout_created user ${userId} tier ${tier} interval ${interval} attempt ${attempt.id}`);
+      return { url: session.url };
+    }
+    throw new ConflictException(CHECKOUT_BUSY);
+  }
+
+  /**
+   * Create (or, with the same key, recover) the attempt's session and record it. A Stripe failure leaves the attempt
+   * PENDING: its outcome is unknown until a replay. `abandonIfInvalid`: a replay Stripe rejects as invalid saved no
+   * result, so the first request never created a session either (Stripe stores results only for requests that ran).
+   */
+  private async createSession(attempt: CheckoutAttempt, customer: string, abandonIfInvalid = false) {
+    let session: Stripe.Checkout.Session;
+    try {
+      session = await this.stripe.createCheckout({
+        customer,
+        price: attempt.priceId,
+        userId: attempt.userId,
+        attemptId: attempt.id,
+        expiresAt: attempt.expiresAt,
+        successUrl: `${this.appUrl}/settings/plan?checkout=success`,
+        cancelUrl: `${this.appUrl}/settings/plan?checkout=cancelled`,
+        idempotencyKey: `checkout-attempt-${attempt.id}`,
+      });
+    } catch (err) {
+      const e = err as { code?: string; type?: string };
+      // The same attempt is being created by another request right now.
+      if (e.code === 'idempotency_key_in_use') throw new ConflictException(CHECKOUT_BUSY);
+      if (abandonIfInvalid && e.type === 'StripeInvalidRequestError') {
+        await this.finish(attempt, CheckoutAttemptStatus.ABANDONED);
+        return null;
+      }
+      this.logger.warn(`billing_checkout_create_failed attempt ${attempt.id} type ${e.type ?? 'unknown'}`);
+      throw new ServiceUnavailableException(CHECKOUT_UNAVAILABLE);
+    }
+    const { count } = await this.prisma.checkoutAttempt.updateMany({
+      where: { id: attempt.id, status: CheckoutAttemptStatus.PENDING },
+      data: { status: CheckoutAttemptStatus.OPEN, stripeSessionId: session.id },
     });
-    if (!session.url) throw new ServiceUnavailableException(NOT_AVAILABLE);
-    this.logger.log(`billing_checkout_created user ${userId} tier ${tier} interval ${interval}`);
-    return { url: session.url };
+    if (!count) {
+      // Recorded already (a concurrent replay of the same key), or the attempt was closed meanwhile: a session for a
+      // closed attempt must not stay payable untracked.
+      const cur = await this.prisma.checkoutAttempt.findUnique({ where: { id: attempt.id } });
+      if (cur?.stripeSessionId === session.id && cur.status === CheckoutAttemptStatus.OPEN) return session;
+      await this.stripe.expireCheckout(session.id).catch(() => this.logger.error(`billing_checkout_orphan_session attempt ${attempt.id}`));
+      throw new ConflictException(CHECKOUT_BUSY);
+    }
+    return session;
+  }
+
+  /**
+   * An active attempt's real state. Returns the session when it is still payable; otherwise records the outcome and
+   * returns null (the slot is free), or throws when a purchase may already be paid or the outcome is unknown.
+   */
+  private async resolveAttempt(attempt: CheckoutAttempt, customer: string, samePlan: boolean, now: Date): Promise<Stripe.Checkout.Session | null> {
+    let session: Stripe.Checkout.Session | null = null;
+    if (attempt.status === CheckoutAttemptStatus.PENDING) {
+      if (attempt.expiresAt.getTime() <= now.getTime()) {
+        // Any session it made has expired at Stripe by now; one that completed shows up as a subscription, which the
+        // caller's Stripe subscription check refuses.
+        await this.finish(attempt, CheckoutAttemptStatus.ABANDONED);
+        return null;
+      }
+      const young = now.getTime() - attempt.createdAt.getTime() < IN_FLIGHT_MS;
+      // Possibly still inside its own create call: only the same purchase may replay it (Stripe answers the same
+      // session, or "in use" while the first request runs). Never declared abandoned while it could still land.
+      if (young && !samePlan) throw new ConflictException(CHECKOUT_BUSY);
+      session = await this.createSession(attempt, customer, !young);
+      if (!session) return null;
+    } else {
+      try {
+        session = await this.stripe.retrieveCheckout(attempt.stripeSessionId!);
+      } catch {
+        throw new ServiceUnavailableException(CHECKOUT_UNAVAILABLE);
+      }
+    }
+    if (session.status === 'complete') {
+      await this.finish(attempt, CheckoutAttemptStatus.COMPLETED);
+      throw new ConflictException(PAYMENT_CONFIRMING);
+    }
+    if (session.status === 'expired') {
+      await this.finish(attempt, CheckoutAttemptStatus.EXPIRED);
+      return null;
+    }
+    // Open: usable only with enough time left to pay; otherwise expire it rather than hand out a dying page.
+    if ((session.expires_at ?? 0) * 1000 - now.getTime() < MIN_REMAINING_MS) {
+      await this.expireAttempt(attempt, session.id);
+      return null;
+    }
+    return session;
+  }
+
+  /** Refuses (409) when Stripe lists a live subscription for this customer; an unreadable list refuses too (503). */
+  private async refuseIfStripeHolds(userId: string, account: { stripeCustomerId: string; livemode: boolean }) {
+    const held = await this.stripe.listSubscriptions(account.stripeCustomerId).catch(() => {
+      throw new ServiceUnavailableException(CHECKOUT_UNAVAILABLE); // unknown: never sell blind
+    });
+    const live = held.find((s) => s.livemode === account.livemode && isLiveSubscription(s.status));
+    if (live) {
+      this.logger.warn(`billing_checkout_refused_live_subscription user ${userId}`);
+      const synced = await this.syncHeld(userId, live.id);
+      await this.closeOpenAttempt(userId);
+      throw new ConflictException(synced ? ALREADY_SUBSCRIBED : SUBSCRIPTION_CONFIRMING);
+    }
+  }
+
+  /**
+   * The refusal says "manage it from your plan page", which needs the subscription stored locally (Manage billing and
+   * the portal read stripeSubscriptionId). Its webhook may be late, so apply it now through the webhook's own versioned
+   * sync. Best effort: the refusal stands either way, and the webhook still applies it if this fails.
+   */
+  private async syncHeld(userId: string, subscriptionId: string): Promise<boolean> {
+    try {
+      const account = await this.prisma.billingAccount.findUniqueOrThrow({ where: { userId } });
+      await this.sync(null, account, subscriptionId);
+      return true;
+    } catch (err) {
+      if (err instanceof SyncConflict) return true; // another sync (e.g. the webhook) committed newer Stripe data
+      this.logger.error(`billing_checkout_refusal_sync_failed user ${userId}`);
+      return false;
+    }
+  }
+
+  /**
+   * A subscription already exists (e.g. paid while its webhook is late, or made outside this app's Checkout): a session
+   * opened before it must not stay payable beside it. The refusal stands whatever Stripe answers. A session Stripe
+   * reports complete is recorded as such; one that could not be closed stays OPEN (retried by the next request, and
+   * expired by Stripe at its 60-minute TTL) and is logged as an error, never counted as closed.
+   * shortcut: PENDING attempts are left to their 60-minute TTL; close them too if one is ever seen paid.
+   */
+  private async closeOpenAttempt(userId: string) {
+    const open = await this.prisma.checkoutAttempt.findFirst({ where: { userId, status: CheckoutAttemptStatus.OPEN } });
+    if (!open?.stripeSessionId) return;
+    await this.expireAttempt(open, open.stripeSessionId).catch((err: unknown) => {
+      if (err instanceof ConflictException) return; // completed at Stripe: recorded, nothing payable left
+      this.logger.error(`billing_checkout_open_session_not_closed user ${userId} attempt ${open.id}`);
+    });
+  }
+
+  /** Expire an open session at Stripe. Stripe refuses unless it is open: then its real status decides. */
+  private async expireAttempt(attempt: CheckoutAttempt, sessionId: string) {
+    let status: string | null;
+    try {
+      status = (await this.stripe.expireCheckout(sessionId)).status;
+    } catch {
+      status = await this.stripe.retrieveCheckout(sessionId).then(
+        (s) => s.status,
+        () => null,
+      );
+    }
+    if (status === 'expired') {
+      await this.finish(attempt, CheckoutAttemptStatus.EXPIRED);
+      this.logger.log(`billing_checkout_expired user ${attempt.userId} attempt ${attempt.id}`);
+      return;
+    }
+    if (status === 'complete') {
+      await this.finish(attempt, CheckoutAttemptStatus.COMPLETED);
+      throw new ConflictException(PAYMENT_CONFIRMING);
+    }
+    // Still open or unknown: never start a second purchase beside it.
+    throw new ServiceUnavailableException(CHECKOUT_UNAVAILABLE);
+  }
+
+  private async finish(attempt: CheckoutAttempt, status: CheckoutAttemptStatus) {
+    await this.prisma.checkoutAttempt.updateMany({ where: { id: attempt.id, status: { in: ACTIVE_ATTEMPT } }, data: { status } });
   }
 
   async portal(userId: string) {
@@ -308,6 +604,13 @@ export class BillingService {
     if (await this.prisma.stripeEvent.findUnique({ where: { id: event.id } })) return { received: true, duplicate: true };
 
     const obj = event.data.object as unknown as Record<string, unknown>;
+    if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.expired') {
+      // S2-001: the attempt's outcome (idempotent; a missed event is resolved from Stripe at the next Checkout).
+      await this.prisma.checkoutAttempt.updateMany({
+        where: { stripeSessionId: stripeId(obj.id) ?? '', status: { in: ACTIVE_ATTEMPT } },
+        data: { status: event.type === 'checkout.session.completed' ? CheckoutAttemptStatus.COMPLETED : CheckoutAttemptStatus.EXPIRED },
+      });
+    }
     const customerId = stripeId(obj.customer);
     const subscriptionId =
       event.type.startsWith('customer.subscription.')
@@ -340,11 +643,13 @@ export class BillingService {
     throw new ServiceUnavailableException('Billing sync is busy; retry.');
   }
 
-  private async sync(event: Stripe.Event, account: BillingAccount, subscriptionId: string) {
+  /** `event` null: a sync started by a Checkout refusal (no Stripe event to record as processed). */
+  private async sync(event: Stripe.Event | null, account: BillingAccount, subscriptionId: string) {
+    const ref = event?.id ?? 'checkout_refusal';
     const listed = await this.stripe.listSubscriptions(account.stripeCustomerId);
     const named = listed.find((s) => s.id === subscriptionId) ?? (await this.stripe.retrieveSubscription(subscriptionId));
     if (stripeId(named.customer) !== account.stripeCustomerId || named.livemode !== account.livemode) {
-      this.logger.warn(`billing_webhook_mismatch event ${event.id}`);
+      this.logger.warn(`billing_webhook_mismatch event ${ref}`);
       throw new BadRequestException('Subscription does not belong to this customer.');
     }
     const now = new Date();
@@ -355,11 +660,16 @@ export class BillingService {
       return rank > 0 || (rank === 0 && newer > 0) ? b : a;
     });
     const current = best.id === subscriptionId;
+    // S2-001: every other live subscription stays visible (it may be charging). Detected, never cancelled here.
+    const additional = candidates.filter((c) => c.id !== best.id && isLiveSubscription(c.status)).map((c) => c.id).sort();
+    if (additional.length) {
+      this.logger.error(`billing_multiple_live_subscriptions user ${account.userId} current ${best.id} additional ${additional.join(',')}`);
+    }
     const mapped = this.mapping(best.price, best.id, account);
     if (best.price.kind === 'unknown' || best.price.kind === 'ambiguous') {
       // A safe diagnostic: references and the reason only (price ids are configuration, not secrets or content).
       this.logger.warn(
-        `billing_price_${mapped.unresolved ? 'unresolved' : 'unmapped_kept'} event ${event.id} user ${account.userId} reason ${best.price.reason} prices ${best.price.priceIds.join(',') || 'none'}`,
+        `billing_price_${mapped.unresolved ? 'unresolved' : 'unmapped_kept'} event ${ref} user ${account.userId} reason ${best.price.reason} prices ${best.price.priceIds.join(',') || 'none'}`,
       );
     }
     const unchanged =
@@ -369,15 +679,16 @@ export class BillingService {
       mapped.unresolved === account.priceUnresolved &&
       best.status === account.subscriptionStatus &&
       best.cancelAtPeriodEnd === account.cancelAtPeriodEnd &&
-      best.currentPeriodEnd?.getTime() === account.currentPeriodEnd?.getTime();
+      best.currentPeriodEnd?.getTime() === account.currentPeriodEnd?.getTime() &&
+      additional.join(',') === [...account.additionalSubscriptionIds].sort().join(',');
     if (!current && unchanged) {
       // An event about a subscription the account has moved on from: nothing applied, so no sync audit row.
-      await this.markProcessed(event);
-      this.logger.log(`billing_webhook_superseded event ${event.id} user ${account.userId}`);
+      if (event) await this.markProcessed(event);
+      this.logger.log(`billing_webhook_superseded event ${ref} user ${account.userId}`);
       return { received: true, superseded: true };
     }
     await this.prisma.$transaction(async (tx) => {
-      await tx.stripeEvent.create({ data: { id: event.id, type: event.type, livemode: event.livemode } });
+      if (event) await tx.stripeEvent.create({ data: { id: event.id, type: event.type, livemode: event.livemode } });
       // Applies only if no other sync committed since this one's read: a commit in between may hold newer Stripe
       // data than this fetch, whichever finished first, so the loser reads again. Strictly increasing, so a version.
       const { count } = await tx.billingAccount.updateMany({
@@ -390,6 +701,7 @@ export class BillingService {
           subscriptionStatus: best.status,
           cancelAtPeriodEnd: best.cancelAtPeriodEnd,
           currentPeriodEnd: best.currentPeriodEnd,
+          additionalSubscriptionIds: additional,
           syncedAt: new Date(Math.max(now.getTime(), (account.syncedAt?.getTime() ?? 0) + 1)),
         },
       });
@@ -400,7 +712,7 @@ export class BillingService {
         subjectType: 'User',
         subjectId: account.userId,
         metadata: {
-          stripeEvent: event.type,
+          stripeEvent: event?.type ?? 'checkout_refusal',
           previousStatus: account.subscriptionStatus,
           newStatus: best.status,
           plan: mapped.plan,
@@ -412,6 +724,9 @@ export class BillingService {
           // false: the event named another subscription; this is the customer's current one, re-read.
           eventSubscriptionCurrent: current,
           subscriptionReplaced: account.stripeSubscriptionId !== null && account.stripeSubscriptionId !== best.id,
+          // S2-001: references only. Non-empty = more than one live subscription (admin alert).
+          subscriptionReference: best.id,
+          additionalSubscriptionReferences: additional.join(',') || null,
         },
       });
     });
@@ -474,6 +789,8 @@ export class BillingService {
       priceUnresolved: r.billingAccount?.priceUnresolved ?? false,
       subscriptionStatus: r.billingAccount?.subscriptionStatus ?? null,
       subscriptionReference: r.billingAccount?.stripeSubscriptionId ?? null,
+      // S2-001 alert: other live subscriptions on the same customer (possible double charge; resolve in Stripe).
+      additionalSubscriptionReferences: r.billingAccount?.additionalSubscriptionIds ?? [],
       cancelAtPeriodEnd: r.billingAccount?.cancelAtPeriodEnd ?? false,
       currentPeriodEnd: r.billingAccount?.currentPeriodEnd?.toISOString() ?? null,
       lastSyncedAt: r.billingAccount?.syncedAt?.toISOString() ?? null,
@@ -492,7 +809,10 @@ export class BillingService {
         billingListedWhere,
         q.plan ? { billingAccount: { is: { plan: q.plan } } } : {},
         q.accountId ? { id: q.accountId } : {},
-        q.subscriptionReference ? { billingAccount: { is: { stripeSubscriptionId: q.subscriptionReference } } } : {},
+        q.subscriptionReference
+          ? { billingAccount: { is: { OR: [{ stripeSubscriptionId: q.subscriptionReference }, { additionalSubscriptionIds: { has: q.subscriptionReference } }] } } }
+          : {},
+        q.alert === 'multiple_subscriptions' ? { billingAccount: { is: { NOT: { additionalSubscriptionIds: { isEmpty: true } } } } } : {},
         q.from || q.to ? { createdAt: { ...(q.from && { gte: new Date(q.from) }), ...(q.to && { lte: new Date(q.to) }) } } : {},
       ],
     };
@@ -503,7 +823,8 @@ export class BillingService {
     const filters = [
       q.plan && Prisma.sql`b.plan = ${q.plan}`,
       q.accountId && Prisma.sql`u.id = ${q.accountId}::uuid`,
-      q.subscriptionReference && Prisma.sql`b."stripeSubscriptionId" = ${q.subscriptionReference}`,
+      q.subscriptionReference && Prisma.sql`(b."stripeSubscriptionId" = ${q.subscriptionReference} OR ${q.subscriptionReference} = ANY(b."additionalSubscriptionIds"))`,
+      q.alert === 'multiple_subscriptions' && Prisma.sql`cardinality(b."additionalSubscriptionIds") > 0`,
       q.from && Prisma.sql`u."createdAt" >= ${ts(q.from)}`,
       q.to && Prisma.sql`u."createdAt" <= ${ts(q.to)}`,
     ].filter((f): f is Prisma.Sql => !!f);
@@ -518,11 +839,24 @@ export class BillingService {
           ${filters.length ? Prisma.sql`AND ${Prisma.join(filters, ' AND ')}` : Prisma.empty}
       ) s
       GROUP BY state`;
-    const [rows, total, grouped] = await this.prisma.$transaction(
+    const [rows, total, grouped, multipleSubscriptions, openCheckoutsBesideSubscription, checkoutsAwaitingOutcome] = await this.prisma.$transaction(
       [
         this.prisma.user.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * q.limit, take: q.limit, select: billingSelect }),
         this.prisma.user.count({ where }),
         this.prisma.$queryRaw<{ state: AccessState; n: number; verified: number }[]>(summarySql),
+        // S2-001: accounts holding more than one live subscription, across all billing accounts (the alert count).
+        this.prisma.billingAccount.count({ where: { NOT: { additionalSubscriptionIds: { isEmpty: true } } } }),
+        // Checkout sessions still open (possibly payable) beside a subscription the account already holds: an expiry
+        // that has not succeeded yet. Retried every reconcile tick; non-zero means a second charge is possible.
+        this.prisma.checkoutAttempt.count({
+          where: {
+            status: CheckoutAttemptStatus.OPEN,
+            expiresAt: { gt: now }, // past it, Stripe no longer takes payment: not an exposure
+            user: { billingAccount: { is: { subscriptionStatus: { not: null, notIn: ['canceled', 'incomplete_expired'] } } } },
+          },
+        }),
+        // Past expiry with no recorded outcome (its webhook never arrived): not payable, but unresolved until read back.
+        this.prisma.checkoutAttempt.count({ where: { status: CheckoutAttemptStatus.OPEN, expiresAt: { lte: now } } }),
       ],
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
@@ -540,7 +874,7 @@ export class BillingService {
       enforceFrom: this.policy.enforceFrom?.toISOString() ?? null,
       // Accounts in scope (each once, in exactly one state: the states add up to `accounts`); `verified` = accounts
       // with a stored Stripe verification time (syncedAt).
-      summary: { accounts: records, verified, states },
+      summary: { accounts: records, verified, states, multipleSubscriptions, openCheckoutsBesideSubscription, checkoutsAwaitingOutcome },
       items: rows.map((r) => this.adminItem(r, now)),
       pagination: paginate(q.page, q.limit, total),
     };

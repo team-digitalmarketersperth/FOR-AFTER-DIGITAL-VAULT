@@ -33,6 +33,7 @@ import { UsersModule } from '../src/users/users.module.js';
 import { FakeEmailProvider } from './fake-email.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Trial restrictions Step 6: after an enforced trial ends (no paid entitlement), creating and editing content is refused
 // with 402 and a reason code; reading, existing downloads and deleting stay open. Controlled clock: only `Date` is faked,
@@ -122,8 +123,8 @@ describe('Expired trial: read-only access (e2e, PostgreSQL)', () => {
       const contact = (await a.post(api('/trusted-contacts')).send({ firstName: 'Tom', email: `tc.${n}.${run}@example.test` }).expect(201)).body.id;
       const message = (await a.post(api('/messages')).send({ title: 'For Sofia', textContent: 'Written words.', recipientIds: [recipient] }).expect(201)).body.id;
       const memory = (await a.post(api('/memory-vault')).send({ title: 'Beach days', category: 'OTHER', textContent: 'A memory.' }).expect(201)).body.id;
-      await a.put(api(`/my-story/prompts/${STORY}/response`)).send({ textContent: 'A house by the sea.', privateNote: 'Mine.' }).expect(200);
-      await a.put(api(`/my-wishes/prompts/${WISH}/response`)).send({ textContent: 'Something small.' }).expect(200);
+      await a.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(a, `/my-story/prompts/${STORY}/response`), textContent: 'A house by the sea.', privateNote: 'Mine.' }).expect(200);
+      await a.put(api(`/my-wishes/prompts/${WISH}/response`)).send({ baseRevision: await answerRevisionOf(a, `/my-wishes/prompts/${WISH}/response`), textContent: 'Something small.' }).expect(200);
       const song = (await a.post(api('/my-wishes/songs')).send({ title: 'Fictional song' }).expect(201)).body.id;
       // A READY file from before (paid era), seeded directly: the storage is fake.
       const media = (
@@ -145,13 +146,13 @@ describe('Expired trial: read-only access (e2e, PostgreSQL)', () => {
 
   it('boundary: 1 ms before END a write succeeds; exactly at END and 1 ms after it is refused (same session, form opened before)', async () => {
     at(-1);
-    await agents.exp.patch(api(`/messages/${made.exp.message}`)).send({ title: 'Edited in time' }).expect(200);
+    await agents.exp.patch(api(`/messages/${made.exp.message}`)).send({ baseRevision: await revisionOf(`/messages/${made.exp.message}`), title: 'Edited in time' }).expect(200);
     expect((await agents.exp.get(api('/billing')).expect(200)).body.state).toBe('trial_active');
     at(0);
-    expectRefused(await agents.exp.patch(api(`/messages/${made.exp.message}`)).send({ title: 'Too late' }));
+    expectRefused(await agents.exp.patch(api(`/messages/${made.exp.message}`)).send({ baseRevision: await revisionOf(`/messages/${made.exp.message}`), title: 'Too late' }));
     expect((await agents.exp.get(api('/billing')).expect(200)).body).toMatchObject({ state: 'trial_expired', hasAccess: false, trialEligible: false });
     at(1);
-    expectRefused(await agents.exp.put(api(`/my-story/prompts/${STORY}/response`)).send({ textContent: 'Typed before, sent after.' }));
+    expectRefused(await agents.exp.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(agents.exp, `/my-story/prompts/${STORY}/response`), textContent: 'Typed before, sent after.' }));
     const kept = (await agents.exp.get(api(`/my-story/prompts/${STORY}/response`)).expect(200)).body;
     expect(kept.textContent).toBe('A house by the sea.');
     expect((await agents.exp.get(api(`/messages/${made.exp.message}`)).expect(200)).body.title).toBe('Edited in time');
@@ -255,9 +256,9 @@ describe('Expired trial: read-only access (e2e, PostgreSQL)', () => {
   it('paid wins over ended trial dates; grandfathered accounts are unchanged', async () => {
     at(240_000);
     for (const n of ['paid', 'old'] as const) {
-      await agents[n].patch(api(`/messages/${made[n].message}`)).send({ title: 'Still editable' }).expect(200);
+      await agents[n].patch(api(`/messages/${made[n].message}`)).send({ baseRevision: await revisionOf(`/messages/${made[n].message}`), title: 'Still editable' }).expect(200);
       await agents[n].post(api('/memory-vault')).send({ title: 'New memory', category: 'OTHER' }).expect(201);
-      await agents[n].put(api(`/my-wishes/prompts/${WISH}/response`)).send({ textContent: 'Changed.' }).expect(200);
+      await agents[n].put(api(`/my-wishes/prompts/${WISH}/response`)).send({ baseRevision: await answerRevisionOf(agents[n], `/my-wishes/prompts/${WISH}/response`), textContent: 'Changed.' }).expect(200);
     }
     expect((await agents.paid.get(api('/billing')).expect(200)).body).toMatchObject({ state: 'paid_active', hasAccess: true });
     expect((await agents.old.get(api('/billing')).expect(200)).body).toMatchObject({ enforced: false });

@@ -1,4 +1,4 @@
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TracerService } from '@nestjs/observe';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -7,6 +7,7 @@ import session, { type SessionData, type Store } from 'express-session';
 import helmet from 'helmet';
 import { GlobalExceptionFilter } from './global-exception.filter.js';
 import { setupSwagger } from './swagger.js';
+import { transportSettings } from './transport.js';
 
 export const SESSION_COOKIE = 'for_after_session';
 // Admins have their own session (Step 23 follow-up), so a Customer and an admin
@@ -71,7 +72,9 @@ export function configureApp(
   adminStore: Store = store,
 ): void {
   const config = app.get(ConfigService);
-  const isProd = config.get<string>('NODE_ENV') === 'production';
+  // Throws an actionable error on unsafe or contradictory settings (SUS-01/02).
+  const { secureCookies, trustProxyHops, warning } = transportSettings(config);
+  if (warning) new Logger('Transport').warn(warning);
 
   const secret = config.get<string>('SESSION_SECRET');
   if (!secret || secret.length < 32) {
@@ -129,9 +132,10 @@ export function configureApp(
   );
   setupSwagger(app, config);
 
-  // Production runs behind the AWS load balancer that terminates TLS. Trusting
-  // one proxy hop lets secure cookies be issued and gives the throttler the real client IP.
-  if (isProd) app.set('trust proxy', 1);
+  // Trust exactly the configured number of appending proxies (TRUST_PROXY_HOPS):
+  // that lets Secure cookies be issued and gives the throttler the real client
+  // IP. Zero (local HTTP) ignores X-Forwarded-For entirely, so it cannot be forged.
+  if (trustProxyHops > 0) app.set('trust proxy', trustProxyHops);
 
   const sessionFor = (name: string, sessionStore: Store) =>
     session({
@@ -142,7 +146,7 @@ export function configureApp(
       saveUninitialized: false,
       cookie: {
         httpOnly: true,
-        secure: isProd,
+        secure: secureCookies,
         sameSite: 'lax',
         path: '/',
         // Unset on localhost; .forafter.com.au in production.

@@ -66,6 +66,7 @@ model User {
   supportRequests  SupportRequest[]
   trial            CustomerTrial?
   billingAccount   BillingAccount?
+  checkoutAttempts CheckoutAttempt[]
   aiUsage          AiUsage[]
 
   // Phase 10: history. At most one open (or VERIFIED) case per Customer,
@@ -297,6 +298,8 @@ model Recipient {
   birthday     DateTime? @db.Date
   privateNote  String?
 
+  // Readiness S2-004: edit token, incremented by every saved edit; a save must name the one it was based on.
+  revision  Int       @default(1)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -326,6 +329,16 @@ model TrustedContact {
   email        String? // stored normalized (trim + lowercase)
   mobile       String?
 
+  // Set when this person declines an invitation for this relationship; cleared
+  // only by accepting an invitation issued after it. Resending or editing the
+  // address never clears it. While set the relationship authorizes nothing.
+  declinedAt          DateTime?
+  // Readiness F: true when declinedAt was estimated by the 20261208 backfill (the invitation recorded no decline
+  // time, so its updatedAt was used). The stored time is kept as is; only its ordering against reports is unknown.
+  declinedAtEstimated Boolean   @default(false)
+
+  // Readiness S2-004: edit token, incremented by every saved edit; a save must name the one it was based on.
+  revision  Int       @default(1)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -370,10 +383,26 @@ model TrustedContactInvitation {
   declinedAt      DateTime?
   cancelledAt     DateTime?
 
+  // SMS only: what Twilio's signed status callbacks reported. Twilio accepting a text is PENDING, never DELIVERED.
+  // Delivery only: it never changes status, acceptance or a decline (no authority comes from a callback).
+  smsSid        String?            @unique
+  smsDelivery   SmsDeliveryStatus?
+  smsDeliveryAt DateTime?
+  // Twilio's numeric ErrorCode for a failed delivery (e.g. 30003); never message content.
+  smsErrorCode  String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([trustedContactId, createdAt])
+}
+
+// queued/accepted/scheduled/sending/sent → PENDING; delivered → DELIVERED; undelivered/failed/canceled → FAILED.
+// DELIVERED and FAILED are final: the first one recorded stands.
+enum SmsDeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED
 }
 
 // PENDING_VERIFICATION → SAFEGUARD_ACTIVE → READY_FOR_REVIEW → VERIFIED (Step 15).
@@ -628,6 +657,8 @@ model Message {
   // Saved checkpoints of the written content (title, type, text), newest = current.
   versions          MessageVersion[]
 
+  // Readiness S2-004: edit token, incremented by every saved edit; a save must name the one it was based on.
+  revision  Int       @default(1)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -711,6 +742,11 @@ model MessageSchedule {
   eventDate      DateTime?          @db.Date // CUSTOM_EVENT local date
   eventLabel     String? // CUSTOM_EVENT, plain text
 
+  // Readiness S2-005: the worker found this schedule unreleasable for a reason only the Customer can fix (no live
+  // recipient left). Written in the release transaction under the message row lock; the reconciler skips it, and any
+  // schedule change clears it (unscheduling deletes the row). Never set for an outage: those are retried.
+  releaseBlockedAt     DateTime?
+  releaseBlockedReason String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -826,6 +862,9 @@ model ReleaseNotification {
   providerMessageId String?
   sentAt            DateTime?
   failedAt          DateTime?
+  // Readiness F: set when a worker starts the provider call (a lease). Another worker, or a stalled job's retry,
+  // waits for the lease instead of sending again; an expired lease is taken over (logged as a possible duplicate).
+  claimedAt         DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -974,6 +1013,8 @@ model MemoryVaultItem {
   tags        MemoryVaultItemTag[]
   storyLinks  MyStoryMemoryLink[]
 
+  // Readiness S2-004: edit token, incremented by every saved edit; a save must name the one it was based on.
+  revision  Int       @default(1)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -1068,6 +1109,8 @@ model MyStoryResponse {
   mediaAssets MyStoryMediaAsset[]
   memoryLinks MyStoryMemoryLink[]
 
+  // Readiness S2-004: edit token (0 = no saved answer yet), incremented by every save; a save names its base.
+  revision  Int       @default(0)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -1144,6 +1187,8 @@ model MyWishResponse {
 
   mediaAssets MyWishMediaAsset[]
 
+  // Readiness S2-004: edit token (0 = no saved answer yet), incremented by every save; a save names its base.
+  revision  Int       @default(0)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -1296,6 +1341,8 @@ enum CustomerActivityType {
   PROFILE_UPDATED
   EMAIL_CHANGED
   MESSAGE_VERSION_RESTORED
+  // Readiness S2-004: a message's recipient list changed (ids only; versions hold title, format and text).
+  MESSAGE_RECIPIENTS_CHANGED
 }
 
 model CustomerActivity {
@@ -1498,11 +1545,41 @@ model BillingAccount {
   subscriptionStatus   String?
   cancelAtPeriodEnd    Boolean   @default(false)
   currentPeriodEnd     DateTime?
+  // Readiness S2-001: the customer's other live subscriptions (not canceled or incomplete_expired) found at the last
+  // sync. Non-empty = an admin alert: they may be charging. Never cancelled or refunded automatically.
+  additionalSubscriptionIds String[]  @default([])
   syncedAt             DateTime?
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 
   @@index([subscriptionStatus, currentPeriodEnd])
+}
+
+// Readiness S2-001: one purchase attempt per Checkout. At most one PENDING or OPEN per account, enforced by the partial
+// unique index "CheckoutAttempt_one_active_per_user" (migration SQL; Prisma cannot declare it).
+enum CheckoutAttemptStatus {
+  PENDING // row written, Stripe's answer not yet stored (in flight, or lost: replayed with the same idempotency key)
+  OPEN // Stripe session known and payable until expiresAt
+  COMPLETED
+  EXPIRED
+  ABANDONED // provably never created at Stripe, or past expiresAt without a known session
+}
+
+model CheckoutAttempt {
+  id              String                @id @default(uuid()) @db.Uuid
+  userId          String                @db.Uuid
+  user            User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tier            PaidTier
+  interval        String
+  priceId         String
+  status          CheckoutAttemptStatus @default(PENDING)
+  stripeSessionId String?               @unique
+  // Sent to Stripe as the session's expires_at, so a replay of the create request is identical.
+  expiresAt       DateTime
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  @@index([userId, status])
 }
 
 // Webhook idempotency: one row per processed Stripe event id, written in the

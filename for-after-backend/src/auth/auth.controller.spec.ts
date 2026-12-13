@@ -13,8 +13,10 @@ import {
   UsersService,
 } from '../users/users.service.js';
 import { RedisService } from '../redis/redis.service.js';
+import { fakeRedis } from '../../test/fake-redis.js';
 import { AuthTokensService } from './auth-tokens.service.js';
 import { AuthModule } from './auth.module.js';
+import { INVALID_CREDENTIALS, REGISTRATION_RECEIVED } from './auth.service.js';
 
 // In-memory stand-in for the database; the HTTP, validation, session and
 // Argon2 layers under test are all real. MemoryStore is test-only.
@@ -41,6 +43,11 @@ class FakeUsersService {
     return Promise.resolve(
       [...this.rows.values()].find((u) => u.email === email) ?? null,
     );
+  }
+
+  /** Stands in for the emailed verification link (PROD-006: Customers need it to sign in). */
+  verify(email: string) {
+    [...this.rows.values()].find((u) => u.email === email)!.emailVerifiedAt = new Date();
   }
 
   setRole(email: string, role: UserRole) {
@@ -106,13 +113,17 @@ describe('Auth HTTP flow', () => {
       .overrideProvider(AdminMfaService)
       .useValue(adminMfa)
       .overrideProvider(RedisService)
-      .useValue({})
+      // PROD-004: AuthService counts sign-in attempts per account in Redis.
+      .useValue({ client: fakeRedis().client })
       // Redis-backed in the app (redis-throttler.storage.spec + e2e); the
       // throttler's own in-memory storage here keeps this test self-contained.
       .overrideProvider(ThrottlerStorage)
       .useClass(ThrottlerStorageService)
       .overrideProvider(AuthTokensService)
-      .useValue({ sendVerification: vi.fn(async () => undefined) })
+      .useValue({
+        sendVerification: vi.fn(async () => undefined),
+        sendAccountExistsNotice: vi.fn(async () => undefined),
+      })
       .compile();
     users = moduleRef.get(UsersService);
     app = moduleRef.createNestApplication<NestExpressApplication>();
@@ -126,28 +137,38 @@ describe('Auth HTTP flow', () => {
 
   afterAll(() => app.close());
 
-  it('registers a CUSTOMER with a normalized email and no passwordHash', async () => {
+  it('registers an unverified CUSTOMER with a normalized email; the answer is generic (202, no user)', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/auth/register')
       .send(lisa)
-      .expect(201);
-    expect(res.body).toMatchObject({
-      email: 'lisa@example.com',
+      .expect(202);
+    expect(res.body).toEqual({ message: REGISTRATION_RECEIVED });
+    expect(await users.findByEmail('lisa@example.com')).toMatchObject({
       role: 'CUSTOMER',
       status: 'ACTIVE',
+      emailVerifiedAt: null,
     });
-    expect(JSON.stringify(res.body)).not.toMatch(/passwordHash|argon2/);
   });
 
-  it('rejects client-supplied role/status and duplicates', async () => {
+  it('rejects client-supplied role/status; a duplicate gets the identical answer (PROD-006)', async () => {
     await request(app.getHttpServer())
       .post('/api/v1/auth/register')
       .send({ ...lisa, email: 'eve@example.com', role: 'SUPER_ADMIN' })
       .expect(400);
-    await request(app.getHttpServer())
+    const dup = await request(app.getHttpServer())
       .post('/api/v1/auth/register')
-      .send(lisa)
-      .expect(409);
+      .send({ ...lisa, password: 'Someone-else-2024' })
+      .expect(202);
+    expect(dup.body).toEqual({ message: REGISTRATION_RECEIVED });
+  });
+
+  it('an unverified Customer gets the generic 401 and no session, even with the right password', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: lisa.email, password: lisa.password })
+      .expect(401);
+    expect(res.body.message).toBe(INVALID_CREDENTIALS);
+    expect(res.headers['set-cookie']).toBeUndefined();
   });
 
   it('returns 401 on /me without a session', () =>
@@ -158,10 +179,11 @@ describe('Auth HTTP flow', () => {
       .post('/api/v1/auth/login')
       .send({ email: lisa.email, password: 'wrong-password-123' })
       .expect(401);
-    expect(res.body.message).toBe('Invalid email or password.');
+    expect(res.body.message).toBe(INVALID_CREDENTIALS);
   });
 
   it('login sets an HttpOnly cookie, /me works, logout kills the session', async () => {
+    users.verify('lisa@example.com');
     const agent = request.agent(app.getHttpServer());
 
     const login = await agent
@@ -198,7 +220,8 @@ describe('Auth HTTP flow', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send(lisa)
-        .expect(201);
+        .expect(202);
+      users.verify('lisa@example.com');
     });
 
     const ada = {
@@ -226,7 +249,7 @@ describe('Auth HTTP flow', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send(ada)
-        .expect(201);
+        .expect(202);
       for (const role of [UserRole.ADMIN, UserRole.SUPER_ADMIN]) {
         users.setRole(ada.email, role);
         const agent = request.agent(app.getHttpServer());
@@ -250,7 +273,7 @@ describe('Auth HTTP flow', () => {
         .post('/api/v1/auth/login')
         .send({ email: ada.email, password: 'wrong-password-123' })
         .expect(401);
-      expect(res.body.message).toBe('Invalid email or password.');
+      expect(res.body.message).toBe(INVALID_CREDENTIALS);
       expect(res.body).not.toHaveProperty('challengeId');
     });
 
@@ -259,7 +282,8 @@ describe('Auth HTTP flow', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send(bob)
-        .expect(201);
+        .expect(202);
+      users.verify(bob.email);
       const agent = request.agent(app.getHttpServer());
       await agent
         .post('/api/v1/auth/login')
@@ -288,7 +312,8 @@ describe('Auth HTTP flow', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send(lisa)
-        .expect(201);
+        .expect(202);
+      users.verify('lisa@example.com');
     });
 
     it('is limited to 5 attempts per minute (wrong current password included)', async () => {
@@ -341,7 +366,7 @@ describe('Auth HTTP flow', () => {
         .expect(403));
 
     it('allows the configured app origin, and requests without Origin', async () => {
-      await register('http://app.test').expect(201);
+      await register('http://app.test').expect(202);
       await request(app.getHttpServer())
         .post('/api/v1/auth/logout')
         .expect(200);

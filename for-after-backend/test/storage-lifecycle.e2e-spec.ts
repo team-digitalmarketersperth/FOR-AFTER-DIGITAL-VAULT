@@ -14,6 +14,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { verifyEmail } from './verify-email.js';
 
 /**
  * Like ImageKit: a delete with a file id removes that one file; without one,
@@ -77,7 +78,7 @@ describe('Storage lifecycle (e2e, PostgreSQL, fake provider)', () => {
     await request(app.getHttpServer())
       .post('/api/v1/auth/register')
       .send({ email, password, firstName: 'Ada', lastName: 'Test' })
-      .expect(201);
+      .expect(202).then(() => verifyEmail(email));
     ada = request.agent(app.getHttpServer());
     await ada.post('/api/v1/auth/login').send({ email, password }).expect(200);
     adaId = (await prisma.user.findUniqueOrThrow({ where: { email } })).id;

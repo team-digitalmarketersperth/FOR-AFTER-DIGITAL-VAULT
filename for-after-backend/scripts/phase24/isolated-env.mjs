@@ -106,7 +106,11 @@ function run(argv) {
         P24_ISOLATED: '1',
       },
     });
-    child.on('exit', (code) => (code === 0 ? resolve() : reject(Object.assign(new Error(`exit ${code}`), { code }))));
+    child.on('error', (err) => reject(Object.assign(err, { code: 1 })));
+    // The runner's own exit code is ours; a signal (code null) is a failure, never 0.
+    child.on('exit', (code, signal) =>
+      code === 0 ? resolve() : reject(Object.assign(new Error(signal ? `killed by ${signal}` : `exit ${code}`), { code: code || 1 })),
+    );
   });
 }
 

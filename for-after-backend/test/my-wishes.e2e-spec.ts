@@ -12,6 +12,8 @@ import { MyWishesModule } from '../src/my-wishes/my-wishes.module.js';
 import { MY_WISHES_PROMPTS } from '../src/my-wishes/my-wishes.prompts.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyEmail } from './verify-email.js';
+import { answerRevisionOf } from './revision.js';
 
 // Real HTTP, validation, guards, sessions and PostgreSQL. No storage needed.
 // Fictional data only; the test users are removed afterwards.
@@ -73,7 +75,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
   });
@@ -87,7 +89,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
     const anon = request(app.getHttpServer());
     await anon.get(root).expect(401);
     await anon.get(style).expect(401);
-    await anon.put(styleAnswer).send({ textContent: 'x' }).expect(401);
+    await anon.put(styleAnswer).send({ baseRevision: await answerRevisionOf(anon, styleAnswer), textContent: 'x' }).expect(401);
     await anon.delete(styleAnswer).expect(401);
     for (const role of ['ADMIN', 'SUPER_ADMIN'] as const) {
       await prisma.user.update({ where: { email: emails[2] }, data: { role } });
@@ -99,7 +101,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
       const { agent: admin } = await adminSignIn(app, emails[2], password);
       await admin.get(root).expect(401);
       await admin.get(styleAnswer).expect(401);
-      await admin.put(styleAnswer).send({ textContent: 'x' }).expect(401);
+      await admin.put(styleAnswer).send({ baseRevision: await answerRevisionOf(admin, styleAnswer), textContent: 'x' }).expect(401);
       await admin.delete(styleAnswer).expect(401);
     }
   });
@@ -136,7 +138,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
     await lisa.get(`${root}/legacy.remembered`).expect(404); // a My Story key
     await lisa
       .put(`${root}/ceremony.unknown/response`)
-      .send({ textContent: 'x' })
+      .send({ baseRevision: await answerRevisionOf(lisa, `${root}/ceremony.unknown/response`), textContent: 'x' })
       .expect(404);
     await lisa.get(`${root}/Ceremony.Style`).expect(400);
     await lisa.get(`${root}/..%2F..%2Fsecret`).expect(400);
@@ -159,7 +161,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
       { textContent: 'x', triggerType: 'ON_DEATH' },
       { textContent: 'x', acceptedLegalDisclaimer: true },
     ]) {
-      await lisa.put(styleAnswer).send(body).expect(400);
+      await lisa.put(styleAnswer).send({ baseRevision: await answerRevisionOf(lisa, styleAnswer), ...body }).expect(400);
     }
     expect(await rowsFor(emails[0], 'ceremony.style')).toEqual([]);
   });
@@ -187,11 +189,11 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
     await lisa.get(root).expect(200);
     await lisa
       .put(feelingAnswer)
-      .send({ textContent: 'A quiet ceremony.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, feelingAnswer), textContent: 'A quiet ceremony.' })
       .expect(200);
     const edited = await lisa
       .put(feelingAnswer)
-      .send({ textContent: 'A quiet, warm ceremony.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, feelingAnswer), textContent: 'A quiet, warm ceremony.' })
       .expect(200);
     expect(edited.body.textContent).toBe('A quiet, warm ceremony.');
     expect((await lisa.get(feelingAnswer).expect(200)).body.id).toBe(
@@ -248,7 +250,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
     // A historical row changes nothing about access.
     await lisa
       .put(feelingAnswer)
-      .send({ textContent: 'Again.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, feelingAnswer), textContent: 'Again.' })
       .expect(200);
     await lisa.delete(feelingAnswer).expect(204);
   });
@@ -256,12 +258,11 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
   it('saves, updates, deletes and restores one logical answer', async () => {
     // Phase 15B: no text and no file is not a wish; nothing is created.
     for (const body of [{}, { textContent: null }])
-      await lisa.put(styleAnswer).send(body).expect(400);
+      await lisa.put(styleAnswer).send({ baseRevision: await answerRevisionOf(lisa, styleAnswer), ...body }).expect(400);
     expect(await rowsFor(emails[0], 'ceremony.style')).toEqual([]);
     const first = await lisa
       .put(styleAnswer)
-      .send({
-        textContent:
+      .send({ baseRevision: await answerRevisionOf(lisa, styleAnswer),         textContent:
           'I would like something simple, warm and focused on family.',
       })
       .expect(200);
@@ -271,6 +272,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
       'mediaCount',
       'privateNote',
       'promptKey',
+      'revision',
       'textContent',
       'updatedAt',
     ]);
@@ -285,8 +287,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
 
     const updated = await lisa
       .put(styleAnswer)
-      .send({
-        textContent:
+      .send({ baseRevision: await answerRevisionOf(lisa, styleAnswer),         textContent:
           'I would like something relaxed, warm and centred around family and close friends.',
       })
       .expect(200);
@@ -302,8 +303,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
 
     await lisa
       .put(musicAnswer)
-      .send({
-        textContent:
+      .send({ baseRevision: await answerRevisionOf(lisa, musicAnswer),         textContent:
           'I would like music that feels warm and familiar to my family.',
       })
       .expect(200);
@@ -323,7 +323,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
 
     const restored = await lisa
       .put(styleAnswer)
-      .send({ textContent: 'I decided to record this wish again.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, styleAnswer), textContent: 'I decided to record this wish again.' })
       .expect(200);
     expect(restored.body.id).toBe(id);
     rows = await rowsFor(emails[0], 'ceremony.style');
@@ -335,7 +335,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
   it('keeps Lisa and John completely separate', async () => {
     const lisaText = 'I would like my family to remember to laugh together.';
     const johnText = 'I would like my friends to take a walk by the sea.';
-    await lisa.put(rememberAnswer).send({ textContent: lisaText }).expect(200);
+    await lisa.put(rememberAnswer).send({ baseRevision: await answerRevisionOf(lisa, rememberAnswer), textContent: lisaText }).expect(200);
     await lisa.post('/api/v1/auth/logout').expect(200);
 
     const john = await signIn(emails[1]);
@@ -347,7 +347,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
     expect(johnList.body.every((p: PromptView) => !p.answered)).toBe(true);
     expect(JSON.stringify(johnList.body)).not.toContain(lisaText);
 
-    await john.put(rememberAnswer).send({ textContent: johnText }).expect(200);
+    await john.put(rememberAnswer).send({ baseRevision: await answerRevisionOf(john, rememberAnswer), textContent: johnText }).expect(200);
     const johnAnswer = await john.get(rememberAnswer).expect(200);
     expect(johnAnswer.body.textContent).toBe(johnText);
 
@@ -382,7 +382,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
       await lisa.get(rememberAnswer).expect(200);
       await lisa
         .put(rememberAnswer)
-        .send({ textContent: 'Edited.' })
+        .send({ baseRevision: await answerRevisionOf(lisa, rememberAnswer), textContent: 'Edited.' })
         .expect(200);
       // The v1 row stays as history; the stale version is still refused.
       await lisa.post(acknowledge).send({ version: 1 }).expect(409);
@@ -393,7 +393,7 @@ describe('My Wishes (e2e, PostgreSQL)', () => {
       await lisa.delete(rememberAnswer).expect(204);
       await lisa
         .put(rememberAnswer)
-        .send({ textContent: 'Again.' })
+        .send({ baseRevision: await answerRevisionOf(lisa, rememberAnswer), textContent: 'Again.' })
         .expect(200);
     } finally {
       Object.assign(current, original);

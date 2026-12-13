@@ -19,9 +19,20 @@ export class SmsSendError extends Error {
  */
 export abstract class SmsSender {
   abstract readonly name: string;
-  /** Throws SmsSendError. */
-  abstract send(message: { to: string; body: string }): Promise<void>;
+  /**
+   * Throws SmsSendError. `ref`: the caller's own id for this text, echoed on Twilio's signed status callbacks (only
+   * when TWILIO_SMS_STATUS_CALLBACK_URL is set). Returns the provider's message id when there is one. A return means
+   * the provider accepted the text, never that it was delivered.
+   */
+  abstract send(message: { to: string; body: string; ref?: string }): Promise<{ sid: string } | void>;
 }
+
+/** The URL Twilio calls for one text, and the exact string its signature is checked against. */
+export const smsStatusCallbackUrl = (base: string, ref: string) => {
+  const url = new URL(base);
+  url.searchParams.set('ref', ref);
+  return url.href;
+};
 
 type Messages = twilio.Twilio['messages'];
 
@@ -31,17 +42,21 @@ export class TwilioSmsSender extends SmsSender {
   constructor(
     private readonly messages: Pick<Messages, 'create'>,
     private readonly messagingServiceSid: string,
+    private readonly statusCallbackBase?: string,
   ) {
     super();
   }
 
-  async send({ to, body }: { to: string; body: string }) {
+  async send({ to, body, ref }: { to: string; body: string; ref?: string }) {
     try {
-      await this.messages.create({
+      const { sid } = await this.messages.create({
         to,
         body,
         messagingServiceSid: this.messagingServiceSid,
+        ...(this.statusCallbackBase &&
+          ref && { statusCallback: smsStatusCallbackUrl(this.statusCallbackBase, ref) }),
       });
+      return { sid };
     } catch (error) {
       throw new SmsSendError(twilioErrorCode(error));
     }
@@ -117,9 +132,28 @@ export const createSmsSender = (config: ConfigService): SmsSender => {
     config.get<string>('TWILIO_AUTH_TOKEN'),
     { timeout: 10_000 },
   );
-  logger.log('Twilio Messaging: configured');
+  const callback = smsStatusCallbackBase(config);
+  logger.log(
+    `Twilio Messaging: configured (delivery status callbacks ${callback ? 'on' : 'off'})`,
+  );
   return new TwilioSmsSender(
     client.messages,
     config.get<string>('TWILIO_MESSAGING_SERVICE_SID')!,
+    callback,
   );
+};
+
+/**
+ * TWILIO_SMS_STATUS_CALLBACK_URL: the public https URL of POST /api/v1/webhooks/twilio/sms-status, exactly as Twilio
+ * will call it (signatures cover the full URL, so it is never rebuilt from request headers). Unset: no callbacks, and
+ * every text stays "delivery not confirmed".
+ */
+export const smsStatusCallbackBase = (config: ConfigService) => {
+  const value = config.get<string>('TWILIO_SMS_STATUS_CALLBACK_URL');
+  if (!value) return undefined;
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.search) {
+    throw new Error('TWILIO_SMS_STATUS_CALLBACK_URL must be an https URL without a query string.');
+  }
+  return url.href;
 };

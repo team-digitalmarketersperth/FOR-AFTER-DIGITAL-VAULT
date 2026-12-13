@@ -53,7 +53,7 @@ describe('MessageReleaseReconciler: death-trigger activations (Step 15)', () => 
       // ANNUAL_AFTER_DEATH releases through its per-Recipient occurrences.
       triggerType: { in: ['ON_DEATH', 'AFTER_DEATH'] },
       deathVerificationCase: { status: 'VERIFIED' },
-      message: { status: 'SCHEDULED', deletedAt: null },
+      message: { status: 'SCHEDULED', deletedAt: null, schedule: { releaseBlockedAt: null } },
     });
     expect(ensure).toHaveBeenCalledWith('on-death', dueAt, NOW);
   });
@@ -74,6 +74,7 @@ describe('MessageReleaseReconciler', () => {
         },
         { triggerType: 'NOW' },
       ],
+      releaseBlockedAt: null, // Readiness S2-005: blocked schedules wait for the Customer
       message: { status: 'SCHEDULED', deletedAt: null },
     });
   });

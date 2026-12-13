@@ -35,6 +35,10 @@ const RELEASE_WORKER_SUITES = [
   'test/security-critical.e2e-spec.ts',
   'test/trusted-contact-portal.e2e-spec.ts',
   'test/trusted-contact-invitations.e2e-spec.ts',
+  // PROD-001: raises only its own OTP per-IP limits, but the loopback counters are shared.
+  'test/trusted-contact-decline.e2e-spec.ts',
+  // Step 1 consent rules: same loopback OTP counters as the decline suite.
+  'test/trusted-contact-consent.e2e-spec.ts',
   'test/worker-process.e2e-spec.ts',
   // EMAIL_PROVIDER=microsoft through AppModule + WorkerModule (stubbed Graph).
   'test/microsoft-email-wiring.e2e-spec.ts',
@@ -81,6 +85,8 @@ export default defineConfig({
       MEDIA_CLEANUP_INTERVAL_SECONDS: '0',
       // Phase 17: no periodic ops-alert retries against the shared dev database.
       OPS_ALERT_RECONCILE_INTERVAL_SECONDS: '0',
+      // Suites call BillingService.reconcileOpenCheckouts() themselves; a timer would touch other suites' attempts.
+      BILLING_CHECKOUT_RECONCILE_INTERVAL_SECONDS: '0',
       // Phase 12B: suites that complete uploads override MalwareScanner with a
       // fake. Anything else reaches this closed port and fails closed.
       CLAMAV_HOST: '127.0.0.1',
@@ -89,6 +95,10 @@ export default defineConfig({
       MEDIA_PHOTO_MAX_BYTES: String(20 * 1024 * 1024),
       MEDIA_AUDIO_MAX_BYTES: String(25 * 1024 * 1024),
       MEDIA_VIDEO_MAX_BYTES: String(100 * 1024 * 1024),
+      // General suites test behaviour other than billing: billing off, whatever
+      // the developer .env says. Billing, trial, plan and Stripe suites enable it
+      // explicitly (test/setup-e2e.ts refuses one that does not).
+      BILLING_ENABLED: 'false',
     },
     // Both projects run at the same time; only the release-worker suites are
     // serialised among themselves.

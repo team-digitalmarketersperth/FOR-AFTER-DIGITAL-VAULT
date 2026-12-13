@@ -13,6 +13,7 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { RedisService } from '../src/redis/redis.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 08 end to end: real PostgreSQL, Redis and HTTP stack; only the email
 // provider is a fake inbox. Fictional data only; test users are deleted.
@@ -67,7 +68,7 @@ describe('Change email with verification (e2e)', () => {
     await http()
       .post(api('/auth/register'))
       .send({ email, password: PASSWORD, firstName: name, lastName: 'Test' })
-      .expect(201);
+      .expect(202).then(() => verifyEmail(email));
     return { email, agent: await signIn(email) };
   };
   const requestChange = (agent: Agent, newEmail: string, password = PASSWORD) =>
@@ -135,13 +136,19 @@ describe('Change email with verification (e2e)', () => {
         .expect((r) =>
           expect(r.body.message).toBe('This is already your email address.'),
         );
-      await requestChange(lisa.agent, at('bob')).expect(409);
       await requestChange(lisa.agent, 'not-an-email').expect(400);
       expect(
         await prisma.authToken.count({
           where: { userId: lisa.id, purpose: 'EMAIL_CHANGE' },
         }),
       ).toBe(0);
+      // Readiness F: a used address is not revealed: the same 202 as a free one, a pending request, and no email to
+      // that inbox. It can never confirm (the unique index), and cancelling it works as for any other.
+      const used = await requestChange(lisa.agent, at('bob')).expect(202);
+      expect(Object.keys(used.body)).toEqual(['pendingEmail']);
+      expect(inbox.sent.filter((m) => m.kind === 'change-email')).toHaveLength(0);
+      // Test reset only: later tests count Lisa's change tokens and her hourly cap from zero.
+      await prisma.authToken.deleteMany({ where: { userId: lisa.id, purpose: 'EMAIL_CHANGE' } });
       expect(inbox.sent.filter((m) => m.kind === 'change-email')).toHaveLength(
         0,
       );

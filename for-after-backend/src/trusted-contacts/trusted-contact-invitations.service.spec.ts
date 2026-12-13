@@ -10,6 +10,7 @@ import type { EmailConfig } from '../email/email.module.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { SmsSendError, type SmsSender } from '../sms/sms-sender.js';
 import {
+  declinedRole,
   invitationState,
   SMS_SENDS_PER_CUSTOMER_PER_DAY,
   trustedContactReadiness,
@@ -79,10 +80,10 @@ describe('invitationState', () => {
     ['accepted', 'd@example.com', row({ status: 'ACCEPTED' }), 'ACCEPTED'],
     ['declined', 'd@example.com', row({ status: 'DECLINED' }), 'DECLINED'],
     [
-      'cancelled (send failed)',
+      'cancelled (the newest send failed): its own state, not "never sent"',
       'd@example.com',
       row({ status: 'CANCELLED' }),
-      'NOT_SENT',
+      'SEND_FAILED',
     ],
     [
       'email changed since',
@@ -131,7 +132,6 @@ describe('trustedContactReadiness', () => {
     ['expired', 'd@example.com', row({ expiresAt: now }), 'INVITATION_EXPIRED', null],
     ['declined', 'd@example.com', row({ status: 'DECLINED' }), 'ACTION_NEEDED', 'DECLINED'],
     ['never sent', 'd@example.com', undefined, 'ACTION_NEEDED', 'NOT_SENT'],
-    ['send failed (cancelled)', 'd@example.com', row({ status: 'CANCELLED' }), 'ACTION_NEEDED', 'NOT_SENT'],
     ['accepted, then the email changed', 'new@example.com', row({ status: 'ACCEPTED', acceptedAt: accepted }), 'ACTION_NEEDED', 'NOT_SENT'],
     ['mobile-only, never invited', null, undefined, 'ACTION_NEEDED', 'NOT_SENT'],
     [
@@ -142,9 +142,27 @@ describe('trustedContactReadiness', () => {
       null,
     ],
   ] as const)('%s', (_, email, latest, status, reason) => {
-    const r = trustedContactReadiness({ email, mobile: '+61400000001' }, latest, now);
-    expect([r.status, r.reason]).toEqual([status, reason]);
+    const r = trustedContactReadiness({ email, mobile: '+61400000001', declinedAt: null }, latest, now);
+    expect([r.status, r.reason, r.canAct]).toEqual([status, reason, true]);
     expect(r.invitationAcceptedAt).toEqual(status === 'READY' ? accepted : null);
+  });
+
+  // Approved consent rules: authority (canAct) is the persisted decline; the
+  // status keeps describing delivery, so "awaiting acceptance" and "the resend
+  // failed" are told apart from "never sent".
+  it.each([
+    ['declined, resent and pending: awaiting their acceptance', 'd@example.com', row(), 'INVITATION_PENDING'],
+    ['declined, the resend failed', 'd@example.com', row({ status: 'CANCELLED' }), 'ACTION_NEEDED'],
+    ['declined, then the address was edited', 'new@example.com', row({ status: 'DECLINED' }), 'ACTION_NEEDED'],
+    ['declined, resend expired', 'd@example.com', row({ expiresAt: now }), 'INVITATION_EXPIRED'],
+  ] as const)('%s', (_, email, latest, status) => {
+    const r = trustedContactReadiness({ email, mobile: null, declinedAt: accepted }, latest, now);
+    expect([r.status, r.reason, r.canAct]).toEqual([status, 'DECLINED', false]);
+  });
+
+  it('a send that failed for a never-declined contact says so (not "never sent")', () => {
+    const r = trustedContactReadiness({ email: 'd@example.com', mobile: null, declinedAt: null }, row({ status: 'CANCELLED' }), now);
+    expect([r.status, r.reason, r.canAct]).toEqual(['ACTION_NEEDED', 'SEND_FAILED', true]);
   });
 });
 
@@ -333,5 +351,17 @@ describe('TrustedContactInvitationsService.send', () => {
       where: { id: 'inv-1', status: 'PENDING' },
       data: { status: 'CANCELLED', cancelledAt: expect.any(Date) },
     });
+  });
+});
+
+// Approved consent rules (Step 1): the persisted decline alone decides. respond()
+// sets and clears it (e2e: trusted-contact-consent.e2e-spec.ts); addresses,
+// resends and failed sends never touch it.
+describe('declinedRole', () => {
+  it.each([
+    ['never declined (never invited, pending, accepted, mobile-only)', null, false],
+    ['declined and not yet accepted again', new Date('2026-10-01T00:00:00Z'), true],
+  ])('%s -> %s', (_, declinedAt, expected) => {
+    expect(declinedRole({ declinedAt })).toBe(expected);
   });
 });

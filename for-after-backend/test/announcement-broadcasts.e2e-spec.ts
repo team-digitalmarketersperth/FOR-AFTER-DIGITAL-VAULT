@@ -20,6 +20,7 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { RedisService } from '../src/redis/redis.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // Notification centre Step 4 on real HTTP, sessions, PostgreSQL, Redis and BullMQ.
 // The email provider is the fake inbox: nothing reaches Microsoft Graph. The
@@ -154,7 +155,7 @@ describe('Announcement customer broadcasts (e2e, PostgreSQL, provider mocked)', 
       return Promise.resolve();
     });
     for (const email of Object.values(staff)) {
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: 'Staff', lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: 'Staff', lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
     }
     await prisma.user.updateMany({ where: { email: { in: Object.values(staff) } }, data: { emailVerifiedAt: new Date() } });
     await prisma.user.update({ where: { email: staff.admin }, data: { role: 'ADMIN' } });
@@ -726,10 +727,11 @@ describe('Announcement customer broadcasts (e2e, PostgreSQL, provider mocked)', 
         confirmRetry(id, started.id, { clientOperationId: op, setHash: review.setHash }),
         confirmRetry(id, started.id, { clientOperationId: randomUUID(), setHash: review.setHash }, agents.root2),
       ]);
-      expect(a.status).toBe(202);
-      expect(b.status).toBe(202);
-      expect(b.body.retryId).toBe(a.body.retryId);
-      expect(c.status).toBe(409);
+      // Whichever operation commits first wins (order is not fixed): the double click shares one outcome, the other
+      // operator's request gets the opposite one, and exactly one retry request exists either way.
+      expect(b.status).toBe(a.status);
+      if (a.status === 202) expect(b.body.retryId).toBe(a.body.retryId);
+      expect([a.status, c.status].sort((x, y) => x - y)).toEqual([202, 409]);
       expect(await prisma.announcementRetry.count({ where: { runId: started.id } })).toBe(1);
 
       // Reopened for the worker; the earlier completion is kept with the retry.
@@ -876,12 +878,25 @@ describe('Announcement customer broadcasts (e2e, PostgreSQL, provider mocked)', 
   // ─── Step 5 verification ──────────────────────────────────────────────────
 
   it('stop during audience preparation: preparation ends, nothing is sent, a repeated stop is a no-op (one audit row)', async () => {
+    // Preparation walks every Customer in the shared database by id (production
+    // behaviour, unchanged). Other suites' rows may sort anywhere, so the test
+    // does not depend on order: it prepares one-row batches until this run has a
+    // recipient, then stops, and checks nothing moved after the stop. An
+    // ineligible Customer sorting first proves foreign rows are walked past.
+    await customer('prep-stop-unrelated', { id: `00000000-0000-4000-8000-${randomUUID().slice(-12)}`, emailVerifiedAt: null });
     await customer('prep-stop-a');
     await customer('prep-stop-b');
     const { id, version } = await newDraft();
     const started = await queueRun(id, version);
     processor.prepareBatchSize = 1;
-    await (processor as unknown as { prepareBatch(id: string): Promise<void> }).prepareBatch(started.id);
+    const prepareBatch = (processor as unknown as { prepareBatch(id: string): Promise<void> }).prepareBatch.bind(processor);
+    const recipients = () => prisma.announcementRunRecipient.count({ where: { runId: started.id } });
+    for (let i = 0; (await recipients()) === 0; i++) {
+      expect(i).toBeLessThan(10_000); // this test's own eligible Customers end the loop
+      await prepareBatch(started.id);
+    }
+    const atStop = await prisma.announcementSendRun.findUniqueOrThrow({ where: { id: started.id }, select: { prepareCursor: true, status: true } });
+    expect(atStop.status).toBe('PREPARING');
     const stop = () => agents.root.post(api(`/admin/announcements/${id}/broadcasts/${started.id}/cancel`)).set('Origin', ORIGIN);
     expect((await stop().expect(200)).body).toMatchObject({ status: 'PREPARING', stopping: true });
     await stop().expect(200); // still stopping: idempotent
@@ -890,6 +905,7 @@ describe('Announcement customer broadcasts (e2e, PostgreSQL, provider mocked)', 
     expect(p).toMatchObject({ status: 'CANCELLED', audiencePrepared: false, stopping: false });
     expect(p.prepared).toBe(1); // no further batch after the stop
     expect(p.counts.CANCELLED).toBe(1);
+    expect((await prisma.announcementSendRun.findUniqueOrThrow({ where: { id: started.id }, select: { prepareCursor: true } })).prepareCursor).toBe(atStop.prepareCursor);
     expect(inbox.sent).toHaveLength(0);
     const events = (await prisma.auditLog.findMany({ where: { subjectId: started.id } })).map((r) => r.eventType);
     expect(events.filter((e) => e === 'ANNOUNCEMENT_BROADCAST_CANCEL_REQUESTED')).toHaveLength(1);

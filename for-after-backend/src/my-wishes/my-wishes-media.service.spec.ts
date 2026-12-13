@@ -177,7 +177,7 @@ describe('MyWishesMediaService (Phase 15B)', () => {
         promptKey: prompt.key,
         ...fresh,
       });
-      expect(args.update).toEqual({ ...fresh, deletedAt: null });
+      expect(args.update).toEqual({ ...fresh, deletedAt: null, revision: 0 }); // Readiness S2-004: an empty shell is "no saved answer"
     });
 
     it('over quota → refused, nothing created or signed', async () => {

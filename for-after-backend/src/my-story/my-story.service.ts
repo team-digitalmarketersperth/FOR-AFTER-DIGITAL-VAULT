@@ -1,3 +1,4 @@
+import { staleEditError } from '../common/edit-revision.js';
 import {
   BadRequestException,
   Injectable,
@@ -29,6 +30,8 @@ import {
 // (and version) this answer was written for (Phase 14A). Linked memories are
 // listed by id, title and category only, live ones only (Phase 14B).
 const responseSelect = {
+  // Readiness S2-004: the edit token (0 until the first save); a save sends it back as baseRevision.
+  revision: true,
   id: true,
   promptKey: true,
   promptTextSnapshot: true,
@@ -152,7 +155,7 @@ export async function liveResponseId(
   const created = await tx.myStoryResponse.upsert({
     where: unique,
     create: { ownerUserId, promptKey: prompt.key, ...fresh },
-    update: { ...fresh, deletedAt: null },
+    update: { ...fresh, deletedAt: null, revision: 0 /* shortcut: an empty upload shell counts as "no saved answer" (0); a stale tab from before a delete whose old revision equals the new first save's is not caught */ },
     select: { id: true },
   });
   return created.id;
@@ -286,6 +289,7 @@ export class MyStoryService {
       textContent?: string | null;
       memoryVaultItemIds?: string[];
       privateNote?: string | null;
+      baseRevision: number;
     },
   ): Promise<StoryResponse> {
     const { textContent, memoryVaultItemIds: links, privateNote } = input;
@@ -305,9 +309,11 @@ export class MyStoryService {
       }
       const existing = await tx.myStoryResponse.findUnique({
         where: unique,
-        select: { id: true, deletedAt: true, textContent: true, memoryLinks: { select: { memoryVaultItemId: true } } },
+        select: { id: true, deletedAt: true, textContent: true, revision: true, memoryLinks: { select: { memoryVaultItemId: true } } },
       });
       const live = existing && !existing.deletedAt ? existing : null;
+      // Readiness S2-004: under the Customer lock above, so one save per revision applies; a deleted answer is 0.
+      if ((live?.revision ?? 0) !== input.baseRevision) throw staleEditError();
       // Trial Step 5: no new or replacement links (a set that only keeps or removes current links is fine), before any write.
       if (!allowed.memoryLinks && links) {
         const linked = new Set(live?.memoryLinks.map((l) => l.memoryVaultItemId));
@@ -320,7 +326,7 @@ export class MyStoryService {
         if (textContent !== undefined || privateNote !== undefined) {
           await tx.myStoryResponse.update({
             where: { id },
-            data: { textContent, privateNote },
+            data: { textContent, privateNote, revision: { increment: 1 } },
             select: { id: true },
           });
         }
@@ -335,8 +341,9 @@ export class MyStoryService {
         // Atomic on (ownerUserId, promptKey): creates, or restores a deleted one.
         ({ id } = await tx.myStoryResponse.upsert({
           where: unique,
-          create: { ownerUserId, promptKey: prompt.key, ...fresh },
-          update: { ...fresh, deletedAt: null },
+          create: { ownerUserId, promptKey: prompt.key, ...fresh, revision: 1 },
+          // Never reuses an old token: a restored answer continues from its last revision.
+          update: { ...fresh, deletedAt: null, revision: { increment: 1 } },
           select: { id: true },
         }));
       }

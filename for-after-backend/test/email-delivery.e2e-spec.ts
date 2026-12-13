@@ -30,6 +30,7 @@ import { TrustedContactAuthModule } from '../src/trusted-contact-auth/trusted-co
 import { TrustedContactPortalModule } from '../src/trusted-contact-portal/trusted-contact-portal.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Step 24 end to end: real HTTP, PostgreSQL, Redis and the BullMQ workers
 // (release, email, death verification). Only the email provider is a fake
@@ -177,7 +178,7 @@ describe('Email delivery (e2e, fake provider)', () => {
       await http()
         .post(api('/auth/register'))
         .send({ email, password, firstName: key, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     await prisma.user.update({
       where: { email: users.admin },

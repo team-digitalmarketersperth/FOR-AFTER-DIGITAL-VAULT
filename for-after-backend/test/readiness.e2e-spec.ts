@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import { randomBytes } from 'node:crypto';
 import session from 'express-session';
 import request from 'supertest';
+import { answerRevisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MediaModule } from '../src/media/media.module.js';
@@ -20,6 +21,7 @@ import { ReadinessModule } from '../src/readiness/readiness.module.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Dashboard readiness end to end: real HTTP, guards and PostgreSQL. Five setup
 // steps, 20 points each, derived from the Customer's own rows. Fictional data
@@ -70,7 +72,7 @@ describe('Readiness (e2e)', () => {
       await request(app.getHttpServer())
         .post(api('/auth/register'))
         .send({ email, password, firstName: key, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
       agents[key] = request.agent(app.getHttpServer());
       await agents[key].post(api('/auth/login')).send({ email, password }).expect(200);
     }
@@ -184,13 +186,13 @@ describe('Readiness (e2e)', () => {
 
   it('memories and story answers count as preserved content too', async () => {
     await agents.ada.post(api('/memory-vault')).send({ title: 'Lake house', category: 'FAMILY', textContent: 'Fictional.' }).expect(201);
-    await agents.ada.put(api('/my-story/prompts/childhood.earliest-memory/response')).send({ textContent: 'Fictional answer.' }).expect(200);
+    await agents.ada.put(api('/my-story/prompts/childhood.earliest-memory/response')).send({ baseRevision: await answerRevisionOf(agents.ada, api('/my-story/prompts/childhood.earliest-memory/response')), textContent: 'Fictional answer.' }).expect(200);
     expect(await step('PRESERVED')).toEqual({ key: 'PRESERVED', complete: true, messages: 1, memories: 1, storyAnswers: 1 });
   });
 
   it('wishes: one answered wish → 100, with no notice acknowledgement', async () => {
     expect(await step('WISHES')).toEqual({ key: 'WISHES', complete: false, wishes: 0 });
-    await agents.ada.put(api('/my-wishes/prompts/ceremony.style/response')).send({ textContent: 'Something quiet. Fictional.' }).expect(200);
+    await agents.ada.put(api('/my-wishes/prompts/ceremony.style/response')).send({ baseRevision: await answerRevisionOf(agents.ada, api('/my-wishes/prompts/ceremony.style/response')), textContent: 'Something quiet. Fictional.' }).expect(200);
     expect(await readiness()).toMatchObject({ score: 100, completedSteps: 5 });
     // Removing the only wish takes the step back.
     await agents.ada.delete(api('/my-wishes/prompts/ceremony.style/response')).expect(204);

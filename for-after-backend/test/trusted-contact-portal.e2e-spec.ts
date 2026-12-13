@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
+import { revisionOf } from './revision.js';
 import { releaseJobId } from '../src/message-release/message-release-queue.service.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
@@ -45,6 +46,7 @@ import { confirmationState } from '../src/death-verification/death-verification.
 import { SmsVerification } from '../src/sms/sms-verification.js';
 import { TrustedContactPortalModule } from '../src/trusted-contact-portal/trusted-contact-portal.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Step 14 end to end: real HTTP, validation, guards, PostgreSQL and Redis
 // (OTP challenges, sessions, rate limits). OTP delivery is a fake that
@@ -196,7 +198,7 @@ describe('Trusted Contact auth + death report intake (e2e)', () => {
       await http()
         .post(api('/auth/register'))
         .send({ email, password, firstName, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(LISA);
     john = await signIn(JOHN);
@@ -627,7 +629,7 @@ describe('Trusted Contact auth + death report intake (e2e)', () => {
     it('editing the Trusted Contact later does not change the report snapshot', async () => {
       await lisa
         .patch(api(`/trusted-contacts/${ids.david}`))
-        .send({
+        .send({ baseRevision: await revisionOf(`/trusted-contacts/${ids.david}`),
           firstName: 'Dave',
           lastName: 'Renamed',
           mobile: '+61 499 999 999',
@@ -680,7 +682,7 @@ describe('Trusted Contact auth + death report intake (e2e)', () => {
       ).toEqual({ email: null, mobile: MAYA });
       await john
         .patch(api(`/trusted-contacts/${ids.maya}`))
-        .send({ mobile: '0400 000 000' })
+        .send({ baseRevision: await revisionOf(`/trusted-contacts/${ids.maya}`), mobile: '0400 000 000' })
         .expect(400);
     });
 

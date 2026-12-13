@@ -17,6 +17,8 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
+import { verifyEmail } from './verify-email.js';
+import { revisionOf } from './revision.js';
 
 // Step 10 billing on real HTTP, sessions, PostgreSQL and the real Stripe
 // signature check. Stripe API calls are fakes: nothing reaches Stripe, nothing
@@ -35,7 +37,13 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
   const subs = new Map<string, Stripe.Subscription>(); // the fake Stripe's current subscriptions
   const fake = {
     createCustomer: vi.fn(async (userId: string) => ({ id: `cus_${userId.slice(0, 8)}${run}`, livemode: false }) as Stripe.Customer),
-    createCheckout: vi.fn(async (input: unknown) => input && ({ url: 'https://checkout.stripe.example/c/test_session' }) as Stripe.Checkout.Session),
+    // Readiness S2-001: one session per idempotency key (the purchase attempt), open until expired.
+    createCheckout: vi.fn(
+      async (input: { idempotencyKey: string; expiresAt: Date }) =>
+        ({ id: `cs_${input.idempotencyKey}`, status: 'open', expires_at: Math.floor(input.expiresAt.getTime() / 1000), url: 'https://checkout.stripe.example/c/test_session' }) as Stripe.Checkout.Session,
+    ),
+    retrieveCheckout: vi.fn(async (id: string) => ({ id, status: 'open', expires_at: Math.floor(Date.now() / 1000) + 3600, url: 'https://checkout.stripe.example/c/test_session' }) as Stripe.Checkout.Session),
+    expireCheckout: vi.fn(async (id: string) => ({ id, status: 'expired' }) as Stripe.Checkout.Session),
     createPortal: vi.fn(async () => ({ url: 'https://billing.stripe.example/p/test' }) as Stripe.BillingPortal.Session),
     retrievePrice: vi.fn(
       async (id: string) =>
@@ -91,6 +99,9 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
       STRIPE_PRICE_ANNUAL: 'price_annual_test',
       STRIPE_PRICE_COMPLETE_MONTHLY: 'price_complete_monthly_test',
       STRIPE_PRICE_COMPLETE_ANNUAL: 'price_complete_annual_test',
+      // Pinned empty: a developer .env with Premium prices must not change what this suite offers.
+      STRIPE_PRICE_PREMIUM_MONTHLY: '',
+      STRIPE_PRICE_PREMIUM_ANNUAL: '',
       THROTTLE_KEY_PREFIX: `for_after:test_billing_throttle:${run}:`,
     });
     const moduleRef = await Test.createTestingModule({
@@ -107,7 +118,7 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     await app.init();
     prisma = app.get(PrismaService);
     for (const [k, email] of Object.entries(emails)) {
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
       ids[k] = (await prisma.user.findUniqueOrThrow({ where: { email } })).id;
     }
     // An account from before billing enforcement (rollout rule).
@@ -123,7 +134,7 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
   });
 
   afterAll(async () => {
-    for (const k of ['BILLING_ENABLED', 'BILLING_ENFORCE_FROM', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_MONTHLY', 'STRIPE_PRICE_ANNUAL', 'STRIPE_PRICE_COMPLETE_MONTHLY', 'STRIPE_PRICE_COMPLETE_ANNUAL', 'THROTTLE_KEY_PREFIX'])
+    for (const k of ['BILLING_ENABLED', 'BILLING_ENFORCE_FROM', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_MONTHLY', 'STRIPE_PRICE_ANNUAL', 'STRIPE_PRICE_COMPLETE_MONTHLY', 'STRIPE_PRICE_COMPLETE_ANNUAL', 'STRIPE_PRICE_PREMIUM_MONTHLY', 'STRIPE_PRICE_PREMIUM_ANNUAL', 'THROTTLE_KEY_PREFIX'])
       delete process.env[k];
     await prisma?.user.deleteMany({ where: { email: { in: Object.values(emails) } } });
     await prisma?.user.deleteMany({ where: { email: { startsWith: `billing.fx.${run}.` } } });
@@ -193,10 +204,13 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     expect(res.body).toEqual({ url: 'https://checkout.stripe.example/c/test_session' });
     await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual' }).expect(200);
     expect(fake.createCustomer).toHaveBeenCalledTimes(1);
-    const args = fake.createCheckout.mock.calls.map((c) => c[0] as { price: string; successUrl: string; cancelUrl: string; idempotencyKey: string });
+    const args = fake.createCheckout.mock.calls.map((c) => c[0] as unknown as { price: string; successUrl: string; cancelUrl: string; idempotencyKey: string });
     expect(args.map((a) => a.price)).toEqual(['price_complete_monthly_test', 'price_complete_annual_test']);
     expect(args[0]!.successUrl).toMatch(/\/settings\/plan\?checkout=success$/);
-    expect(args[0]!.idempotencyKey).toMatch(new RegExp(`^checkout-${ids.ana}-COMPLETE-monthly-\\d+$`));
+    // Readiness S2-001: one key per purchase attempt; changing plan expired the first session before the second.
+    expect(args[0]!.idempotencyKey).toMatch(/^checkout-attempt-[0-9a-f-]{36}$/);
+    expect(args[1]!.idempotencyKey).not.toBe(args[0]!.idempotencyKey);
+    expect(fake.expireCheckout).toHaveBeenCalledWith(`cs_${args[0]!.idempotencyKey}`);
     // Returning to the success URL is just a page: still no access until a verified webhook.
     expect(await status(agents.ana)).toMatchObject({ state: 'trial_expired', hasAccess: false });
   });
@@ -307,7 +321,7 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     await agents.ana.post(api('/recipients?x=1')).send({ firstName: 'Upper' }).expect(402);
     const [mine] = (await agents.ana.get(api('/RECIPIENTS')).expect(200)).body.items as { id: string }[];
     await agents.ana.get(api(`/recipients/${mine!.id}`)).expect(200);
-    await agents.ana.patch(api(`/recipients/${mine!.id}`)).send({ firstName: 'Changed' }).expect(402);
+    await agents.ana.patch(api(`/recipients/${mine!.id}`)).send({ baseRevision: await revisionOf(`/recipients/${mine!.id}`), firstName: 'Changed' }).expect(402);
     await agents.ana.delete(api(`/recipients/${mine!.id}`)).expect((r) => expect(r.status).toBeLessThan(300));
     await agents.ana.post(api('/billing/portal')).expect(200); // billing stays open
   });
@@ -329,7 +343,7 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     const state = async (userId: string) => (await app.get(BillingService).status(userId)).state;
     const tag = () => `${run}${(n += 1)}`;
 
-    it('an old subscription\'s late events never displace the replacement; recording them changes nothing and audits nothing', async () => {
+    it('an old subscription\'s late events never displace the replacement; once it is final they change nothing and audit nothing', async () => {
       const { id, customer } = await account();
       const [a, b] = [`sub_a${tag()}`, `sub_b${tag()}`];
       fakeSub(a, customer, 'active', future());
@@ -340,12 +354,16 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
       fakeSub(a, customer, 'past_due', new Date(Date.now() - 1000));
       fakeSub(b, customer, 'active', future());
       await send(event('checkout.session.completed', { id: 'cs_x', customer, subscription: b })).expect(200);
-      expect(await stored(id)).toMatchObject({ stripeSubscriptionId: b, subscriptionStatus: 'active' });
-      const before = await audits(id);
+      // Readiness S2-001: the old one is still past_due (Stripe keeps retrying its charge): an admin alert, kept visible.
+      expect(await stored(id)).toMatchObject({ stripeSubscriptionId: b, subscriptionStatus: 'active', additionalSubscriptionIds: [a] });
 
-      // Dunning finishes on the old one, delivered after the replacement.
+      // Dunning finishes on the old one, delivered after the replacement: the first event clears the alert (one audit
+      // row); the account's subscription is untouched.
       fakeSub(a, customer, 'canceled', new Date(Date.now() - 1000));
-      for (const late of [updated(a, customer), event('customer.subscription.deleted', { id: a, customer }), event('invoice.payment_failed', { id: 'in_x', customer, subscription: a })]) {
+      await send(updated(a, customer)).expect(200, { received: true });
+      expect(await stored(id)).toMatchObject({ stripeSubscriptionId: b, subscriptionStatus: 'active', additionalSubscriptionIds: [] });
+      const before = await audits(id);
+      for (const late of [event('customer.subscription.deleted', { id: a, customer }), event('invoice.payment_failed', { id: 'in_x', customer, subscription: a })]) {
         await send(late).expect(200, { received: true, superseded: true });
         expect(await prisma.stripeEvent.count({ where: { id: late.id } })).toBe(1);
       }

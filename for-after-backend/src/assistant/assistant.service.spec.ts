@@ -445,6 +445,32 @@ describe('AI allowance lifecycle (Updated Plans Step 5)', () => {
     expect(t.usage.release).toHaveBeenCalledWith('res-1');
   });
 
+  it('Redis lost right after the reservation (in-flight cap unreadable): 503, reservation released, no provider call', async () => {
+    const t = setup();
+    t.usage.reserve.mockImplementation(async () => {
+      t.redis.client.fail = true;
+      return 'res-1';
+    });
+    expect(await statusOf(t.service.reply('u1', req(crypto.randomUUID())))).toBe(503);
+    expect(t.fetch).not.toHaveBeenCalled();
+    expect(t.usage.settle).not.toHaveBeenCalled();
+    expect(t.usage.release).toHaveBeenCalledWith('res-1');
+  });
+
+  it('Redis lost during the provider call: the reply is delivered and settled once (PostgreSQL), nothing released', async () => {
+    const t = setup();
+    metered(t);
+    t.fetch.mockImplementationOnce(async () => {
+      t.redis.client.fail = true;
+      t.redis.client.zRem.mockRejectedValueOnce(new Error('redis down'));
+      return ok();
+    });
+    await expect(t.service.reply('u1', req(crypto.randomUUID()))).resolves.toMatchObject({ reply: expect.any(String) });
+    expect(t.usage.settle).toHaveBeenCalledTimes(1);
+    expect(t.usage.release).not.toHaveBeenCalled();
+    expect(t.redis.client.zRem).toHaveBeenCalled();
+  });
+
   it('provider success then settlement failure: 503 AI_USAGE_UNRECORDED, reply not shown, nothing released, no second call', async () => {
     const t = setup();
     metered(t);

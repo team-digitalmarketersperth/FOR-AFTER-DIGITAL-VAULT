@@ -51,7 +51,7 @@ export class ReadinessService {
         // At most two rows; only the invitation state is read (no email returned).
         this.prisma.trustedContact.findMany({
           where: { ...own, deletedAt: null },
-          select: { email: true, mobile: true, invitations: latestInvitation },
+          select: { email: true, mobile: true, declinedAt: true, invitations: latestInvitation },
         }),
         this.prisma.message.groupBy({
           by: ['status'],

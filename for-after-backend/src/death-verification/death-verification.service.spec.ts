@@ -9,6 +9,8 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 import type { DeathVerificationQueue } from './death-verification-queue.service.js';
 import {
   ALREADY_REPORTED,
+  confirmationOutlook,
+  declineTiming,
   confirmationState,
   DeathVerificationService,
   NOT_ACCEPTING_REPORTS,
@@ -119,13 +121,15 @@ describe('DeathVerificationService', () => {
   type Contact = {
     email: string | null;
     mobile?: string | null;
-    invitations: { status: string; emailNormalized: string; expiresAt: Date; createdAt: Date }[];
+    declinedAt: Date | null;
   };
+  // reporterRow: the reporter's relationship re-read under the User lock (PROD-001); null = gone.
   const setup = ({
     status,
     createError,
-    contacts = [{ email: 'david@example.com', invitations: [] }],
-  }: { status?: string; createError?: unknown; contacts?: Contact[] } = {}) => {
+    contacts = [{ email: 'david@example.com', declinedAt: null }],
+    reporterRow = { email: 'david@example.com', mobile: null, declinedAt: null } as Contact | null,
+  }: { status?: string; createError?: unknown; contacts?: Contact[]; reporterRow?: Contact | null } = {}) => {
     const touched = new Set<string>();
     const created: Record<string, unknown>[] = [];
     const models = {
@@ -154,8 +158,8 @@ describe('DeathVerificationService', () => {
         }),
       },
       deathVerificationAuditEvent: { create: vi.fn(async () => ({})) },
-      // Read only: sizes a new case's requiredConfirmations (Phase 19B).
-      trustedContact: { findMany: vi.fn(async () => contacts) },
+      // Read only: re-checks the reporter (findFirst) and sizes a new case's requiredConfirmations (findMany).
+      trustedContact: { findMany: vi.fn(async () => contacts), findFirst: vi.fn(async () => reporterRow) },
     };
     const tracked = new Proxy(models as Record<string, unknown>, {
       get: (target, name: string) => {
@@ -353,9 +357,7 @@ describe('DeathVerificationService', () => {
   });
 
   // ─── Phase 19B: confirmation requirement snapshot ──────────────────────
-  const invite = (status: string, email: string) => [
-    { status, emailNormalized: email, expiresAt: new Date(Date.now() + 86_400_000), createdAt: new Date() },
-  ];
+  const DECLINED = new Date('2026-11-01T00:00:00Z');
   const requiredFor = async (contacts: Contact[], who: Reporter = reporter) => {
     const { service, models } = setup({ contacts });
     await service.submitReport(who, { confirmReport: true });
@@ -364,38 +366,30 @@ describe('DeathVerificationService', () => {
   };
 
   it.each([
-    ['one contact (the reporter)', [{ email: 'david@example.com', invitations: [] }], 1],
+    ['one contact (the reporter)', [{ email: 'david@example.com', declinedAt: null }], 1],
     [
       'two distinct contacts',
       [
-        { email: 'david@example.com', invitations: [] },
-        { email: 'sarah@example.com', invitations: invite('ACCEPTED', 'sarah@example.com') },
+        { email: 'david@example.com', declinedAt: null },
+        { email: 'sarah@example.com', declinedAt: null },
       ],
       2,
     ],
     [
       'two rows with one email (Alice@ vs alice@ already normalized on write)',
       [
-        { email: 'david@example.com', invitations: [] },
-        { email: 'david@example.com', invitations: [] },
+        { email: 'david@example.com', declinedAt: null },
+        { email: 'david@example.com', declinedAt: null },
       ],
       1,
     ],
     [
       'a second contact who declined the invitation cannot confirm',
       [
-        { email: 'david@example.com', invitations: [] },
-        { email: 'sarah@example.com', invitations: invite('DECLINED', 'sarah@example.com') },
+        { email: 'david@example.com', declinedAt: null },
+        { email: 'sarah@example.com', declinedAt: DECLINED },
       ],
       1,
-    ],
-    [
-      'a decline for an older email does not count against the current one',
-      [
-        { email: 'david@example.com', invitations: [] },
-        { email: 'sarah@example.com', invitations: invite('DECLINED', 'old@example.com') },
-      ],
-      2,
     ],
     ['the reporter always counts, even if their own row is missing', [], 1],
   ])('a new case is sized when it opens: %s → %i', async (_, contacts, expected) => {
@@ -405,12 +399,12 @@ describe('DeathVerificationService', () => {
   // Mobile-only contacts (SMS sign-in) are people too: identified by E.164 mobile.
   const MAX: Reporter = { ...reporter, id: 'tc-2', firstName: 'Max', email: null, mobile: '+61400000123' };
   it.each([
-    ['a mobile-only reporter alone (was a 500 before)', [{ email: null, mobile: '+61400000123', invitations: [] }], MAX, 1],
+    ['a mobile-only reporter alone (was a 500 before)', [{ email: null, mobile: '+61400000123', declinedAt: null }], MAX, 1],
     [
       'a mobile-only reporter and an email contact',
       [
-        { email: null, mobile: '+61400000123', invitations: [] },
-        { email: 'sarah@example.com', invitations: invite('ACCEPTED', 'sarah@example.com') },
+        { email: null, mobile: '+61400000123', declinedAt: null },
+        { email: 'sarah@example.com', declinedAt: null },
       ],
       MAX,
       2,
@@ -418,8 +412,8 @@ describe('DeathVerificationService', () => {
     [
       'an email reporter and a mobile-only contact',
       [
-        { email: 'david@example.com', invitations: [] },
-        { email: null, mobile: '+61400000123', invitations: [] },
+        { email: 'david@example.com', declinedAt: null },
+        { email: null, mobile: '+61400000123', declinedAt: null },
       ],
       reporter,
       2,
@@ -427,8 +421,8 @@ describe('DeathVerificationService', () => {
     [
       'two mobile-only rows with one mobile are one person',
       [
-        { email: null, mobile: '+61400000123', invitations: [] },
-        { email: null, mobile: '+61400000123', invitations: [] },
+        { email: null, mobile: '+61400000123', declinedAt: null },
+        { email: null, mobile: '+61400000123', declinedAt: null },
       ],
       MAX,
       1,
@@ -437,14 +431,32 @@ describe('DeathVerificationService', () => {
     expect(await requiredFor(contacts as Contact[], who as Reporter)).toBe(expected);
   });
 
-  it('never more than two, and the reporter who declined still counts', async () => {
+  it('never more than two', async () => {
     expect(
       await requiredFor([
-        { email: 'david@example.com', invitations: invite('DECLINED', 'david@example.com') },
-        { email: 'a@example.com', invitations: [] },
-        { email: 'b@example.com', invitations: [] },
+        { email: 'david@example.com', declinedAt: null },
+        { email: 'a@example.com', declinedAt: null },
+        { email: 'b@example.com', declinedAt: null },
       ]),
     ).toBe(2);
+  });
+
+  // PROD-001: eligibility is re-checked inside the transaction, under the User lock.
+  it.each([
+    ['declined after the portal check', { email: 'david@example.com', declinedAt: DECLINED }],
+    ['removed, its Customer deleted or its address changed (no matching row)', null],
+  ])('a reporter %s is refused with 404: no case, report, audit row or job', async (_, reporterRow) => {
+    const { service, models, queue } = setup({ reporterRow: reporterRow as Contact | null });
+    await expect(service.submitReport(reporter, { confirmReport: true })).rejects.toMatchObject({ status: 404 });
+    expect(models.trustedContact.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'tc-1', email: reporter.email, mobile: reporter.mobile, deletedAt: null }),
+      }),
+    );
+    expect(models.deathVerificationCase.create).not.toHaveBeenCalled();
+    expect(models.deathReport.create).not.toHaveBeenCalled();
+    expect(models.deathVerificationAuditEvent.create).not.toHaveBeenCalled();
+    expect(queue.afterReport).not.toHaveBeenCalled();
   });
 
   it('a report into an existing open case never re-sizes it', async () => {
@@ -452,6 +464,41 @@ describe('DeathVerificationService', () => {
     await service.submitReport(reporter, { confirmReport: true });
     expect(models.deathVerificationCase.create).not.toHaveBeenCalled();
     expect(models.trustedContact.findMany).not.toHaveBeenCalled();
+  });
+});
+
+// Step 1, policy 10: admin-only signal; never verifies, rejects or re-sizes.
+describe('declineTiming (Readiness F)', () => {
+  const at = new Date('2026-09-10T00:00:00Z');
+  it('recorded decline times are compared with the report; backfilled ones are unknown; no decline is null', () => {
+    expect(declineTiming({ declinedAt: new Date('2026-09-11T00:00:00Z'), declinedAtEstimated: false }, at)).toBe('AFTER_REPORT');
+    expect(declineTiming({ declinedAt: new Date('2026-09-09T00:00:00Z'), declinedAtEstimated: false }, at)).toBe('BEFORE_REPORT');
+    expect(declineTiming({ declinedAt: new Date('2026-09-11T00:00:00Z'), declinedAtEstimated: true }, at)).toBe('UNKNOWN');
+    expect(declineTiming({ declinedAt: null, declinedAtEstimated: false }, at)).toBeNull();
+    expect(declineTiming(null, at)).toBeNull(); // the reporting contact was deleted
+  });
+});
+
+describe('confirmationOutlook', () => {
+  const D = new Date('2026-11-01T00:00:00Z');
+  const rep = (email: string | null, mobile: string | null = null) =>
+    ({ reporterEmailNormalized: email, reporterMobileNormalized: mobile }) as never;
+  const tc = (email: string | null, mobile: string | null = null, declinedAt: Date | null = null) => ({ email, mobile, declinedAt });
+
+  it.each([
+    ['1 of 2, the other contact can still report', 2, [rep('a@x.com')], [tc('a@x.com'), tc('b@x.com')], 1, true],
+    ['1 of 2, the other contact declined: unreachable', 2, [rep('a@x.com')], [tc('a@x.com'), tc('b@x.com', null, D)], 0, false],
+    ['1 of 2, the reporter declined later: still counted, other one can report', 2, [rep('a@x.com')], [tc('a@x.com', null, D), tc('b@x.com')], 1, true],
+    ['1 of 2, the other contact was removed (not listed)', 2, [rep('a@x.com')], [tc('a@x.com')], 0, false],
+    ['1 of 2, the other row is the same person (email)', 2, [rep('a@x.com')], [tc('a@x.com'), tc('a@x.com')], 0, false],
+    ['1 of 2, mobile-only second person', 2, [rep('a@x.com')], [tc('a@x.com'), tc(null, '+61400000001')], 1, true],
+    ['2 of 2 received: reachable', 2, [rep('a@x.com'), rep(null, '+61400000001')], [], 0, true],
+    ['legacy case with no snapshot', null, [rep('a@x.com')], [], 0, null],
+  ] as const)('%s', (_, required, reports, contacts, remaining, reachable) => {
+    expect(confirmationOutlook(required, [...reports], [...contacts])).toEqual({
+      remainingEligibleReporters: remaining,
+      confirmationRequirementReachable: reachable,
+    });
   });
 });
 

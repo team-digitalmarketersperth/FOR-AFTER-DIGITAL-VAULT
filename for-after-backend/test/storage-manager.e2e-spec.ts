@@ -19,6 +19,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { verifyEmail } from './verify-email.js';
 
 // Storage Manager: the read-only list + breakdown over real PostgreSQL, and
 // deletion through each feature's own endpoint. Synthetic READY rows are
@@ -109,7 +110,7 @@ describe('Storage Manager (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post(api('/auth/register'))
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     ana = await signIn(emails[0]);
     ben = await signIn(emails[1]);

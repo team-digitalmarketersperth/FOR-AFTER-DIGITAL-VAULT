@@ -1,3 +1,4 @@
+import { staleEditError } from '../common/edit-revision.js';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -27,6 +28,8 @@ const tagSelect = {
 
 // ownerUserId and deletedAt never leave the API; tags are { id, name } only.
 const memorySelect = {
+  // Readiness S2-004: the edit token; a save sends it back as baseRevision.
+  revision: true,
   id: true,
   title: true,
   category: true,
@@ -229,9 +232,11 @@ export class MemoryVaultService {
   ): Promise<MemoryResponse> {
     try {
       const row = await this.prisma.$transaction(async (tx) => {
+        // Readiness S2-004: the revision is in the conditional UPDATE: a stale save writes nothing (tags included).
         const updated = await tx.memoryVaultItem.update({
-          where: this.owned(ownerUserId, id),
+          where: { ...this.owned(ownerUserId, id), revision: dto.baseRevision },
           data: {
+            revision: { increment: 1 },
             title: dto.title,
             category: dto.category,
             textContent: dto.textContent,
@@ -248,7 +253,10 @@ export class MemoryVaultService {
       });
       return toResponse(row);
     } catch (err) {
-      if (isNoMatch(err)) throw new NotFoundException(MEMORY_NOT_FOUND);
+      if (isNoMatch(err)) {
+        if (await this.prisma.memoryVaultItem.count({ where: this.owned(ownerUserId, id) })) throw staleEditError();
+        throw new NotFoundException(MEMORY_NOT_FOUND);
+      }
       throw err;
     }
   }

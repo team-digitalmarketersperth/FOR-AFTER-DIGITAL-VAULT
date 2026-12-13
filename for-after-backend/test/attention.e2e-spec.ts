@@ -16,6 +16,8 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
+import { verifyEmail } from './verify-email.js';
+import { revisionOf } from './revision.js';
 
 // "Needs your attention" end to end: real HTTP, guards and PostgreSQL. Each
 // item appears from real state and disappears when the Customer fixes it.
@@ -77,7 +79,7 @@ describe('Attention (e2e)', () => {
       await request(app.getHttpServer())
         .post(api('/auth/register'))
         .send({ email, password, firstName: key, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
       agents[key] = request.agent(app.getHttpServer());
       await agents[key].post(api('/auth/login')).send({ email, password }).expect(200);
     }
@@ -145,14 +147,14 @@ describe('Attention (e2e)', () => {
       .post(api(`/messages/${drafts[1]}/schedule`))
       .send({ triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00' })
       .expect(201);
-    await agents.ada.patch(api(`/recipients/${sofia}`)).send({ birthday: null }).expect(200);
+    await agents.ada.patch(api(`/recipients/${sofia}`)).send({ baseRevision: await revisionOf(`/recipients/${sofia}`), birthday: null }).expect(200);
     const item = (await attention()).items.find((i) => i.key === `RECIPIENT_BIRTHDAY_MISSING:${sofia}`);
     expect(item).toMatchObject({
       title: 'Sofia is missing a birthday',
       description: 'Needed for 1 scheduled birthday message.',
       priority: 'MEDIUM',
     });
-    await agents.ada.patch(api(`/recipients/${sofia}`)).send({ birthday: '1990-05-05' }).expect(200);
+    await agents.ada.patch(api(`/recipients/${sofia}`)).send({ baseRevision: await revisionOf(`/recipients/${sofia}`), birthday: '1990-05-05' }).expect(200);
     expect((await titles()).some((t) => t.includes('Sofia'))).toBe(false);
   });
 

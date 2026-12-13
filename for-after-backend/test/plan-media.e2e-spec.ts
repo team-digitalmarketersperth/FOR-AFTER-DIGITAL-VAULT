@@ -28,6 +28,7 @@ import { UsersModule } from '../src/users/users.module.js';
 import { FakeEmailProvider } from './fake-email.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Updated Plans Step 4: new content media by kind for an entitled, explicitly mapped tier (synthetic tiers set on
 // BillingAccount rows; nothing maps real Stripe subscriptions yet). Premium adds photos and audio, never new video;
@@ -136,8 +137,8 @@ describe('Media capabilities by tier (e2e, PostgreSQL)', () => {
   it('Premium uploads: photo and audio accepted, video refused (TIER_REQUIRED) in every section, with nothing reserved', async () => {
     const message = await newMessage('prem', 'MIXED');
     const memory = (await agents.prem.post(api('/memory-vault')).send({ title: 'Beach', category: 'OTHER' }).expect(201)).body.id;
-    await agents.prem.put(api(`/my-story/prompts/${STORY}/response`)).send({ textContent: 'A house.' }).expect(200);
-    await agents.prem.put(api(`/my-wishes/prompts/${WISH}/response`)).send({ textContent: 'Small.' }).expect(200);
+    await agents.prem.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(agents.prem, `/my-story/prompts/${STORY}/response`), textContent: 'A house.' }).expect(200);
+    await agents.prem.put(api(`/my-wishes/prompts/${WISH}/response`)).send({ baseRevision: await answerRevisionOf(agents.prem, `/my-wishes/prompts/${WISH}/response`), textContent: 'Small.' }).expect(200);
     // Video exists in messages, My Story and My Wishes. The Memory Vault never takes video for any plan (Phase 12 rule,
     // validation + a database constraint), so there it stays the existing 400, not a tier refusal.
     const sections = [`/messages/${message}/media`, `/my-story/prompts/${STORY}/response/media`, `/my-wishes/prompts/${WISH}/response/media`];
@@ -170,12 +171,12 @@ describe('Media capabilities by tier (e2e, PostgreSQL)', () => {
     // A VIDEO message from a Complete era, with its READY video.
     const old = await prisma.message.create({ data: { ownerUserId: ids.prem, title: 'From before', contentType: 'VIDEO', status: 'DRAFT', recipients: { create: [{ recipientId: people.prem }] } }, select: { id: true } });
     const video = await prisma.mediaAsset.create({ data: { ...ready('prem', 'VIDEO'), messageId: old.id }, select: { id: true } });
-    await agents.prem.patch(api(`/messages/${old.id}`)).send({ title: 'Renamed, video kept' }).expect(200);
-    await agents.prem.patch(api(`/messages/${old.id}`)).send({ contentType: 'MIXED', textContent: 'And words.' }).expect(200); // MIXED keeps the same video
+    await agents.prem.patch(api(`/messages/${old.id}`)).send({ baseRevision: await revisionOf(`/messages/${old.id}`), title: 'Renamed, video kept' }).expect(200);
+    await agents.prem.patch(api(`/messages/${old.id}`)).send({ baseRevision: await revisionOf(`/messages/${old.id}`), contentType: 'MIXED', textContent: 'And words.' }).expect(200); // MIXED keeps the same video
     expect((await agents.prem.get(api(`/messages/${old.id}/media/${video.id}/access-url`)).expect(200)).body.url).toEqual(expect.any(String));
     // A photo message can't become VIDEO, and the title sent with it is not saved either.
     const photo = await newMessage('prem', 'PHOTO');
-    expectVideoRefused(await agents.prem.patch(api(`/messages/${photo}`)).send({ contentType: 'VIDEO', title: 'Must not save' }), 'PHOTO→VIDEO');
+    expectVideoRefused(await agents.prem.patch(api(`/messages/${photo}`)).send({ baseRevision: await revisionOf(`/messages/${photo}`), contentType: 'VIDEO', title: 'Must not save' }), 'PHOTO→VIDEO');
     const after = (await agents.prem.get(api(`/messages/${photo}`)).expect(200)).body;
     expect([after.contentType, after.title]).toEqual(['PHOTO', 'For Sofia']);
     // Replacing: a new video into the old VIDEO message is refused; removing the existing one is allowed.
@@ -224,7 +225,7 @@ describe('Media capabilities by tier (e2e, PostgreSQL)', () => {
     const photo = await prisma.memoryVaultMediaAsset.create({ data: { ...ready('comp', 'PHOTO'), memoryVaultItemId: memory }, select: { id: true } });
     await setTier('comp', 'PREMIUM');
     try {
-      const saved = (await agents.comp.put(api(`/my-story/prompts/${STORY}/response`)).send({ textContent: 'Linked.', memoryVaultItemIds: [memory] }).expect(200)).body;
+      const saved = (await agents.comp.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(agents.comp, `/my-story/prompts/${STORY}/response`), textContent: 'Linked.', memoryVaultItemIds: [memory] }).expect(200)).body;
       expect(saved.memories).toEqual([{ id: memory, title: 'Linked', category: 'OTHER' }]);
       expect(JSON.stringify((await agents.comp.get(api('/my-story/book')).expect(200)).body)).not.toContain(photo.id);
       // A linked memory's file is not one of the answer's files, so it can't be copied through the answer.
@@ -263,8 +264,8 @@ describe('Media capabilities by tier (e2e, PostgreSQL)', () => {
   });
 
   it('downgrade mid-upload in My Story and My Wishes: the video is removed once at completion, storage released once', async () => {
-    await agents.comp.put(api(`/my-wishes/prompts/${WISH}/response`)).send({ textContent: 'Small.' }).expect(200);
-    await agents.comp.put(api(`/my-story/prompts/${STORY}/response`)).send({ textContent: 'A house.' }).expect(200);
+    await agents.comp.put(api(`/my-wishes/prompts/${WISH}/response`)).send({ baseRevision: await answerRevisionOf(agents.comp, `/my-wishes/prompts/${WISH}/response`), textContent: 'Small.' }).expect(200);
+    await agents.comp.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(agents.comp, `/my-story/prompts/${STORY}/response`), textContent: 'A house.' }).expect(200);
     const before = await usage('comp');
     const paths = [`/my-story/prompts/${STORY}/response/media`, `/my-wishes/prompts/${WISH}/response/media`];
     const started = [];

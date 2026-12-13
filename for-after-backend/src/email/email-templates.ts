@@ -205,6 +205,29 @@ export const resetPassword = (
     `This link expires in ${lifetime(expiresInSeconds)} and can be used once. If you didn't ask to reset your password, you can ignore this email; nothing will change.`,
   );
 
+/**
+ * PROD-006: someone registered with an address that already has an account.
+ * Says nothing about who tried; the reset link is the way back in (and proves
+ * the inbox, which also confirms an unverified address).
+ */
+export const accountExists = (
+  appBaseUrl: string,
+  token: string,
+  firstName: string | null | undefined,
+  expiresInSeconds: number,
+) =>
+  accountLink(
+    'You already have a For After account',
+    firstName,
+    [
+      'Someone tried to create a For After account with this email address, which already has an account.',
+      "If it was you, there's no need to register again. Sign in, or choose a new password with the button below; that also confirms your email address.",
+    ],
+    'Reset password',
+    `${appBaseUrl}/reset-password?token=${encodeURIComponent(token)}`,
+    `This link expires in ${lifetime(expiresInSeconds)} and can be used once. If it wasn't you, you can ignore this email; your account and password have not changed.`,
+  );
+
 /** A SUPER_ADMIN created an ADMIN account: the link sets the first password (two-factor follows at sign-in). */
 export const adminInvitation = (
   appBaseUrl: string,
@@ -382,7 +405,11 @@ export function providerTest(provider: string): RenderedEmail {
   ];
   return {
     subject: title,
-    html: layout(title, lines.map((l) => para(escape(l))).join(''), escape(FOOTER)),
+    html: layout(
+      title,
+      lines.map((l) => para(escape(l))).join(''),
+      escape(FOOTER),
+    ),
     text: `For After\n\n${title}\n\n${lines.join('\n\n')}\n\n${FOOTER}\n`,
   };
 }
@@ -393,12 +420,22 @@ export function providerTest(provider: string): RenderedEmail {
  * character is escaped, blank lines become paragraphs and single line breaks
  * become <br>. The optional button links to an allowlisted app path only.
  */
-export const TEST_NOTICE = 'This is a test announcement. It has not been sent to customers.';
+export const TEST_NOTICE =
+  'This is a test announcement. It has not been sent to customers.';
 // Step 7: every announcement is optional news, sent only with the Customer's consent.
-export const UNSUBSCRIBE_NOTICE = "You're receiving this because you chose to hear news from For After.";
+export const UNSUBSCRIBE_NOTICE =
+  "You're receiving this because you chose to hear news from For After.";
 
 export function announcement(
-  { subject, body, cta }: { subject: string; body: string; cta: { label: string; path: string } | null },
+  {
+    subject,
+    body,
+    cta,
+  }: {
+    subject: string;
+    body: string;
+    cta: { label: string; path: string } | null;
+  },
   appBaseUrl: string,
   // Step 2 test emails: "[TEST] " subject prefix and a notice above the message; otherwise identical.
   test = false,
@@ -411,7 +448,11 @@ export function announcement(
     .map((p) => p.trim())
     .filter(Boolean);
   const url = cta && `${appBaseUrl}${cta.path}`;
-  const notice = test ? para(`<span style="color:${C.muted};font-size:14px;">${escape(TEST_NOTICE)}</span>`) : '';
+  const notice = test
+    ? para(
+        `<span style="color:${C.muted};font-size:14px;">${escape(TEST_NOTICE)}</span>`,
+      )
+    : '';
   const html = layout(
     subject,
     `${notice}${paragraphs.map((p) => para(p.split('\n').map(escape).join('<br>'))).join('')}${cta ? button(cta.label, url!) : ''}`,

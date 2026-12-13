@@ -1,3 +1,4 @@
+import { staleEditError } from '../common/edit-revision.js';
 import {
   BadRequestException,
   Injectable,
@@ -19,6 +20,8 @@ import {
 // ownerUserId, deletedAt and the prompt snapshot never leave the API.
 // Phase 15B: plus the number of READY files (listed by …/response/media).
 const responseSelect = {
+  // Readiness S2-004: the edit token (0 until the first save); a save sends it back as baseRevision.
+  revision: true,
   id: true,
   promptKey: true,
   textContent: true,
@@ -100,7 +103,7 @@ export async function liveWishId(
   const created = await tx.myWishResponse.upsert({
     where: unique,
     create: { ownerUserId, promptKey: prompt.key, ...fresh },
-    update: { ...fresh, deletedAt: null },
+    update: { ...fresh, deletedAt: null, revision: 0 /* shortcut: an empty upload shell counts as "no saved answer" (0); a stale tab from before a delete whose old revision equals the new first save's is not caught */ },
     select: { id: true },
   });
   return created.id;
@@ -172,7 +175,7 @@ export class MyWishesService {
   async save(
     ownerUserId: string,
     prompt: MyWishPrompt,
-    { textContent, privateNote }: { textContent?: string | null; privateNote?: string | null },
+    { textContent, privateNote, baseRevision }: { textContent?: string | null; privateNote?: string | null; baseRevision: number },
   ): Promise<WishResponse> {
     const snapshot = {
       promptTextSnapshot: prompt.prompt,
@@ -183,9 +186,11 @@ export class MyWishesService {
       const cap = (await lockAnswerEntitlements(tx, ownerUserId, this.policy)).questions;
       const row = await tx.myWishResponse.findUnique({
         where: { ownerUserId_promptKey: { ownerUserId, promptKey: prompt.key } },
-        select: { textContent: true, deletedAt: true },
+        select: { textContent: true, deletedAt: true, revision: true },
       });
       const live = row && !row.deletedAt ? row : null;
+      // Readiness S2-004: under the Customer lock above, so one save per revision applies; a deleted wish is 0.
+      if ((live?.revision ?? 0) !== baseRevision) throw staleEditError();
       const existed = !!live;
       await assertQuestionSlot(tx, ownerUserId, cap, live?.textContent, textContent === undefined ? live?.textContent : textContent);
       const saved = toResponse(
@@ -199,8 +204,10 @@ export class MyWishesService {
             ...snapshot,
             textContent: textContent ?? null,
             privateNote: privateNote ?? null,
+            revision: 1,
           },
           update: {
+            revision: { increment: 1 },
             ...snapshot,
             // A restored (deleted) wish never brings its old text or note back.
             textContent: existed ? textContent : (textContent ?? null),

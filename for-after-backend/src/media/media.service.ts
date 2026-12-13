@@ -73,10 +73,11 @@ const MEDIA_NOT_FOUND = 'Media not found.';
 export const NOT_DRAFT =
   'Media can only be changed on a draft message. Unschedule it first.';
 export const NOT_UPLOADED = 'The file has not been uploaded yet.';
+// Shown to Customers as is: no API wording (they cannot "request an upload URL").
 export const UPLOAD_MISMATCH =
-  'The uploaded file does not match the upload request. Request a new upload URL.';
+  "This file's contents don't match its file type, so it can't be added. Please choose a different file.";
 export const UPLOAD_FAILED =
-  'This upload failed verification. Request a new upload URL.';
+  "This upload couldn't be verified. Please upload the file again.";
 // One text for every media table (MediaCleanup.claimScanOrThrow uses it too).
 export { NOT_READY };
 // Malware scan outcomes: generic on purpose (no scanner names or output).

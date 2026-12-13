@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import session from 'express-session';
 import request from 'supertest';
+import { answerRevisionOf } from './revision.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
@@ -14,6 +15,7 @@ import {
 } from '../src/my-story/my-story.prompts.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // Real HTTP, validation, guards, sessions and PostgreSQL. No storage needed.
 // Fictional data only; the test users are removed afterwards.
@@ -70,7 +72,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -85,7 +87,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
     const anon = request(app.getHttpServer());
     await anon.get(root).expect(401);
     await anon.get(early).expect(401);
-    await anon.put(earlyAnswer).send({ textContent: 'x' }).expect(401);
+    await anon.put(earlyAnswer).send({ baseRevision: await answerRevisionOf(anon, earlyAnswer), textContent: 'x' }).expect(401);
     await anon.delete(earlyAnswer).expect(401);
     for (const role of ['ADMIN', 'SUPER_ADMIN'] as const) {
       await prisma.user.update({ where: { email: emails[2] }, data: { role } });
@@ -97,7 +99,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
       const { agent: admin } = await adminSignIn(app, emails[2], password);
       await admin.get(root).expect(401);
       await admin.get(earlyAnswer).expect(401);
-      await admin.put(earlyAnswer).send({ textContent: 'x' }).expect(401);
+      await admin.put(earlyAnswer).send({ baseRevision: await answerRevisionOf(admin, earlyAnswer), textContent: 'x' }).expect(401);
       await admin.delete(earlyAnswer).expect(401);
     }
   });
@@ -142,7 +144,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
     await lisa.get(`${root}/legacy.unknown/response`).expect(404);
     await lisa
       .put(`${root}/legacy.unknown/response`)
-      .send({ textContent: 'x' })
+      .send({ baseRevision: await answerRevisionOf(lisa, `${root}/legacy.unknown/response`), textContent: 'x' })
       .expect(404);
     await lisa.get(`${root}/Legacy.Remembered`).expect(400);
     await lisa.get(`${root}/..%2F..%2Fetc`).expect(400);
@@ -165,7 +167,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
       { textContent: 'x', recipientIds: [] },
       { textContent: 'x', scheduledFor: '2030-01-01T00:00:00Z' },
     ]) {
-      await lisa.put(earlyAnswer).send(body).expect(400);
+      await lisa.put(earlyAnswer).send({ baseRevision: await answerRevisionOf(lisa, earlyAnswer), ...body }).expect(400);
     }
     expect(await rowsFor(emails[0], 'childhood.earliest-memory')).toEqual([]);
   });
@@ -173,8 +175,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
   it('saves, reads, updates, deletes and restores one logical answer', async () => {
     const first = await lisa
       .put(earlyAnswer)
-      .send({
-        textContent: 'I remember playing in the garden outside our first home.',
+      .send({ baseRevision: await answerRevisionOf(lisa, earlyAnswer),         textContent: 'I remember playing in the garden outside our first home.',
       })
       .expect(200);
     expect(Object.keys(first.body).sort()).toEqual([
@@ -186,6 +187,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
       'promptKey',
       'promptTextSnapshot',
       'promptVersion',
+      'revision',
       'textContent',
       'updatedAt',
     ]);
@@ -207,8 +209,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
 
     const updated = await lisa
       .put(earlyAnswer)
-      .send({
-        textContent:
+      .send({ baseRevision: await answerRevisionOf(lisa, earlyAnswer),         textContent:
           'My earliest memory is playing with my sister in our garden.',
       })
       .expect(200);
@@ -236,7 +237,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
 
     const restored = await lisa
       .put(earlyAnswer)
-      .send({ textContent: 'I decided to write this memory again.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, earlyAnswer), textContent: 'I decided to write this memory again.' })
       .expect(200);
     expect(restored.body.id).toBe(id);
     rows = await rowsFor(emails[0], 'childhood.earliest-memory');
@@ -254,17 +255,17 @@ describe('My Story (e2e, PostgreSQL)', () => {
     const raw = '  <b>Not HTML</b> & "quotes"\n\nSecond paragraph.  ';
     const res = await lisa
       .put(`${root}/values.guiding-values/response`)
-      .send({ textContent: raw })
+      .send({ baseRevision: await answerRevisionOf(lisa, `${root}/values.guiding-values/response`), textContent: raw })
       .expect(200);
     expect(res.body.textContent).toBe(raw);
     // Approved limit: 50,000 characters, enforced by the server.
     await lisa
       .put(`${root}/values.guiding-values/response`)
-      .send({ textContent: 'x'.repeat(MY_STORY_ANSWER_MAX) })
+      .send({ baseRevision: await answerRevisionOf(lisa, `${root}/values.guiding-values/response`), textContent: 'x'.repeat(MY_STORY_ANSWER_MAX) })
       .expect(200);
     await lisa
       .put(`${root}/values.guiding-values/response`)
-      .send({ textContent: 'x'.repeat(MY_STORY_ANSWER_MAX + 1) })
+      .send({ baseRevision: await answerRevisionOf(lisa, `${root}/values.guiding-values/response`), textContent: 'x'.repeat(MY_STORY_ANSWER_MAX + 1) })
       .expect(400);
   });
 
@@ -272,7 +273,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
     const answer = `${root}/milestones.favourite-day/response`;
     await lisa
       .put(answer)
-      .send({ textContent: 'A summer day at the beach.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer), textContent: 'A summer day at the beach.' })
       .expect(200);
     // Simulate a catalogue change after this answer: it was written for an
     // older (v1) wording; the catalogue now has a newer one.
@@ -284,7 +285,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
     // Editing keeps the answered wording and version.
     const edited = await lisa
       .put(answer)
-      .send({ textContent: 'A summer day at the beach, edited.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer), textContent: 'A summer day at the beach, edited.' })
       .expect(200);
     expect(edited.body).toMatchObject({
       id: row.id,
@@ -304,7 +305,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
     await lisa.delete(answer).expect(204);
     const again = await lisa
       .put(answer)
-      .send({ textContent: 'Written again.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer), textContent: 'Written again.' })
       .expect(200);
     expect(again.body).toMatchObject({
       id: row.id,
@@ -325,7 +326,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
   it('keeps Lisa and John completely separate', async () => {
     const lisaText = 'I hope my family remembers my kindness.';
     const johnText = 'I hope people remember my curiosity.';
-    await lisa.put(legacyAnswer).send({ textContent: lisaText }).expect(200);
+    await lisa.put(legacyAnswer).send({ baseRevision: await answerRevisionOf(lisa, legacyAnswer), textContent: lisaText }).expect(200);
 
     await john.get(legacyAnswer).expect(404);
     await john.delete(legacyAnswer).expect(404);
@@ -333,7 +334,7 @@ describe('My Story (e2e, PostgreSQL)', () => {
     expect(JSON.stringify(johnList.body)).not.toContain(lisaText);
     expect(johnList.body.every((p: PromptView) => !p.answered)).toBe(true);
 
-    await john.put(legacyAnswer).send({ textContent: johnText }).expect(200);
+    await john.put(legacyAnswer).send({ baseRevision: await answerRevisionOf(john, legacyAnswer), textContent: johnText }).expect(200);
     const johnAnswer = await john.get(legacyAnswer).expect(200);
     expect(johnAnswer.body.textContent).toBe(johnText);
     expect(JSON.stringify((await john.get(root)).body)).not.toContain(lisaText);

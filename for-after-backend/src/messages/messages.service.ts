@@ -13,7 +13,8 @@ import {
   Prisma,
 } from '../generated/prisma/client.js';
 import { MediaCleanup, cleanupRefSelect } from '../media/media-cleanup.service.js';
-import { noteActivity } from '../activity/customer-activity.js';
+import { noteActivity, recordActivity } from '../activity/customer-activity.js';
+import { staleEditError } from '../common/edit-revision.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateMessageDto } from './dto/create-message.dto.js';
 import { UpdateMessageDto } from './dto/update-message.dto.js';
@@ -55,6 +56,8 @@ export const messageSelect = {
   createdAt: true,
   updatedAt: true,
   recipients: recipientsSelect,
+  // Readiness S2-004: the edit token (any saved change increments it); send back as baseRevision.
+  revision: true,
   // The current version number (0 before the first save with history).
   versions: { select: { version: true }, orderBy: { version: 'desc' }, take: 1 },
 } satisfies Prisma.MessageSelect;
@@ -72,6 +75,8 @@ const summarySelect = {
 } satisfies Prisma.MessageSelect;
 
 type MessageRow = Prisma.MessageGetPayload<{ select: typeof messageSelect }>;
+const sameSet = (a: string[], b: string[]) => a.length === b.length && b.every((x) => a.includes(x.toLowerCase()));
+
 export type MessageResponse = Omit<MessageRow, 'recipients' | 'versions'> & {
   recipients: MessageRow['recipients'][number]['recipient'][];
   version: number;
@@ -229,10 +234,14 @@ export class MessagesService {
     }
     const row = await this.prisma.$transaction(async (tx) => {
       const before = await lockOwnedDraft(tx, ownerUserId, id);
+      // Readiness S2-004: checked under the row lock, so exactly one save per revision applies; nothing is written
+      // for a stale one (no partial save, no merge of recipients).
+      if (before.revision !== dto.baseRevision) throw staleEditError();
       // Trial Step 4: only a change to a non-text format is paid-only; keeping a message's current format (e.g. text
       // edits to a photo message from before) never is, and nothing attached is touched.
       // Updated Plans Step 4: by the new format's kind (VIDEO needs video; MIXED needs some media, never video itself).
       if (isNewNonTextFormat(dto.contentType, before.contentType)) await this.features.assertMedia(ownerUserId, formatMediaKinds(dto.contentType!), tx);
+      const beforeRecipients = (await tx.messageRecipient.findMany({ where: { messageId: id }, select: { recipientId: true } })).map((r) => r.recipientId);
       const saved = await tx.message.update({
         where: { id },
         data: {
@@ -246,10 +255,15 @@ export class MessagesService {
             deleteMany: {},
             create: assign(dto.recipientIds),
           },
+          revision: { increment: 1 },
         },
         select: { id: true, title: true, contentType: true, textContent: true },
       });
       await recordVersion(tx, id, before, saved, MessageVersionReason.EDITED);
+      // Versions hold title, format and text only: an assignment change gets its own history row (ids only).
+      if (dto.recipientIds && !sameSet(beforeRecipients, dto.recipientIds)) {
+        await recordActivity(tx, { userId: ownerUserId, type: 'MESSAGE_RECIPIENTS_CHANGED', entityId: id });
+      }
       await tx.draftRecovery.deleteMany({
         where: { userId: ownerUserId, type: 'MESSAGE', key: id },
       });

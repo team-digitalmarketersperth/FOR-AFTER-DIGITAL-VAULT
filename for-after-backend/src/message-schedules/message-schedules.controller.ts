@@ -1,4 +1,4 @@
-import { RequiresPlan } from '../billing/billing-access.js';
+import { NoPlanRequired, RequiresPlan } from '../billing/billing-access.js';
 import {
   Body,
   Controller,
@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   UseGuards,
 } from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
@@ -16,6 +17,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { CustomerGuard } from '../auth/guards/customer.guard.js';
 import { SessionAuthGuard } from '../auth/guards/session-auth.guard.js';
 import type { SafeUser } from '../users/users.service.js';
+import { CorrectRecipientsDto } from './dto/correct-recipients.dto.js';
 import { CreateMessageScheduleDto } from './dto/create-message-schedule.dto.js';
 import { UpdateMessageScheduleDto } from './dto/update-message-schedule.dto.js';
 import {
@@ -57,6 +59,17 @@ export class MessageSchedulesController {
     @Body() dto: UpdateMessageScheduleDto,
   ): Promise<ScheduleResponse> {
     return this.schedules.update(user.id, messageId, dto);
+  }
+
+  // Readiness S2-005: who receives a scheduled message that has no one left. Open without a plan (like unscheduling).
+  @Put('recipients')
+  @NoPlanRequired()
+  correctRecipients(
+    @CurrentUser() user: SafeUser,
+    @Param('messageId', ParseUUIDPipe) messageId: string,
+    @Body() dto: CorrectRecipientsDto,
+  ): Promise<ScheduleResponse> {
+    return this.schedules.correctRecipients(user.id, messageId, dto);
   }
 
   @Delete()

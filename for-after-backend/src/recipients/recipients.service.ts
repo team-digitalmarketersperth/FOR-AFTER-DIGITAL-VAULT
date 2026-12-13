@@ -1,3 +1,4 @@
+import { staleEditError } from '../common/edit-revision.js';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -20,6 +21,8 @@ import { UpdateRecipientDto } from './dto/update-recipient.dto.js';
 
 // ownerUserId and deletedAt never leave the API.
 const recipientSelect = {
+  // Readiness S2-004: the edit token; a save sends it back as baseRevision.
+  revision: true,
   id: true,
   firstName: true,
   lastName: true,
@@ -61,7 +64,7 @@ const toResponse = ({ photos, ...row }: RecipientRow): RecipientResponse => ({
 });
 
 // Explicit field list, so nothing else from a request can reach the database.
-const toData = (dto: UpdateRecipientDto) => ({
+const toData = (dto: Omit<UpdateRecipientDto, 'baseRevision'>) => ({
   firstName: dto.firstName,
   lastName: dto.lastName,
   relationship: dto.relationship,
@@ -160,7 +163,8 @@ export class RecipientsService {
     id: string,
     dto: UpdateRecipientDto,
   ): Promise<RecipientResponse> {
-    const row = await this.updateOwned(ownerUserId, id, toData(dto));
+    // Readiness S2-004: the revision is part of the one conditional UPDATE, so a stale save writes nothing.
+    const row = await this.updateOwned(ownerUserId, id, { ...toData(dto), revision: { increment: 1 } }, this.prisma, dto.baseRevision);
     await noteActivity(this.prisma, { userId: ownerUserId, type: 'PERSON_UPDATED', entityId: id });
     return toResponse(row);
   }
@@ -192,10 +196,11 @@ export class RecipientsService {
     id: string,
     data: Prisma.RecipientUpdateInput,
     client: PrismaService | Prisma.TransactionClient = this.prisma,
+    baseRevision?: number,
   ): Promise<RecipientRow> {
     try {
       return await client.recipient.update({
-        where: this.owned(ownerUserId, id),
+        where: { ...this.owned(ownerUserId, id), ...(baseRevision !== undefined && { revision: baseRevision }) },
         data,
         select: recipientSelect,
       });
@@ -204,6 +209,7 @@ export class RecipientsService {
         err instanceof Prisma.PrismaClientKnownRequestError &&
         err.code === 'P2025'
       ) {
+        if (baseRevision !== undefined && (await client.recipient.count({ where: this.owned(ownerUserId, id) }))) throw staleEditError();
         throw new NotFoundException(NOT_FOUND);
       }
       throw err;

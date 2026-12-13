@@ -5,6 +5,7 @@ import { ThrottlerGuard } from '@nestjs/throttler';
 import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
+import { answerRevisionOf, revisionOf } from './revision.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
@@ -34,6 +35,7 @@ import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.
 import { FAKE_MALWARE, FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage, fileStart } from './fake-media-storage.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 15B (approved policy): rich My Wishes (photo/audio/video) and
 // Wish → Message: an independent DRAFT that goes through the normal
@@ -234,7 +236,7 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
       await http()
         .post(api('/auth/register'))
         .send({ email, password, firstName: key, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     await prisma.user.update({
       where: { email: users.admin },
@@ -319,7 +321,7 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
     it('text + audio + video join the same wish; an infected or fake file never becomes READY', async () => {
       await agents.lisa
         .put(answer())
-        .send({ textContent: WISH_TEXT })
+        .send({ baseRevision: await answerRevisionOf(agents.lisa, answer()), textContent: WISH_TEXT })
         .expect(200);
       ids.audio = await attach(agents.lisa, 'AUDIO', 'audio/mpeg');
       ids.video = await attach(agents.lisa, 'VIDEO', 'video/mp4');
@@ -367,9 +369,9 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
 
     it('a files-only wish is a wish; an empty one is refused', async () => {
       const key = 'ceremony.setting';
-      await agents.lisa.put(answer(key)).send({}).expect(400);
+      await agents.lisa.put(answer(key)).send({ baseRevision: await answerRevisionOf(agents.lisa, answer(key)) }).expect(400);
       await attach(agents.lisa, 'PHOTO', 'image/webp', { key });
-      const res = await agents.lisa.put(answer(key)).send({}).expect(200);
+      const res = await agents.lisa.put(answer(key)).send({ baseRevision: await answerRevisionOf(agents.lisa, answer(key)) }).expect(200);
       expect(res.body).toMatchObject({ textContent: null, mediaCount: 1 });
       await agents.lisa.delete(answer(key)).expect(204);
       expect((await agents.lisa.get(media(key)).expect(200)).body).toEqual([]);
@@ -504,7 +506,7 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
       // Editing a message never edits the wish.
       await agents.lisa
         .patch(api(`/messages/${extra}`))
-        .send({ title: 'Edited in the message only' })
+        .send({ baseRevision: await revisionOf(`/messages/${extra}`), title: 'Edited in the message only' })
         .expect(200);
       const [copy] = (
         await agents.lisa.get(api(`/messages/${extra}/media`)).expect(200)
@@ -522,7 +524,7 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
       // Editing, then deleting the wish (and its files) after scheduling.
       await agents.lisa
         .put(answer())
-        .send({ textContent: 'Changed my mind.' })
+        .send({ baseRevision: await answerRevisionOf(agents.lisa, answer()), textContent: 'Changed my mind.' })
         .expect(200);
       await agents.lisa.delete(`${media()}/${ids.photo}`).expect(204);
       await agents.lisa.delete(answer()).expect(204);

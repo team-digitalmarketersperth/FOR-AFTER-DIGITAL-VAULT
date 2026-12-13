@@ -5,7 +5,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { type Job, UnrecoverableError, Worker } from 'bullmq';
+import { DelayedError, type Job, UnrecoverableError, Worker } from 'bullmq';
 import { isUUID } from 'class-validator';
 import { DeadLetterService } from '../dead-letters/dead-letter.service.js';
 import { maskEmail } from '../auth/dto/register.dto.js';
@@ -21,6 +21,12 @@ import {
 } from './release-notification-queue.service.js';
 
 export type NotificationOutcome = 'sent' | 'already_sent' | 'stale';
+
+/**
+ * Readiness F: how long one worker owns a send. Longer than any provider call (EMAIL_SEND_TIMEOUT_MS, 10 s by
+ * default) plus the SENT write, so only a crashed or frozen worker's claim ever expires.
+ */
+export const SEND_LEASE_MS = 5 * 60_000;
 
 /**
  * Worker for the `email-delivery` queue. Re-reads PostgreSQL every time: sends
@@ -52,7 +58,7 @@ export class ReleaseNotificationProcessor
     const { queueName, connection } = this.queue.settings;
     this.worker = new Worker<NotificationJobData>(
       queueName,
-      (job) => this.process(job),
+      (job, token) => this.process(job, new Date(), token),
       { connection },
     );
     this.worker.on('error', (err) =>
@@ -91,13 +97,14 @@ export class ReleaseNotificationProcessor
     }
   }
 
-  async process(job: Job<NotificationJobData>): Promise<NotificationOutcome> {
+  async process(job: Job<NotificationJobData>, now = new Date(), token?: string): Promise<NotificationOutcome> {
     const id = job.data?.notificationId;
     if (typeof id !== 'string' || !isUUID(id)) return 'stale';
     const row = await this.prisma.releaseNotification.findUnique({
       where: { id },
       select: {
         status: true,
+        claimedAt: true,
         grant: {
           select: {
             recipientEmailNormalized: true,
@@ -115,11 +122,36 @@ export class ReleaseNotificationProcessor
     if (!GRANTABLE_STATUSES.includes(status)) return 'stale';
     if (row.status === 'SENT') return 'already_sent';
 
+    // Readiness F: claim the send (one conditional UPDATE). Graph has no idempotency key, so this is what stops two
+    // workers, or a job BullMQ thought stalled, from sending the same email at once.
+    const leaseFrom = new Date(now.getTime() - SEND_LEASE_MS);
+    const claimed = await this.prisma.releaseNotification.updateMany({
+      // Not SENT: PENDING, or FAILED being retried by an admin (the dead-letter retry reuses the row).
+      where: { id, status: { not: 'SENT' }, OR: [{ claimedAt: null }, { claimedAt: { lte: leaseFrom } }] },
+      data: { claimedAt: now },
+    });
+    if (!claimed.count) {
+      const current = await this.prisma.releaseNotification.findUnique({ where: { id }, select: { status: true, claimedAt: true } });
+      if (current?.status === 'SENT') return 'already_sent';
+      if (!current?.claimedAt) return 'stale';
+      // Another worker holds the send: come back when its lease ends (it will usually have recorded SENT by then).
+      this.logger.log(`release_notification_send_in_progress notification ${id}`);
+      if (!token) return 'stale';
+      await job.moveToDelayed(current.claimedAt.getTime() + SEND_LEASE_MS, token);
+      throw new DelayedError();
+    }
+    if (row.claimedAt) {
+      // The previous holder never recorded an outcome (crash or freeze after the call?): sending again may duplicate.
+      this.logger.warn(`release_notification_possible_duplicate notification ${id} (lease expired)`);
+    }
+
     try {
       const { providerMessageId } = await this.email.send({
         kind: 'message-released',
         to,
-        // A retry after a lost response is not sent twice.
+        // Deduplicates a retry only where the provider honours it (Resend, 24 h).
+        // Microsoft Graph has no idempotency key: an accepted send whose
+        // response is lost, or a crash before SENT is recorded, can send twice.
         idempotencyKey: `release-notification/${id}`,
         ...messageReleased(
           this.config.settings.appBaseUrl,
@@ -146,11 +178,16 @@ export class ReleaseNotificationProcessor
       const retryable = err instanceof EmailSendError ? err.retryable : true;
       const last =
         !retryable || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      // A timeout may have been accepted by the provider: the retry can duplicate (at least once, never silently none).
+      if (code === 'timeout') this.logger.warn(`release_notification_possible_duplicate notification ${id} (send timed out)`);
+      else if (err instanceof EmailSendError && err.mayHaveBeenAccepted)
+        this.logger.warn(`release_notification_possible_duplicate notification ${id} (connection lost mid-send)`);
       await this.prisma.releaseNotification.update({
         where: { id },
         data: {
           attemptCount: { increment: 1 },
           lastErrorCode: code,
+          claimedAt: null, // the outcome is recorded: the retry may claim at once
           ...(last ? { status: 'FAILED' as const, failedAt: new Date() } : {}),
         },
       });

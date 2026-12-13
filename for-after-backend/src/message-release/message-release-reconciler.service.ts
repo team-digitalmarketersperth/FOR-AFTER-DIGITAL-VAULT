@@ -87,6 +87,8 @@ export class MessageReleaseReconciler
             // NOW is due from the moment it was scheduled.
             { triggerType: ReleaseTriggerType.NOW },
           ],
+          // Readiness S2-005: a schedule the worker found blocked waits for the Customer, not the next minute.
+          releaseBlockedAt: null,
           message: { status: MessageStatus.SCHEDULED, deletedAt: null },
         },
         select: { messageId: true, scheduledFor: true, createdAt: true },
@@ -118,7 +120,7 @@ export class MessageReleaseReconciler
             deathVerificationCase: {
               status: DeathVerificationCaseStatus.VERIFIED,
             },
-            message: { status: MessageStatus.SCHEDULED, deletedAt: null },
+            message: { status: MessageStatus.SCHEDULED, deletedAt: null, schedule: { releaseBlockedAt: null } },
           },
           select: { messageId: true, dueAt: true },
           orderBy: { dueAt: 'asc' },

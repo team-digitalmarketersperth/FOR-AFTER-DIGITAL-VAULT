@@ -20,10 +20,9 @@ import {
 } from '../audit/audit-log.service.js';
 import { emailKey } from '../auth/dto/register.dto.js';
 import { stripPhone } from '../recipients/dto/create-recipient.dto.js';
-import {
-  invitationState,
-  latestInvitation,
-} from '../trusted-contacts/trusted-contact-invitations.service.js';
+import { declinedRole } from '../trusted-contacts/trusted-contact-invitations.service.js';
+import { relationshipAuthority } from '../trusted-contact-auth/trusted-contact-auth.service.js';
+import { ACCOUNT_NOT_FOUND } from '../trusted-contact-portal/trusted-contact-portal.service.js';
 import { MAX_TRUSTED_CONTACTS } from '../trusted-contacts/trusted-contacts.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DeathVerificationQueue } from './death-verification-queue.service.js';
@@ -138,10 +137,55 @@ export const confirmationState = (
 };
 
 /**
+ * Step 1 (approved policy 10), admin-only: can an open case still reach its
+ * snapshotted requirement? received = distinct reporters already counted (the
+ * verify() rule; historical reports stay counted). remaining = distinct people
+ * among the Customer's contacts who could still report: not removed, reachable
+ * by email or mobile, not declined (declinedRole) and not already a reporter.
+ * Unreachable when received + remaining < required. Only surfaced: never used
+ * to verify, reject or lower the requirement.
+ */
+/** Readiness F: AFTER_REPORT / BEFORE_REPORT from recorded times; UNKNOWN for a backfilled (estimated) decline. */
+export const declineTiming = (
+  contact: { declinedAt: Date | null; declinedAtEstimated: boolean } | null,
+  reportedAt: Date,
+): 'AFTER_REPORT' | 'BEFORE_REPORT' | 'UNKNOWN' | null => {
+  if (!contact?.declinedAt) return null;
+  if (contact.declinedAtEstimated) return 'UNKNOWN';
+  return contact.declinedAt > reportedAt ? 'AFTER_REPORT' : 'BEFORE_REPORT';
+};
+
+export const confirmationOutlook = (
+  requiredConfirmations: number | null,
+  reports: ReporterSnapshot[],
+  contacts: { email: string | null; mobile: string | null; declinedAt: Date | null }[],
+) => {
+  const reporters = new Set(
+    reports
+      .map((r) => personKey(r.reporterEmailNormalized, r.reporterMobileNormalized))
+      .filter(Boolean),
+  );
+  const remaining = new Set(
+    contacts
+      .filter((c) => !declinedRole(c))
+      .map((c) => personKey(c.email, c.mobile))
+      .filter((k): k is string => !!k && !reporters.has(k)),
+  ).size;
+  return {
+    remainingEligibleReporters: remaining,
+    confirmationRequirementReachable:
+      requiredConfirmations === null
+        ? null
+        : reporters.size + remaining >= requiredConfirmations,
+  };
+};
+
+/**
  * Phase 19B: confirmations a NEW case needs, snapshotted at opening and never
  * recalculated. Counts distinct people (personKey) among the Customer's
  * contacts who can actually confirm (not removed, reachable by email or
- * mobile, invitation not declined), plus the reporter, who always counts.
+ * mobile, not declinedRole: the same rule as sign-in and reporting), plus the
+ * reporter, who is eligible by then (submitReport re-checks it).
  * 1 or 2 (product maximum: two contacts).
  */
 const requiredConfirmationsFor = async (
@@ -154,15 +198,13 @@ const requiredConfirmationsFor = async (
       deletedAt: null,
       OR: [{ email: { not: null } }, { mobile: { not: null } }],
     },
-    select: { email: true, mobile: true, invitations: latestInvitation },
+    select: relationshipAuthority,
   });
   const people = new Set(
     [
       personKey(reporter.email, reporter.mobile),
       ...contacts
-        .filter(
-          (c) => invitationState(c, c.invitations[0]).status !== 'DECLINED',
-        )
+        .filter((c) => !declinedRole(c))
         .map((c) => personKey(c.email, c.mobile)),
     ].filter(Boolean),
   );
@@ -233,10 +275,28 @@ export class DeathVerificationService {
         // Serialises every report for this Customer, so two reporters can
         // never both open a case. The partial unique index
         // "DeathVerificationCase_one_live_per_owner" is the backstop.
+        // Lock order for every writer of both rows: User, then case (verify too).
         await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${reporter.ownerUserId}::uuid FOR UPDATE`;
-        // The current case, row-locked: confirm-alive and admin decisions do
-        // not take the User lock, so this waits for any in-flight one and
-        // returns its committed status, never a stale one.
+        // PROD-001: the relationship was authorized before this transaction;
+        // re-check it under the lock (decline, removal and address changes
+        // can have committed since). Same 404 as the portal: no enumeration.
+        const live = await tx.trustedContact.findFirst({
+          where: {
+            id: reporter.id,
+            ownerUserId: reporter.ownerUserId,
+            email: reporter.email,
+            mobile: reporter.mobile,
+            deletedAt: null,
+            owner: { deletedAt: null },
+          },
+          select: relationshipAuthority,
+        });
+        if (!live || declinedRole(live)) {
+          throw new NotFoundException(ACCOUNT_NOT_FOUND);
+        }
+        // The current case, row-locked: confirm-alive, reject and the
+        // safeguard workflow lock only the case, so this waits for any
+        // in-flight one and returns its committed status, never a stale one.
         const [current] = await tx.$queryRaw<
           { id: string; status: DeathVerificationCaseStatus }[]
         >`SELECT id, status FROM "DeathVerificationCase"
@@ -252,7 +312,8 @@ export class DeathVerificationService {
         } else {
           // No case yet, or the last one closed without a death (CANCELLED /
           // REJECTED): a NEW case. The closed one stays untouched as history.
-          // Under the User lock above: contacts cannot change while sizing.
+          // Under the User lock above: creates, invitation sends and answers
+          // cannot change contacts while sizing (edits/removals: PROD-003).
           found = await tx.deathVerificationCase.create({
             data: {
               ownerUserId: reporter.ownerUserId,
@@ -579,6 +640,8 @@ export class DeathVerificationService {
             reportedDateOfDeath: true,
             note: true,
             createdAt: true,
+            // Policy 10: a reporter who has since declined is flagged, never erased.
+            reportedByTrustedContact: { select: { declinedAt: true, declinedAtEstimated: true } },
           },
         },
         auditEvents: {
@@ -621,11 +684,26 @@ export class DeathVerificationService {
     if (!found) throw new NotFoundException(CASE_NOT_FOUND);
     const { id, owner, reports, activations, requiredConfirmations, ...rest } =
       found;
+    const open = OPEN_STATUSES.includes(found.status);
+    const contacts = open
+      ? await this.prisma.trustedContact.findMany({
+          where: {
+            ownerUserId: owner.id,
+            deletedAt: null,
+            OR: [{ email: { not: null } }, { mobile: { not: null } }],
+          },
+          select: relationshipAuthority,
+        })
+      : [];
     return {
       caseId: id,
       ...rest,
       // Phase 19B: admin-only summary (never sent to contacts or Customers).
       ...confirmationState(requiredConfirmations, reports),
+      // Step 1: only meaningful while the case is open (null once decided).
+      ...(open
+        ? confirmationOutlook(requiredConfirmations, reports, contacts)
+        : { remainingEligibleReporters: null, confirmationRequirementReachable: null }),
       accountHolder: {
         userId: owner.id,
         email: owner.email,
@@ -633,10 +711,17 @@ export class DeathVerificationService {
         accountStatus: owner.status,
       },
       reportCount: reports.length,
-      reports: reports.map(({ reportedDateOfDeath, ...r }) => ({
+      reports: reports.map(({ reportedDateOfDeath, reportedByTrustedContact, ...r }) => ({
         ...r,
         reportedDateOfDeath:
           reportedDateOfDeath?.toISOString().slice(0, 10) ?? null,
+        // The report stays counted (policy 8); the admin sees that this
+        // reporter's relationship is declined now. A report is only accepted
+        // while it is not, so (rows from before the decline migration aside)
+        // the decline came after the report: no clock comparison needed.
+        reporterNowDeclined: declinedRole(reportedByTrustedContact),
+        // Readiness F: whether the decline came before or after this report, only where its time is recorded.
+        reporterDeclineTiming: declineTiming(reportedByTrustedContact, r.createdAt),
       })),
       activations: activations.map(({ message, ...a }) => ({
         ...a,
@@ -656,9 +741,20 @@ export class DeathVerificationService {
     const adminUserId = actor.userId;
     const now = new Date();
     const verifiedDeathAt = new Date(dto.verifiedDeathAt);
+    // PROD-002: the owner is needed before locking, so it is read first; it
+    // never changes, and status and reports are re-read under the locks.
+    const owner = await this.prisma.deathVerificationCase.findUnique({
+      where: { id: caseId },
+      select: { ownerUserId: true },
+    });
+    if (!owner) throw new NotFoundException(CASE_NOT_FOUND);
+    const { ownerUserId } = owner;
     const won = await this.prisma.$transaction(async (tx) => {
-      // Phase 19B: row-locked like submitReport, so a report arriving now is
-      // either counted here or waits; the count is never stale.
+      // Same order as submitReport (User, then case): verify used to lock the
+      // case first and the User at the PASSED update, which deadlocked with a
+      // concurrent report (40P01). Holding the User lock also keeps reports
+      // out until this decision commits, so the count below is final.
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${ownerUserId}::uuid FOR UPDATE`;
       const [locked] = await tx.$queryRaw<
         { status: Status; requiredConfirmations: number | null }[]
       >`SELECT status, "requiredConfirmations" FROM "DeathVerificationCase"
@@ -697,10 +793,6 @@ export class DeathVerificationService {
         },
       });
       if (!count) return false;
-      const { ownerUserId } = await tx.deathVerificationCase.findUniqueOrThrow({
-        where: { id: caseId },
-        select: { ownerUserId: true },
-      });
       await tx.user.update({
         where: { id: ownerUserId },
         data: { status: UserStatus.PASSED, passedAt: verifiedDeathAt },

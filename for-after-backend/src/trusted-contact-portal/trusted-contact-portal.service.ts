@@ -5,8 +5,10 @@ import { maskPrincipal } from '../otp-auth/otp-auth.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   activeRelationship,
+  relationshipAuthority,
   type TrustedContactPrincipal,
 } from '../trusted-contact-auth/trusted-contact-auth.service.js';
+import { declinedRole } from '../trusted-contacts/trusted-contact-invitations.service.js';
 
 // Same message for missing, deleted and someone else's relationship: never
 // 403, which would confirm the id exists.
@@ -37,10 +39,11 @@ export class TrustedContactPortalService {
   async findAccounts(
     contact: TrustedContactPrincipal,
   ): Promise<TrustedAccount[]> {
-    const rows = await this.prisma.trustedContact.findMany({
+    const candidates = await this.prisma.trustedContact.findMany({
       where: activeRelationship(contact),
       orderBy: { createdAt: 'asc' },
       select: {
+        ...relationshipAuthority,
         id: true,
         relationship: true,
         owner: {
@@ -61,6 +64,7 @@ export class TrustedContactPortalService {
         },
       },
     });
+    const rows = candidates.filter((row) => !declinedRole(row));
     this.logger.log(
       `trusted_contact_accounts_viewed ${maskPrincipal(contact)} accounts ${rows.length}`,
     );
@@ -94,11 +98,12 @@ export class TrustedContactPortalService {
         ownerUserId: true,
         firstName: true,
         lastName: true,
-        email: true,
-        mobile: true,
+        ...relationshipAuthority,
       },
     });
-    if (!row) throw new NotFoundException(ACCOUNT_NOT_FOUND);
-    return row;
+    // Declined looks exactly like missing or foreign: no enumeration.
+    if (!row || declinedRole(row)) throw new NotFoundException(ACCOUNT_NOT_FOUND);
+    const { declinedAt: _, ...reporter } = row;
+    return reporter;
   }
 }

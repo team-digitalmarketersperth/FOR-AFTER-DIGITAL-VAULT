@@ -14,6 +14,7 @@ import { IpBlockService } from '../src/ip-blocks/ip-block.service.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Real HTTP, guards, middleware and PostgreSQL. Every address is from a reserved
 // documentation range, so no real client can ever be affected. "The load balancer"
@@ -70,7 +71,7 @@ describe('Temporary IP blocks and Security activity aggregates (e2e)', () => {
       await request(a.getHttpServer())
         .post(api('/auth/register'))
         .send({ email: at(name), password, firstName: name, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(at(name)));
     }
     customerEmail = at('customer');
     await prisma.user.update({ where: { email: at('root') }, data: { role: 'SUPER_ADMIN' } });
@@ -118,7 +119,7 @@ describe('Temporary IP blocks and Security activity aggregates (e2e)', () => {
     // The TOTP secret is per user, so this instance gets its own enrolled super admin.
     const adminSignInExisting = async (app: NestExpressApplication) => {
       const email = at(`offroot${randomUUID().slice(0, 4)}`);
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: 'Off', lastName: 'Root' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: 'Off', lastName: 'Root' }).expect(202).then(() => verifyEmail(email));
       await prisma.user.update({ where: { email }, data: { role: 'SUPER_ADMIN' } });
       return adminSignIn(app, email, password);
     };

@@ -13,6 +13,8 @@ import { MyWishesModule } from '../src/my-wishes/my-wishes.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
+import { verifyEmail } from './verify-email.js';
+import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Server-side autosave (draft recovery): real HTTP, guards and PostgreSQL.
 // Fictional data only; the test users are removed afterwards (cascade).
@@ -66,7 +68,7 @@ describe('Draft recovery (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -118,7 +120,7 @@ describe('Draft recovery (e2e, PostgreSQL)', () => {
       const m = await newMessage();
       const url = `${drafts}/MESSAGE/${m.id}`;
       await lisa.put(url).send({ payload: msgDraft('Unsaved'), baseRevision: '1' }).expect(200);
-      await lisa.patch(`/api/v1/messages/${m.id}`).send({ textContent: 'Unsaved' }).expect(200);
+      await lisa.patch(`/api/v1/messages/${m.id}`).send({ baseRevision: await revisionOf(`/api/v1/messages/${m.id}`), textContent: 'Unsaved' }).expect(200);
       expect((await lisa.get(url).expect(200)).body).toEqual({});
       await lisa.put(url).send({ payload: msgDraft('Again'), baseRevision: '2' }).expect(200);
       await lisa.delete(url).expect(204);
@@ -137,7 +139,7 @@ describe('Draft recovery (e2e, PostgreSQL)', () => {
       const m = await newMessage();
       const url = `${drafts}/MESSAGE/${m.id}`;
       // Another tab saves (version 2) while this tab still edits from version 1.
-      await lisa.patch(`/api/v1/messages/${m.id}`).send({ textContent: 'Other tab' }).expect(200);
+      await lisa.patch(`/api/v1/messages/${m.id}`).send({ baseRevision: await revisionOf(`/api/v1/messages/${m.id}`), textContent: 'Other tab' }).expect(200);
       await lisa.put(url).send({ payload: msgDraft('This tab'), baseRevision: '1' }).expect(200);
       expect((await lisa.get(url).expect(200)).body).toMatchObject({
         baseRevision: '1',
@@ -243,7 +245,7 @@ describe('Draft recovery (e2e, PostgreSQL)', () => {
       });
       // Not an answer until saved.
       expect((await lisa.get(`/api/v1/my-story/prompts/${story}`).expect(200)).body.answered).toBe(false);
-      await lisa.put(answer).send({ textContent: 'A whole memory' }).expect(200);
+      await lisa.put(answer).send({ baseRevision: await answerRevisionOf(lisa, answer), textContent: 'A whole memory' }).expect(200);
       expect((await lisa.get(url).expect(200)).body).toEqual({});
     });
 
@@ -287,7 +289,7 @@ describe('Draft recovery (e2e, PostgreSQL)', () => {
     });
 
     it('the explicit save clears it', async () => {
-      await lisa.put(`/api/v1/my-wishes/prompts/${wish}/response`).send({ textContent: 'Saved wish' }).expect(200);
+      await lisa.put(`/api/v1/my-wishes/prompts/${wish}/response`).send({ baseRevision: await answerRevisionOf(lisa, `/api/v1/my-wishes/prompts/${wish}/response`), textContent: 'Saved wish' }).expect(200);
       expect((await lisa.get(url).expect(200)).body).toEqual({});
     });
   });

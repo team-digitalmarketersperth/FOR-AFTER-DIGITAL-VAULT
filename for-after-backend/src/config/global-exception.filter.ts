@@ -8,7 +8,17 @@ import {
 } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import type { TracerService } from '@nestjs/observe';
+import {
+  ClientClosedError,
+  ClientOfflineError,
+  ConnectionTimeoutError,
+  SocketClosedUnexpectedlyError,
+  SocketTimeoutError,
+} from 'redis';
 import { errorCode } from '../prisma/prisma.service.js';
+
+// Readiness (Redis outage): the shared Redis is unreachable (sessions, throttling). Temporary, so 503, not 500.
+const REDIS_UNAVAILABLE = [ClientClosedError, ClientOfflineError, ConnectionTimeoutError, SocketClosedUnexpectedlyError, SocketTimeoutError];
 
 /**
  * Last error boundary for HTTP. Every HttpException (400–503, validation,
@@ -53,10 +63,11 @@ export class GlobalExceptionFilter extends BaseExceptionFilter {
       `unhandled_exception ${name} (code: ${errorCode(exception)})${traceId ? ` trace ${traceId}` : ''}`,
       frames,
     );
-    const status = HttpStatus.INTERNAL_SERVER_ERROR;
+    const unavailable = REDIS_UNAVAILABLE.some((type) => exception instanceof type);
+    const status = unavailable ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.INTERNAL_SERVER_ERROR;
     this.http.reply(
       host.switchToHttp().getResponse(),
-      { statusCode: status, message: 'Internal server error', traceId },
+      { statusCode: status, message: unavailable ? 'Service temporarily unavailable. Please try again shortly.' : 'Internal server error', traceId },
       status,
     );
   }

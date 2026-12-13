@@ -23,6 +23,7 @@ import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Trial restrictions Step 4: written text is open in an enforced active trial; photos, recordings and videos (message
 // formats, message media, My Story / My Wishes / Memory Vault media, and copies into messages) are paid-only.
@@ -139,14 +140,14 @@ describe('Trial paid-only media (e2e, PostgreSQL)', () => {
     expect(first.contentType).toBe('TEXT');
     await message('tia', 'TEXT').expect(201);
     await message('tia').expect(201);
-    const edited = (await agents.tia.patch(api(`/messages/${first.id}`)).send({ textContent: 'Changed words.', title: 'Renamed' }).expect(200)).body;
+    const edited = (await agents.tia.patch(api(`/messages/${first.id}`)).send({ baseRevision: await revisionOf(`/messages/${first.id}`), textContent: 'Changed words.', title: 'Renamed' }).expect(200)).body;
     expect(edited).toMatchObject({ textContent: 'Changed words.', title: 'Renamed', contentType: 'TEXT' });
   });
 
   it('every non-text format is refused on create and on a format change', async () => {
     for (const contentType of ['PHOTO', 'AUDIO', 'VIDEO', 'MIXED']) expectPaidOnly(await message('tia', contentType));
     const draft = (await message('tia').expect(201)).body;
-    expectPaidOnly(await agents.tia.patch(api(`/messages/${draft.id}`)).send({ contentType: 'AUDIO' }));
+    expectPaidOnly(await agents.tia.patch(api(`/messages/${draft.id}`)).send({ baseRevision: await revisionOf(`/messages/${draft.id}`), contentType: 'AUDIO' }));
     expect((await agents.tia.get(api(`/messages/${draft.id}`)).expect(200)).body.contentType).toBe('TEXT');
   });
 
@@ -166,10 +167,10 @@ describe('Trial paid-only media (e2e, PostgreSQL)', () => {
   });
 
   it('text in My Story, My Wishes and Memory Vault is open', async () => {
-    await agents.tia.put(api(`/my-story/prompts/${STORY}/response`)).send({ textContent: 'Written answer.' }).expect(200);
-    await agents.tia.put(api(`/my-wishes/prompts/${WISH}/response`)).send({ textContent: 'Written wish.' }).expect(200);
+    await agents.tia.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(agents.tia, `/my-story/prompts/${STORY}/response`), textContent: 'Written answer.' }).expect(200);
+    await agents.tia.put(api(`/my-wishes/prompts/${WISH}/response`)).send({ baseRevision: await answerRevisionOf(agents.tia, `/my-wishes/prompts/${WISH}/response`), textContent: 'Written wish.' }).expect(200);
     // Step 7: tia's one trial memory exists already (vault.tia); editing its text is open, a second memory is the cap's 409.
-    await agents.tia.patch(api(`/memory-vault/${vault.tia}`)).send({ textContent: 'More words.' }).expect(200);
+    await agents.tia.patch(api(`/memory-vault/${vault.tia}`)).send({ baseRevision: await revisionOf(`/memory-vault/${vault.tia}`), textContent: 'More words.' }).expect(200);
     const second = await agents.tia.post(api('/memory-vault')).send({ title: 'Text only', category: 'OTHER', textContent: 'Words.' });
     expect([second.status, second.body.code]).toEqual([409, 'TRIAL_LIMIT']);
   });
@@ -206,12 +207,12 @@ describe('Trial paid-only media (e2e, PostgreSQL)', () => {
       },
       select: { id: true, versions: { select: { id: true, version: true } } },
     });
-    const saved = (await agents.tia.patch(api(`/messages/${m.id}`)).send({ textContent: 'New caption.', contentType: 'PHOTO' }).expect(200)).body;
+    const saved = (await agents.tia.patch(api(`/messages/${m.id}`)).send({ baseRevision: await revisionOf(`/messages/${m.id}`), textContent: 'New caption.', contentType: 'PHOTO' }).expect(200)).body;
     expect(saved).toMatchObject({ contentType: 'PHOTO', textContent: 'New caption.' });
     const files = (await agents.tia.get(api(`/messages/${m.id}/media`)).expect(200)).body;
     expect(files).toHaveLength(1);
     expect(files[0].status).toBe('READY');
-    expectPaidOnly(await agents.tia.patch(api(`/messages/${m.id}`)).send({ contentType: 'MIXED' }));
+    expectPaidOnly(await agents.tia.patch(api(`/messages/${m.id}`)).send({ baseRevision: await revisionOf(`/messages/${m.id}`), contentType: 'MIXED' }));
     const audioVersion = m.versions.find((v) => v.version === 1)!;
     expectPaidOnly(await agents.tia.post(api(`/messages/${m.id}/versions/${audioVersion.id}/restore`)));
     await agents.tia.get(api(`/messages/${m.id}/media/${files[0].id}/access-url`)).expect(200);

@@ -8,6 +8,13 @@ import { ConfigService } from '@nestjs/config';
 import { createClient } from 'redis';
 import { errorCode } from '../prisma/prisma.service.js';
 
+// Readiness (Redis outage): every request touches this client (throttler, session). Without a bound, a Redis that
+// stops answering (frozen, partitioned) held each request until it came back (measured: the whole outage). node-redis's
+// command `timeout` does not cover a command already sent, so: the socket is dropped after this long without any
+// traffic (a PING every second keeps a healthy idle connection busy), which rejects what was in flight; while
+// reconnecting, commands fail at once instead of queueing. A brief blip now fails requests rather than delaying them.
+export const REDIS_COMMAND_TIMEOUT_MS = 5000;
+
 // The one Redis connection for the app (session store + health check).
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
@@ -22,7 +29,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     let everConnected = false;
     this.client = createClient({
       url,
+      pingInterval: 1000,
+      disableOfflineQueue: true,
       socket: {
+        socketTimeout: REDIS_COMMAND_TIMEOUT_MS,
         // connect() otherwise retries forever and startup hangs. Give up after
         // 3 tries at boot; once connected, keep reconnecting with backoff.
         reconnectStrategy: (retries: number) =>

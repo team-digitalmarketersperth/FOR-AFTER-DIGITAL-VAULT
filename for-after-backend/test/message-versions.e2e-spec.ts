@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import session from 'express-session';
 import request from 'supertest';
+import { revisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { DraftRecoveryModule } from '../src/draft-recovery/draft-recovery.module.js';
@@ -10,6 +11,7 @@ import { MessagesModule } from '../src/messages/messages.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Message version history: real HTTP, guards and PostgreSQL. Fictional data
 // only; the test users are removed afterwards (cascade removes messages,
@@ -70,7 +72,7 @@ describe('Message version history (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -98,9 +100,9 @@ describe('Message version history (e2e, PostgreSQL)', () => {
 
   it('a meaningful edit adds the next version; a no-op save (or recipients only) adds none', async () => {
     const m = await newMessage('A');
-    await lisa.patch(`${base}/${m.id}`).send({ textContent: 'B' }).expect(200);
-    await lisa.patch(`${base}/${m.id}`).send({ textContent: 'B' }).expect(200);
-    await lisa.patch(`${base}/${m.id}`).send({ recipientIds: [sofiaId] }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), textContent: 'B' }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), textContent: 'B' }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), recipientIds: [sofiaId] }).expect(200);
     const list = await versions(m.id);
     expect(list.map((v) => [v.version, v.reason, v.isCurrent])).toEqual([
       [2, 'EDITED', true],
@@ -110,7 +112,7 @@ describe('Message version history (e2e, PostgreSQL)', () => {
 
   it('the list is metadata only, newest first; a version is read on its own', async () => {
     const m = await newMessage('Old text.', 'Old title');
-    await lisa.patch(`${base}/${m.id}`).send({ title: 'New title', textContent: 'New text.' }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), title: 'New title', textContent: 'New text.' }).expect(200);
     const [newest, oldest] = await versions(m.id);
     expect(newest.version).toBe(2);
     expect(Object.keys(newest).sort()).toEqual(['createdAt', 'id', 'isCurrent', 'reason', 'version']);
@@ -129,7 +131,7 @@ describe('Message version history (e2e, PostgreSQL)', () => {
 
   it('restoring keeps the current content in history and records the restore as a new version', async () => {
     const m = await newMessage('Version A');
-    await lisa.patch(`${base}/${m.id}`).send({ textContent: 'Version B' }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), textContent: 'Version B' }).expect(200);
     const [, a] = await versions(m.id);
     const restored = (await lisa.post(`${base}/${m.id}/versions/${a.id}/restore`).expect(200)).body;
     expect(restored).toMatchObject({ id: m.id, status: 'DRAFT', textContent: 'Version A', version: 3 });
@@ -162,7 +164,7 @@ describe('Message version history (e2e, PostgreSQL)', () => {
     await prisma.messageVersion.deleteMany({ where: { messageId: m.id } });
     expect((await lisa.get(`${base}/${m.id}`).expect(200)).body.version).toBe(0);
     expect(await versions(m.id)).toEqual([]);
-    await lisa.patch(`${base}/${m.id}`).send({ textContent: 'Edited' }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), textContent: 'Edited' }).expect(200);
     const list = await versions(m.id);
     expect(list.map((v) => v.version)).toEqual([2, 1]);
     const v1 = (await lisa.get(`${base}/${m.id}/versions/${list[1].id}`).expect(200)).body;
@@ -171,7 +173,7 @@ describe('Message version history (e2e, PostgreSQL)', () => {
 
   it('SCHEDULED and RELEASED: history is readable, restore is 409 and nothing changes', async () => {
     const m = await newMessage('Kept as is');
-    await lisa.patch(`${base}/${m.id}`).send({ textContent: 'Scheduled text' }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), textContent: 'Scheduled text' }).expect(200);
     const [, v1] = await versions(m.id);
     // Scheduling itself is covered by the schedules suite; only the status matters here.
     const scheduledFor = new Date(Date.now() + 86_400_000);
@@ -195,7 +197,7 @@ describe('Message version history (e2e, PostgreSQL)', () => {
 
   it("another Customer can't list, read or restore Lisa's versions (404, nothing changes)", async () => {
     const m = await newMessage('Only for Lisa');
-    await lisa.patch(`${base}/${m.id}`).send({ textContent: 'Lisa edit' }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), textContent: 'Lisa edit' }).expect(200);
     const [, v1] = await versions(m.id);
     await john.get(`${base}/${m.id}/versions`).expect(404);
     await john.get(`${base}/${m.id}/versions/${v1.id}`).expect(404);
@@ -221,17 +223,24 @@ describe('Message version history (e2e, PostgreSQL)', () => {
 
   it('concurrent saves never share or skip a version number', async () => {
     const m = await newMessage('Start');
+    // Readiness S2-004: six tabs saving from the same revision: exactly one applies, the rest are refused as stale.
+    const from = await revisionOf(`${base}/${m.id}`);
     const results = await Promise.all(
-      Array.from({ length: 6 }, (_, i) => lisa.patch(`${base}/${m.id}`).send({ textContent: `Parallel ${i}` })),
+      Array.from({ length: 6 }, (_, i) => lisa.patch(`${base}/${m.id}`).send({ baseRevision: from, textContent: `Parallel ${i}` })),
     );
-    expect(results.map((r) => r.status)).toEqual(Array(6).fill(200));
+    expect(results.map((r) => r.status).sort((x, y) => x - y)).toEqual([200, 409, 409, 409, 409, 409]);
     const numbers = (await versions(m.id)).map((v) => v.version);
-    expect(numbers).toEqual([7, 6, 5, 4, 3, 2, 1]);
+    expect(numbers).toEqual([2, 1]);
+    // Saves that each name the current revision (one editor, one after another) still never share or skip a number.
+    for (let i = 0; i < 3; i++) {
+      await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), textContent: `Serial ${i}` }).expect(200);
+    }
+    expect((await versions(m.id)).map((v) => v.version)).toEqual([5, 4, 3, 2, 1]);
   });
 
   it('never logs or audits private text', async () => {
     const m = await newMessage(SECRET);
-    await lisa.patch(`${base}/${m.id}`).send({ textContent: `${SECRET} edited` }).expect(200);
+    await lisa.patch(`${base}/${m.id}`).send({ baseRevision: await revisionOf(`${base}/${m.id}`), textContent: `${SECRET} edited` }).expect(200);
     const [, v1] = await versions(m.id);
     await lisa.post(`${base}/${m.id}/versions/${v1.id}/restore`).expect(200);
     await lisa

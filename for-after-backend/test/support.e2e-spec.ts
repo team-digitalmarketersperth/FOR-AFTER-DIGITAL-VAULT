@@ -10,6 +10,7 @@ import { configureApp } from '../src/config/app.setup.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { SupportModule } from '../src/support/support.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Step 7 support: real HTTP, guards, validation, sessions, PostgreSQL and the
 // Redis throttler. Fictional people and text only; nothing is sent anywhere.
@@ -57,7 +58,7 @@ describe('Support requests (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     await prisma.user.update({ where: { email: emails[2] }, data: { role: 'ADMIN' } });
     lisa = await signIn(emails[0]);

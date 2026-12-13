@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import argon2 from 'argon2';
 import session from 'express-session';
 import request from 'supertest';
+import { answerRevisionOf, revisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import {
   PAID_FEATURE,
@@ -29,6 +30,16 @@ import { FakeMediaStorage } from './fake-media-storage.js';
 
 // Trial restrictions Step 5: four questions with written answers, My Story and My Wishes combined, in an enforced
 // active trial. Real PostgreSQL (row locks); fake ImageKit and scanner; Stripe unconfigured (never called).
+// Lets callers keep `.expect(status)` on a save that first reads the current revision (Readiness S2-004).
+const expectable = (res: Promise<request.Response>) =>
+  Object.assign(res, {
+    expect: async (status: number) => {
+      const r = await res;
+      expect(r.status, JSON.stringify(r.body)).toBe(status);
+      return r;
+    },
+  });
+
 describe('Trial question slots (e2e, PostgreSQL)', () => {
   const DAY = 86_400_000;
   let app: NestExpressApplication;
@@ -54,10 +65,13 @@ describe('Trial question slots (e2e, PostgreSQL)', () => {
     THROTTLE_KEY_PREFIX: `for_after:test_trial_questions_throttle:${run}:`,
   };
 
+  // Readiness S2-004: each save names the answer's current revision, as an up-to-date editor would.
+  const answerPut = async (n: Name, path: string, body: object) =>
+    agents[n].put(path).send({ baseRevision: await answerRevisionOf(agents[n], path), ...body });
   const story = (n: Name, key: string, body: object = { textContent: 'Written words.' }) =>
-    agents[n].put(api(`/my-story/prompts/${key}/response`)).send(body);
+    expectable(answerPut(n, api(`/my-story/prompts/${key}/response`), body));
   const wish = (n: Name, key: string, body: object = { textContent: 'Written words.' }) =>
-    agents[n].put(api(`/my-wishes/prompts/${key}/response`)).send(body);
+    expectable(answerPut(n, api(`/my-wishes/prompts/${key}/response`), body));
   const used = async (n: Name) => (await agents[n].get(api('/billing')).expect(200)).body.questionsAnswered as number;
   const expectLimit = (res: request.Response, message = TRIAL_QUESTION_LIMIT) => {
     expect(res.status).toBe(409);
@@ -242,7 +256,7 @@ describe('Trial question slots (e2e, PostgreSQL)', () => {
     // Step 7: the trial's one memory is already used (seeded), so a new one is refused by its own cap, never as a question.
     const create = await agents.tia.post(api('/memory-vault')).send({ title: 'Fictional', category: 'OTHER', textContent: 'Words.' });
     expect([create.status, create.body.code]).toEqual([409, 'TRIAL_LIMIT']);
-    await agents.tia.patch(api(`/memory-vault/${vault.tia}`)).send({ textContent: 'Edited words.' }).expect(200);
+    await agents.tia.patch(api(`/memory-vault/${vault.tia}`)).send({ baseRevision: await revisionOf(`/memory-vault/${vault.tia}`), textContent: 'Edited words.' }).expect(200);
     expect(await used('tia')).toBe(before);
     const res = await agents.tia
       .post(api(`/my-story/prompts/${S[5]}/response/media/upload-url`))
@@ -268,7 +282,8 @@ describe('Trial question slots (e2e, PostgreSQL)', () => {
     // The same new question saved twice at once uses one slot.
     await reset();
     const twice = await Promise.all([wish('con', W[5]), wish('con', W[5])]);
-    expect(twice.map((r) => r.status)).toEqual([200, 200]);
+    // Readiness S2-004: two first saves of the same answer from the same (empty) state: one lands, the other is stale.
+    expect(twice.map((r) => r.status).sort((x, y) => x - y)).toEqual([200, 409]);
     expect(await used('con')).toBe(1);
   });
 

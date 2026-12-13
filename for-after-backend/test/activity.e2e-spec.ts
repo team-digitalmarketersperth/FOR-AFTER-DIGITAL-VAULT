@@ -20,6 +20,8 @@ import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
 import { UsersModule } from '../src/users/users.module.js';
+import { verifyEmail } from './verify-email.js';
+import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Customer "Recent changes" end to end: real HTTP, guards and PostgreSQL.
 // One history row per successful change, the owner's own only, ids and types
@@ -77,7 +79,7 @@ describe('Customer activity (e2e)', () => {
       await request(app.getHttpServer())
         .post(api('/auth/register'))
         .send({ email, password, firstName: key, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
       agents[key] = request.agent(app.getHttpServer());
       await agents[key].post(api('/auth/login')).send({ email, password }).expect(200);
     }
@@ -100,13 +102,13 @@ describe('Customer activity (e2e)', () => {
   it('people, trusted contacts, messages and schedules each record one calm event', async () => {
     recipientId = (await agents.ada.post(api('/recipients')).send({ firstName: 'Sofia', privateNote: PRIVATE }).expect(201)).body.id;
     expect(await latest()).toMatchObject({ type: 'PERSON_ADDED', target: recipientId });
-    await agents.ada.patch(api(`/recipients/${recipientId}`)).send({ relationship: 'Daughter' }).expect(200);
+    await agents.ada.patch(api(`/recipients/${recipientId}`)).send({ baseRevision: await revisionOf(`/recipients/${recipientId}`), relationship: 'Daughter' }).expect(200);
     expect((await latest()).type).toBe('PERSON_UPDATED');
 
     const tc = (await agents.ada.post(api('/trusted-contacts')).send({ firstName: 'David', email: `ac.david.${run}@example.test` }).expect(201))
       .body.id;
     expect(await latest()).toMatchObject({ type: 'TRUSTED_CONTACT_ADDED', target: tc });
-    await agents.ada.patch(api(`/trusted-contacts/${tc}`)).send({ relationship: 'Brother' }).expect(200);
+    await agents.ada.patch(api(`/trusted-contacts/${tc}`)).send({ baseRevision: await revisionOf(`/trusted-contacts/${tc}`), relationship: 'Brother' }).expect(200);
     expect((await latest()).type).toBe('TRUSTED_CONTACT_UPDATED');
     await agents.ada.delete(api(`/trusted-contacts/${tc}`)).expect(204);
     // Removed: the history stays, the link does not.
@@ -116,7 +118,7 @@ describe('Customer activity (e2e)', () => {
       await agents.ada.post(api('/messages')).send({ title: 'For Sofia', textContent: PRIVATE, recipientIds: [recipientId] }).expect(201)
     ).body.id;
     expect(await latest()).toMatchObject({ type: 'MESSAGE_CREATED', target: messageId });
-    await agents.ada.patch(api(`/messages/${messageId}`)).send({ textContent: `${PRIVATE} 2` }).expect(200);
+    await agents.ada.patch(api(`/messages/${messageId}`)).send({ baseRevision: await revisionOf(`/messages/${messageId}`), textContent: `${PRIVATE} 2` }).expect(200);
     expect((await latest()).type).toBe('MESSAGE_UPDATED');
 
     const at = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
@@ -132,23 +134,23 @@ describe('Customer activity (e2e)', () => {
     const memory = (await agents.ada.post(api('/memory-vault')).send({ title: 'Lake house', category: 'FAMILY', textContent: PRIVATE }).expect(201))
       .body.id;
     expect(await latest()).toMatchObject({ type: 'MEMORY_ADDED', target: memory });
-    await agents.ada.patch(api(`/memory-vault/${memory}`)).send({ title: 'The lake house' }).expect(200);
+    await agents.ada.patch(api(`/memory-vault/${memory}`)).send({ baseRevision: await revisionOf(`/memory-vault/${memory}`), title: 'The lake house' }).expect(200);
     expect((await latest()).type).toBe('MEMORY_UPDATED');
     await agents.ada.delete(api(`/memory-vault/${memory}`)).expect(204);
     expect(await latest()).toMatchObject({ type: 'MEMORY_DELETED', target: null });
 
     const story = api('/my-story/prompts/childhood.earliest-memory/response');
-    await agents.ada.put(story).send({ textContent: PRIVATE }).expect(200);
+    await agents.ada.put(story).send({ baseRevision: await answerRevisionOf(agents.ada, story), textContent: PRIVATE }).expect(200);
     expect(await latest()).toMatchObject({ type: 'STORY_RESPONSE_ADDED', target: 'childhood.earliest-memory' });
-    await agents.ada.put(story).send({ textContent: `${PRIVATE} again` }).expect(200);
+    await agents.ada.put(story).send({ baseRevision: await answerRevisionOf(agents.ada, story), textContent: `${PRIVATE} again` }).expect(200);
     expect((await latest()).type).toBe('STORY_RESPONSE_UPDATED');
     await agents.ada.delete(story).expect(204);
     expect(await latest()).toMatchObject({ type: 'STORY_RESPONSE_DELETED', target: null });
 
     const wish = api('/my-wishes/prompts/ceremony.style/response');
-    await agents.ada.put(wish).send({ textContent: PRIVATE }).expect(200);
+    await agents.ada.put(wish).send({ baseRevision: await answerRevisionOf(agents.ada, wish), textContent: PRIVATE }).expect(200);
     expect(await latest()).toMatchObject({ type: 'WISH_RESPONSE_ADDED', target: 'ceremony.style' });
-    await agents.ada.put(wish).send({ textContent: `${PRIVATE} again` }).expect(200);
+    await agents.ada.put(wish).send({ baseRevision: await answerRevisionOf(agents.ada, wish), textContent: `${PRIVATE} again` }).expect(200);
     expect((await latest()).type).toBe('WISH_RESPONSE_UPDATED');
     await agents.ada.delete(wish).expect(204);
     expect((await latest()).type).toBe('WISH_RESPONSE_DELETED');
@@ -157,7 +159,7 @@ describe('Customer activity (e2e)', () => {
   it('a failed change records nothing; a save that changes nothing records nothing', async () => {
     const before = (await activity()).pagination.total;
     // Empty wish: refused (400), rolled back with its history row.
-    await agents.ada.put(api('/my-wishes/prompts/ceremony.style/response')).send({ textContent: null }).expect(400);
+    await agents.ada.put(api('/my-wishes/prompts/ceremony.style/response')).send({ baseRevision: await answerRevisionOf(agents.ada, api('/my-wishes/prompts/ceremony.style/response')), textContent: null }).expect(400);
     await agents.ada.patch(api('/users/me')).send({ firstName: 'ada', lastName: 'Test' }).expect(200);
     expect((await activity()).pagination.total).toBe(before);
     await agents.ada.patch(api('/users/me')).send({ firstName: 'Ada', lastName: 'Test' }).expect(200);

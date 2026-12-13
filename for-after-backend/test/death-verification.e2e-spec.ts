@@ -40,6 +40,7 @@ import { TrustedContactOtpDelivery } from '../src/trusted-contact-auth/trusted-c
 import { TrustedContactPortalModule } from '../src/trusted-contact-portal/trusted-contact-portal.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Step 15 end to end: real HTTP, guards, PostgreSQL, Redis and both BullMQ
 // queues (safeguard + message release). Safety notices and OTPs go through
@@ -256,7 +257,7 @@ describe('Death verification workflow (e2e)', () => {
       await http()
         .post(api('/auth/register'))
         .send({ email, password, firstName: key, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     // Admins cannot self-register: an operator sets the role.
     await prisma.user.updateMany({

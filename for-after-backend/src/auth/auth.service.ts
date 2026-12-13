@@ -5,12 +5,18 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import argon2 from 'argon2';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { AuditActor } from '../audit/audit-log.service.js';
 import { UserRole, UserStatus } from '../generated/prisma/client.js';
+import { normalizeIp } from '../ip-blocks/ip-block.service.js';
+import { positiveInt } from '../media/media.service.js';
+import { RedisService } from '../redis/redis.service.js';
+import { refundInWindow, reserveInWindow } from '../redis/window-refund.js';
 import { SafeUser, UsersService } from '../users/users.service.js';
 import { AuthTokensService } from './auth-tokens.service.js';
 import { ChangeEmailDto } from './dto/account-token.dto.js';
@@ -18,11 +24,23 @@ import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { maskEmail, RegisterDto } from './dto/register.dto.js';
 
-const INVALID_CREDENTIALS = 'Invalid email or password.';
+// PROD-006: also the answer for the right password on an unverified Customer
+// account, so signing in cannot tell whether a registration created an account.
+export const INVALID_CREDENTIALS =
+  "Invalid email or password. If you've just created your account, confirm your email address first.";
+/** PROD-006: one answer for a new address and an existing one. */
+export const REGISTRATION_RECEIVED =
+  'Check your email to finish setting up your account.';
 // One answer for a wrong, expired, used or superseded link.
 export const INVALID_LINK = 'This link is invalid or has expired.';
 const EMAIL_TAKEN = 'An account with this email already exists.';
+// At most one "this address already has an account" email per account per day.
+const ACCOUNT_EXISTS_NOTICE_SECONDS = 86_400;
+// Same text for every email, known or not, so the limit reveals nothing.
+export const TOO_MANY_SIGN_INS =
+  'Too many sign-in attempts. Please wait a few minutes and try again.';
 type RequestMeta = { ip?: string; userAgent?: string };
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const argon2id = (password: string) =>
   argon2.hash(password, { type: argon2.argon2id });
 
@@ -34,25 +52,76 @@ export class AuthService {
     type: argon2.argon2id,
   });
 
+  private readonly logger = new Logger(AuthService.name);
+  // PROD-004, two fixed windows on top of the per-IP route throttle:
+  // - per account AND client IP: one IP spends only its own budget, so it can
+  //   no longer lock the owner out from somewhere else;
+  // - per account across all IPs: bounds distributed guessing. Only requests
+  //   that passed the first window count here, so a refused IP adds nothing.
+  private readonly attemptLimit: number;
+  private readonly accountAttemptLimit: number;
+  private readonly attemptWindowSeconds: number;
+
   constructor(
     private readonly users: UsersService,
     private readonly tokens: AuthTokensService,
-  ) {}
+    private readonly redis: RedisService,
+    config: ConfigService,
+  ) {
+    this.attemptLimit = positiveInt(config, 'LOGIN_ATTEMPT_LIMIT', 10);
+    this.accountAttemptLimit = positiveInt(config, 'LOGIN_ACCOUNT_ATTEMPT_LIMIT', 30);
+    this.attemptWindowSeconds = positiveInt(config, 'LOGIN_ATTEMPT_WINDOW_SECONDS', 900);
+  }
 
-  async register(dto: RegisterDto): Promise<SafeUser> {
-    if (await this.users.findByEmail(dto.email)) {
-      throw new ConflictException('An account with this email already exists.');
+  /**
+   * PROD-006: the same answer, status and work (one Argon2id hash) whether or
+   * not the address already has an account; every email goes out in the
+   * background. A new address gets an unverified account and a verification
+   * link (signing in needs it, validateLogin). An existing active Customer
+   * gets one "you already have an account" email a day at most, carrying a
+   * reset link: the way back in for a forgotten password or a lost
+   * verification email. The registrant's password never touches an existing
+   * account.
+   */
+  async register(dto: RegisterDto): Promise<{ message: string }> {
+    const passwordHash = await argon2id(dto.password);
+    const existing = await this.users.findByEmail(dto.email);
+    if (existing) {
+      void this.noticeExistingAccount(existing);
+      return { message: REGISTRATION_RECEIVED };
     }
-    const user = await this.users.createUser({
-      email: dto.email,
-      passwordHash: await argon2id(dto.password),
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-    });
-    // Phase 04: the verification email goes out in the background; signing in
-    // does not depend on it (no documented policy requires verification).
-    void this.tokens.sendVerification(user);
-    return user;
+    try {
+      const user = await this.users.createUser({
+        email: dto.email,
+        passwordHash,
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+      });
+      void this.tokens.sendVerification(user);
+    } catch (err) {
+      // A concurrent registration of the same address won the unique index.
+      if (!(err instanceof ConflictException)) throw err;
+      const winner = await this.users.findByEmail(dto.email);
+      if (winner) void this.noticeExistingAccount(winner);
+    }
+    return { message: REGISTRATION_RECEIVED };
+  }
+
+  private async noticeExistingAccount(user: SafeUser) {
+    if (user.role !== UserRole.CUSTOMER || user.status !== UserStatus.ACTIVE) return;
+    try {
+      // Deduplicated per account across instances; the route throttle and the
+      // per-account token cap (AuthTokensService) bound it further.
+      const first = await this.redis.client.set(
+        `for_after:account_exists_notice:${sha256(user.email)}`,
+        '1',
+        { condition: 'NX', expiration: { type: 'EX', value: ACCOUNT_EXISTS_NOTICE_SECONDS } },
+      );
+      if (first !== 'OK') return;
+      await this.tokens.sendAccountExistsNotice(user);
+    } catch {
+      this.logger.warn(`account_exists_notice_failed ${maskEmail(user.email)}`);
+    }
   }
 
   /**
@@ -90,9 +159,17 @@ export class AuthService {
     meta: { ip?: string; userAgent?: string },
   ): Promise<void> {
     const hash = await argon2id(newPassword);
-    if (!(await this.tokens.resetPassword(token, hash, meta))) {
-      throw new BadRequestException(INVALID_LINK);
-    }
+    const email = await this.tokens.resetPassword(token, hash, meta);
+    if (!email) throw new BadRequestException(INVALID_LINK);
+    // The owner proved the inbox and replaced the password: guesses at the old
+    // one no longer matter, so every window of this account (all-IP and each
+    // IP's, the owner's own typos included) starts afresh, in one DEL. This
+    // does not stop a distributed attacker locking it again (PROD-004 limit).
+    // Best effort: the reset is already committed; if Redis fails here the
+    // windows simply run out (at most 15 minutes) and the warning is logged.
+    await this.redis.client
+      .del([this.accountAttemptKey(email), this.ipAttemptKey(email)])
+      .catch(() => this.logger.warn(`login_attempts_clear_failed ${maskEmail(email)}`));
   }
 
   /** An invited ADMIN's first password; then the normal admin sign-in (TOTP setup). */
@@ -103,13 +180,67 @@ export class AuthService {
     }
   }
 
-  async validateLogin(dto: LoginDto): Promise<SafeUser> {
+  private accountAttemptKey(email: string) {
+    return `for_after:login_attempts:${sha256(email)}`;
+  }
+
+  /** One hash per account, one field per IP: a reset clears all of them at once. */
+  private ipAttemptKey(email: string) {
+    return `for_after:login_attempts:${sha256(email)}:ip`;
+  }
+
+  /** One fixed window: INCR and its expiry together, so the window is never extended. */
+  private async count(key: string): Promise<number> {
+    const [n] = (await this.redis.client
+      .multi()
+      .incr(key)
+      .expire(key, this.attemptWindowSeconds, 'NX')
+      .exec()) as unknown as [number];
+    return n;
+  }
+
+  /**
+   * Counted before the password check, atomically, so concurrent requests
+   * cannot exceed either limit and a refused request never costs an Argon2id
+   * verification. Any email counts, known or not (no enumeration); keys expire
+   * with their window. Redis down → the error propagates: fails closed, like
+   * the route throttler. Customers and admins share this (admins then TOTP).
+   */
+  async validateLogin(dto: LoginDto, rawIp?: string): Promise<SafeUser> {
+    const ipField = sha256(normalizeIp(rawIp) ?? 'unknown');
+    const refuse = () => {
+      this.logger.warn(`login_rate_limited ${maskEmail(dto.email)}`);
+      return new HttpException(TOO_MANY_SIGN_INS, HttpStatus.TOO_MANY_REQUESTS);
+    };
+    const ipKey = this.ipAttemptKey(dto.email);
+    // The account's IP windows share one expiry (one hash, one field per IP).
+    const ip = await reserveInWindow(this.redis.client, ipKey, this.attemptWindowSeconds, ipField);
+    if (ip.count > this.attemptLimit) throw refuse();
+    if ((await this.count(this.accountAttemptKey(dto.email))) > this.accountAttemptLimit) {
+      // No password was checked: give this IP its count back, so the owner's
+      // own retries during someone else's lockout never outlast that lockout.
+      // Only to the window it was taken from (Readiness F): if that window ended
+      // meanwhile, a new window is never decremented (no bonus guess). Best effort.
+      await refundInWindow(this.redis.client, ipKey, ip.windowEndsAt, ipField).catch(() =>
+        this.logger.warn(`login_attempts_refund_failed ${maskEmail(dto.email)}`),
+      );
+      throw refuse();
+    }
     const found = await this.users.findByEmail(dto.email);
     const valid = await argon2.verify(
       found?.passwordHash ?? (await this.dummyHash),
       dto.password,
     );
     if (!found || !valid) throw new UnauthorizedException(INVALID_CREDENTIALS);
+    // PROD-006: no Customer session before the address is verified. Same
+    // answer as a wrong password; the owner gets a fresh link (capped per hour).
+    if (found.role === UserRole.CUSTOMER && !found.emailVerifiedAt) {
+      if (found.status === UserStatus.ACTIVE) void this.tokens.sendVerification(found);
+      throw new UnauthorizedException(INVALID_CREDENTIALS);
+    }
+    // This IP proved the password: its own window restarts. The all-IP window
+    // keeps counting (successes included), so it stays a hard bound.
+    await this.redis.client.hDel(this.ipAttemptKey(dto.email), ipField);
 
     const { passwordHash: _omit, ...user } = found;
     // Status is checked only after the password, so it cannot be probed without it.
@@ -193,10 +324,10 @@ export class AuthService {
     newEmail: string,
     meta: RequestMeta,
   ): Promise<{ pendingEmail: string }> {
-    // A courtesy check; the unique index decides at confirmation.
-    if (await this.users.findByEmail(newEmail)) {
-      throw new ConflictException(EMAIL_TAKEN);
-    }
+    // Readiness F (enumeration): the same answer, token and hourly cap whether or not the address already has an
+    // account. A taken address is sent nothing (no mail to someone else's inbox); its request simply never confirms,
+    // and the unique index would refuse it at confirmation anyway.
+    const taken = !!(await this.users.findByEmail(newEmail));
     const token = await this.tokens.requestEmailChange(user.id, newEmail, meta);
     if (!token) {
       throw new HttpException(
@@ -204,7 +335,7 @@ export class AuthService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    void this.tokens.sendEmailChange(user, newEmail, token);
+    if (!taken) void this.tokens.sendEmailChange(user, newEmail, token);
     return { pendingEmail: maskEmail(newEmail) };
   }
 

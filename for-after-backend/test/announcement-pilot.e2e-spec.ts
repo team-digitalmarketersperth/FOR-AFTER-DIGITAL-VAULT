@@ -19,6 +19,7 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { RedisService } from '../src/redis/redis.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // Notification centre Step 7 on real HTTP, sessions, PostgreSQL, Redis and the
 // broadcast worker (driven by hand), with the REAL communication policy (no test
@@ -96,7 +97,7 @@ describe('Announcement consent, suppression and pilot audience (e2e, Step 7, pro
     vi.spyOn(processor as unknown as { pause(ms: number): Promise<void> }, 'pause').mockResolvedValue(undefined);
     for (const [k, role] of [['root', 'SUPER_ADMIN'], ['admin', 'ADMIN'], ['cara', 'CUSTOMER']] as const) {
       await resetThrottle();
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email: at(k), password, firstName: k, lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email: at(k), password, firstName: k, lastName: 'Test' }).expect(202).then(() => verifyEmail(at(k)));
       ids[k] = (await prisma.user.findUniqueOrThrow({ where: { email: at(k) } })).id;
       hashes.push(emailHash(at(k)));
       await prisma.user.update({ where: { id: ids[k] }, data: { role, emailVerifiedAt: new Date() } });

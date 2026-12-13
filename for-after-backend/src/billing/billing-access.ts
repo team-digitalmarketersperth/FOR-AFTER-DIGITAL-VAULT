@@ -98,6 +98,8 @@ export const noAccessCode = (state: AccessState): string =>
  * stay open (docs/billing.md §3). Enforced by BillingAccessInterceptor.
  */
 export const RequiresPlan = () => SetMetadata(REQUIRES_PLAN, true);
+/** Overrides a controller's @RequiresPlan for one route that must stay open to a Customer whose plan has ended. */
+export const NoPlanRequired = () => SetMetadata(REQUIRES_PLAN, false);
 
 /**
  * Which of a customer's Stripe subscriptions the account shows: higher wins, so a
@@ -121,6 +123,9 @@ export const subscriptionRank = (
   }
   return s.status === 'incomplete' ? 1 : 0;
 };
+
+/** States in which an enforced account may write, and so in which its allowances apply. */
+const ENTITLED_STATES: readonly AccessState[] = ['trial_active', 'paid_active', 'cancellation_scheduled', 'payment_issue'];
 
 export function accessState(
   { userCreatedAt, trial, account }: BillingInputs,
@@ -159,12 +164,7 @@ export function accessState(
   } else {
     state = enforced ? 'trial_available' : 'no_billing_record';
   }
-  const entitled = [
-    'trial_active',
-    'paid_active',
-    'cancellation_scheduled',
-    'payment_issue',
-  ].includes(state);
+  const entitled = ENTITLED_STATES.includes(state);
   return {
     state,
     enforced,
@@ -352,6 +352,12 @@ type Access = {
   paidTier?: PaidTier | null;
 };
 const inEnforcedTrial = (a: Access) => a.enforced && a.state === 'trial_active';
+/**
+ * Whether the account's storage/count allowances actually apply now: unenforced (billing off, grandfathered) or
+ * entitled. Otherwise (trial not started or ended, payment pending, plan unresolved, access ended) the numbers
+ * entitlements() returns are only the enforcement fallback and must not be shown as an entitlement.
+ */
+export const allowanceApplies = (a: Access) => !a.enforced || ENTITLED_STATES.includes(a.state);
 
 /** Trial caps on creating records; null = no trial cap (the record type's own rules, e.g. two contacts, still apply). */
 export type CreationCaps = {

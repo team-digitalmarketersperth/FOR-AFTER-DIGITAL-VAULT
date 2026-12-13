@@ -30,6 +30,7 @@ import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.
 import { FakeEmailProvider } from './fake-email.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 24: the PROJECT_OVERVIEW §50 cases not already covered by another
 // suite (docs/testing/phase-24-security-matrix.md maps every case). Real
@@ -229,7 +230,7 @@ describe('Critical security cases, §50 gaps (e2e, Phase 24)', () => {
       await http()
         .post(api('/auth/register'))
         .send({ email, password, firstName, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(LISA);
     john = await signIn(JOHN);
@@ -552,9 +553,9 @@ describe('Critical security cases, §50 gaps (e2e, Phase 24)', () => {
       expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
     });
 
-    it('production (trust proxy = 1 hop): only the address the load balancer appends counts; forged entries are ignored', async () => {
-      // Production boot guards need a real-looking provider config; the
-      // provider itself is still the fake inbox (boot overrides EmailProvider).
+    // Production boot guards need a real-looking provider config; the
+    // provider itself is still the fake inbox (boot overrides EmailProvider).
+    const bootProd = async (extra: Record<string, string | undefined>) => {
       const prodEnv = {
         NODE_ENV: 'production',
         APP_BASE_URL: 'https://app.test',
@@ -564,25 +565,43 @@ describe('Critical security cases, §50 gaps (e2e, Phase 24)', () => {
         MS_CLIENT_SECRET: 'Fq8~p24.Security-NotReal_9xY2zW4vU6tS8rQ0',
         MS_SENDER_MAILBOX: 'notifications@forafter.test',
         EMAIL_FROM: 'notifications@forafter.test',
+        TRUST_PROXY_HOPS: undefined,
+        COOKIE_SECURE: undefined,
+        ...extra,
       };
       const saved = Object.fromEntries(
         Object.keys(prodEnv).map((k) => [k, process.env[k]]),
       );
-      Object.assign(process.env, prodEnv);
-      let prod: NestExpressApplication;
+      for (const [k, v] of Object.entries(prodEnv))
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
       try {
-        prod = await boot([
+        const prod = await boot([
           ConfigModule.forRoot({ isGlobal: true }),
           PrismaModule,
           RedisModule,
           AuthModule,
         ]);
+        extraApps.push(prod);
+        return prod;
       } finally {
         for (const [k, v] of Object.entries(saved))
           if (v === undefined) delete process.env[k];
           else process.env[k] = v;
       }
-      extraApps.push(prod);
+    };
+
+    // SUS-01/02: the hop count is never guessed, and unsafe cookies are refused.
+    it.each([
+      ['no TRUST_PROXY_HOPS', {}, /TRUST_PROXY_HOPS is required here \(NODE_ENV=production\)/],
+      ['COOKIE_SECURE=false', { TRUST_PROXY_HOPS: '1', COOKIE_SECURE: 'false' }, /COOKIE_SECURE=false is not allowed here/],
+      ['TRUST_PROXY_HOPS=0 with Secure cookies', { TRUST_PROXY_HOPS: '0' }, /Secure cookies need TRUST_PROXY_HOPS of at least 1/],
+    ])('production refuses to start with %s, saying what to set', async (_, extra, message) => {
+      await expect(bootProd(extra)).rejects.toThrow(message);
+    });
+
+    it('production (TRUST_PROXY_HOPS=1): only the address the load balancer appends counts; forged entries are ignored', async () => {
+      const prod = await bootProd({ TRUST_PROXY_HOPS: '1' });
       expect(prod.getHttpAdapter().getInstance().get('trust proxy')).toBe(1);
       await resetThrottle();
       // The client forges left-hand entries; the LB appends the real address.
@@ -594,9 +613,25 @@ describe('Critical security cases, §50 gaps (e2e, Phase 24)', () => {
       expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
       // Another real client keeps its own counter.
       expect((await login(prod, at('prod-xff'), '203.0.113.8')).status).toBe(401);
+
+      // Proxy path: the edge says HTTPS, so the Secure session cookie is issued.
+      const viaProxy = await http(prod)
+        .post(api('/auth/login'))
+        .set('X-Forwarded-For', '203.0.113.9')
+        .set('X-Forwarded-Proto', 'https')
+        .send({ email: LISA, password })
+        .expect(200);
+      expect(String(viaProxy.headers['set-cookie'])).toMatch(/for_after_session=.*; Secure/);
+      // Direct plain-HTTP path (no proxy header): no Secure cookie leaks over HTTP.
+      const direct = await http(prod)
+        .post(api('/auth/login'))
+        .set('X-Forwarded-For', '203.0.113.10')
+        .send({ email: LISA, password })
+        .expect(200);
+      expect(direct.headers['set-cookie']).toBeUndefined();
     });
 
-    it('Redis down: throttled routes fail closed (500), sign nothing in and send nothing', async () => {
+    it('Redis down: throttled routes fail closed (503, temporary), sign nothing in and send nothing', async () => {
       const broken = await boot([
         ConfigModule.forRoot({ isGlobal: true }),
         PrismaModule,
@@ -610,14 +645,15 @@ describe('Critical security cases, §50 gaps (e2e, Phase 24)', () => {
       const ok = await http(broken)
         .post(api('/auth/login'))
         .send({ email: LISA, password });
-      expect(ok.status).toBe(500);
+      expect(ok.status).toBe(503);
+      expect(ok.body).toMatchObject({ statusCode: 503, message: 'Service temporarily unavailable. Please try again shortly.' });
       expect(ok.headers['set-cookie']).toBeUndefined();
       expect(JSON.stringify(ok.body)).not.toMatch(/redis|closed|ECONN/i);
       const sentBefore = otps.length;
       const otp = await http(broken)
         .post(api('/recipient-auth/request-otp'))
         .send({ email: DAVID });
-      expect(otp.status).toBe(500);
+      expect(otp.status).toBe(503);
       expect(otps.length).toBe(sentBefore);
     });
   });

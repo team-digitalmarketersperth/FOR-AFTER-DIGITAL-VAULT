@@ -30,6 +30,7 @@ import { UsersModule } from '../src/users/users.module.js';
 import { FakeEmailProvider } from './fake-email.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { revisionOf } from './revision.js';
 
 // Updated Plans Step 6: Stripe price → tier/interval mapping through Checkout and signed webhooks. Real PostgreSQL,
 // real HTTP, sessions and the real Stripe signature check; the Stripe API is a fake (nothing reaches Stripe, nothing is
@@ -69,7 +70,13 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
   const priceOverrides = new Map<string, Partial<Stripe.Price>>();
   const fake = {
     createCustomer: vi.fn(async () => ({ id: customer('cara'), livemode: false }) as Stripe.Customer),
-    createCheckout: vi.fn(async (input: unknown) => input && ({ url: 'https://checkout.stripe.example/c/t6' }) as Stripe.Checkout.Session),
+    // Readiness S2-001: one session per idempotency key (the purchase attempt), open until expired.
+    createCheckout: vi.fn(
+      async (input: { idempotencyKey: string; expiresAt: Date }) =>
+        ({ id: `cs_${input.idempotencyKey}`, status: 'open', expires_at: Math.floor(input.expiresAt.getTime() / 1000), url: 'https://checkout.stripe.example/c/t6' }) as Stripe.Checkout.Session,
+    ),
+    retrieveCheckout: vi.fn(async (id: string) => ({ id, status: 'open', expires_at: Math.floor(Date.now() / 1000) + 3600, url: 'https://checkout.stripe.example/c/t6' }) as Stripe.Checkout.Session),
+    expireCheckout: vi.fn(async (id: string) => ({ id, status: 'expired' }) as Stripe.Checkout.Session),
     createPortal: vi.fn(async () => ({ url: 'https://billing.stripe.example/p/t6' }) as Stripe.BillingPortal.Session),
     retrievePrice: vi.fn(
       async (id: string) =>
@@ -193,8 +200,11 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
       agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual' }),
     ]);
     expect([a.status, b.status]).toEqual([200, 200]);
-    const calls = fake.createCheckout.mock.calls.map((c) => c[0] as { price: string; customer: string; idempotencyKey: string });
-    expect(calls.map((c) => c.price)).toEqual([PRICE.ca, PRICE.ca]);
+    const calls = fake.createCheckout.mock.calls.map((c) => c[0] as unknown as { price: string; customer: string; idempotencyKey: string });
+    // The second click replays the same attempt (same key) or reuses its open session: never a second session.
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+    expect(calls.every((c) => c.price === PRICE.ca)).toBe(true);
+    expect(a.body.url).toBe(b.body.url);
     expect(new Set(calls.map((c) => c.idempotencyKey)).size).toBe(1); // a double click is the same Stripe session
     expect(calls.every((c) => c.customer === customer('cara'))).toBe(true);
     expect(await prisma.billingAccount.count({ where: { userId: ids.cara } })).toBe(1);
@@ -341,7 +351,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
       await agents.amb.post(api(`/recipients/${rid}/photo/upload-url`)).send({ kind: 'PHOTO', mimeType: 'image/jpeg', sizeBytes: 1000, originalFileName: 'x.jpg' }),
       await agents.amb.post(api(`/messages/${randomUUID()}/media/upload-url`)).send({ kind: 'VIDEO', mimeType: 'video/mp4', sizeBytes: 1000, originalFileName: 'x.mp4' }),
       await agents.amb.post(api('/assistant/reply')).send({ page: 'my-story', action: 'ask', message: 'Fictional question' }),
-      await agents.amb.patch(api(`/recipients/${rid}`)).send({ firstName: 'Changed' }),
+      await agents.amb.patch(api(`/recipients/${rid}`)).send({ baseRevision: await revisionOf(`/recipients/${rid}`), firstName: 'Changed' }),
     ];
     const labels = ['recipient create', 'recipient photo', 'media upload', 'assistant reply', 'recipient edit'];
     expect(refused.map((r, i) => [labels[i], r.status, r.body.code])).toEqual(labels.map((l) => [l, 402, 'PLAN_UNRESOLVED']));

@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import session from 'express-session';
 import request from 'supertest';
+import { answerRevisionOf, revisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MalwareScanner } from '../src/media/scanner/malware-scanner.service.js';
@@ -17,6 +18,7 @@ import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { verifyEmail } from './verify-email.js';
 
 // Private notes to self (docs/private-notes.md): owner-only on Messages,
 // memories, story answers and wishes; never copied into a Message, searched,
@@ -76,7 +78,7 @@ describe('Private notes to self (e2e)', () => {
       await request(app.getHttpServer())
         .post(api('/auth/register'))
         .send({ email, password, firstName: ['Lisa', 'John'][i], lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
       const agent = request.agent(app.getHttpServer());
       await agent.post(api('/auth/login')).send({ email, password }).expect(200);
       agents.push(agent);
@@ -101,7 +103,7 @@ describe('Private notes to self (e2e)', () => {
     const path = api(`/messages/${created.id}`);
     const versions = async () => (await lisa.get(`${path}/versions`).expect(200)).body.items.length;
     const before = await versions();
-    expect((await lisa.patch(path).send({ privateNote: 'After Sarah graduates.' }).expect(200)).body.privateNote).toBe(
+    expect((await lisa.patch(path).send({ baseRevision: await revisionOf(path), privateNote: 'After Sarah graduates.' }).expect(200)).body.privateNote).toBe(
       'After Sarah graduates.',
     );
     // A note-only change is not a content version, and versions never carry it.
@@ -112,9 +114,9 @@ describe('Private notes to self (e2e)', () => {
     const list = (await lisa.get(api('/messages')).expect(200)).body;
     expect(JSON.stringify(list)).not.toMatch(/privateNote|Sarah graduates/);
     await john.get(path).expect(404);
-    await john.patch(path).send({ privateNote: 'Mine now.' }).expect(404);
-    await lisa.patch(path).send({ privateNote: 'x'.repeat(2001) }).expect(400);
-    expect((await lisa.patch(path).send({ privateNote: '   ' }).expect(200)).body.privateNote).toBeNull();
+    await john.patch(path).send({ baseRevision: await revisionOf(path), privateNote: 'Mine now.' }).expect(404);
+    await lisa.patch(path).send({ baseRevision: await revisionOf(path), privateNote: 'x'.repeat(2001) }).expect(400);
+    expect((await lisa.patch(path).send({ baseRevision: await revisionOf(path), privateNote: '   ' }).expect(200)).body.privateNote).toBeNull();
   });
 
   it('Memory: owner-only, out of the list and search, never copied into a Message', async () => {
@@ -130,30 +132,30 @@ describe('Private notes to self (e2e)', () => {
     expect(JSON.stringify(list)).not.toMatch(/privateNote|better photo/);
     expect((await lisa.get(api('/memory-vault?search=graduation')).expect(200)).body.items).toEqual([]);
     await john.get(path).expect(404);
-    await john.patch(path).send({ privateNote: 'Mine now.' }).expect(404);
-    expect((await lisa.patch(path).send({ privateNote: null }).expect(200)).body.privateNote).toBeNull();
-    await lisa.patch(path).send({ privateNote: 'Find the better photo.' }).expect(200);
+    await john.patch(path).send({ baseRevision: await revisionOf(path), privateNote: 'Mine now.' }).expect(404);
+    expect((await lisa.patch(path).send({ baseRevision: await revisionOf(path), privateNote: null }).expect(200)).body.privateNote).toBeNull();
+    await lisa.patch(path).send({ baseRevision: await revisionOf(path), privateNote: 'Find the better photo.' }).expect(200);
     await expectCopied((await share(`${path}/messages`)).body, 'Rome in spring.', /better photo/);
   });
 
   it('My Story: owner-only, never copied into a Message', async () => {
     const saved = (
-      await lisa.put(STORY).send({ textContent: 'My first job was...', privateNote: 'Ask Mum about the exact year.' }).expect(200)
+      await lisa.put(STORY).send({ baseRevision: await answerRevisionOf(lisa, STORY), textContent: 'My first job was...', privateNote: 'Ask Mum about the exact year.' }).expect(200)
     ).body;
     expect(saved.privateNote).toBe('Ask Mum about the exact year.');
     // Note-only edit keeps the answer's text.
-    const edited = (await lisa.put(STORY).send({ privateNote: 'Ask Dad too.' }).expect(200)).body;
+    const edited = (await lisa.put(STORY).send({ baseRevision: await answerRevisionOf(lisa, STORY), privateNote: 'Ask Dad too.' }).expect(200)).body;
     expect(edited).toMatchObject({ textContent: 'My first job was...', privateNote: 'Ask Dad too.' });
     await john.get(STORY).expect(404);
     await expectCopied((await share(`${STORY}/messages`)).body, 'My first job was...', /Ask Dad/);
   });
 
   it('My Wishes: owner-only, never copied into a Message; a deleted wish does not bring its note back', async () => {
-    const saved = (await lisa.put(WISH).send({ textContent: 'I would prefer...', privateNote: 'Review this next year.' }).expect(200)).body;
+    const saved = (await lisa.put(WISH).send({ baseRevision: await answerRevisionOf(lisa, WISH), textContent: 'I would prefer...', privateNote: 'Review this next year.' }).expect(200)).body;
     expect(saved.privateNote).toBe('Review this next year.');
     await john.get(WISH).expect(404);
     await expectCopied((await share(`${WISH}/messages`)).body, 'I would prefer...', /next year/);
     await lisa.delete(WISH).expect(204);
-    expect((await lisa.put(WISH).send({ textContent: 'Again.' }).expect(200)).body.privateNote).toBeNull();
+    expect((await lisa.put(WISH).send({ baseRevision: await answerRevisionOf(lisa, WISH), textContent: 'Again.' }).expect(200)).body.privateNote).toBeNull();
   });
 });

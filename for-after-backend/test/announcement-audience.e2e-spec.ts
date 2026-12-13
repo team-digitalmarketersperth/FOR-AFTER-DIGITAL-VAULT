@@ -15,6 +15,7 @@ import { EmailProvider } from '../src/email/email-provider.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Notification centre Step 3: the read-only audience review on real HTTP,
 // sessions and PostgreSQL. The test DB is shared with other suites, so every
@@ -68,7 +69,7 @@ describe('Announcement audience review (e2e, PostgreSQL)', () => {
     await app.init();
     prisma = app.get(PrismaService);
     for (const email of Object.values(staff)) {
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: 'Staff', lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: 'Staff', lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
     }
     await prisma.user.updateMany({ where: { email: { in: Object.values(staff) } }, data: { emailVerifiedAt: new Date() } });
     await prisma.user.update({ where: { email: staff.admin }, data: { role: 'ADMIN' } });
