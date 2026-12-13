@@ -235,7 +235,10 @@ describe('Support requests (e2e, PostgreSQL)', () => {
     }
     // An internal note on the open one: never moves its public time.
     await admin.post(`${inbox}/${ids[0]}/notes`).send({ clientRequestId: randomUUID(), body: NOTE }).expect(201);
-    const auditBefore = await prisma.auditLog.count();
+    // Scoped to this test's actors and rows: other files write audit rows concurrently.
+    const ownAudit = () =>
+      prisma.auditLog.count({ where: { OR: [{ actorUserId: { in: [adminId, lisaId] } }, { subjectId: { in: [...ids, adminId, lisaId] } }] } });
+    const auditBefore = await ownAudit();
     const rowsBefore = await prisma.supportRequest.findMany({ where: { id: { in: ids } }, select: { id: true, status: true, updatedAt: true } });
 
     const all = await admin.get(inbox).query({ search: tag.toUpperCase(), limit: 2 }).expect(200);
@@ -273,7 +276,7 @@ describe('Support requests (e2e, PostgreSQL)', () => {
 
     await lisa.get(inbox).query({ search: tag }).expect(401);
     await request(app.getHttpServer()).get(inbox).expect(401);
-    expect(await prisma.auditLog.count()).toBe(auditBefore);
+    expect(await ownAudit()).toBe(auditBefore);
     expect(await prisma.supportRequest.findMany({ where: { id: { in: ids } }, select: { id: true, status: true, updatedAt: true } })).toEqual(
       expect.arrayContaining(rowsBefore),
     );

@@ -49,6 +49,11 @@ const RELEASE_WORKER_SUITES = [
   'test/announcement-pilot.e2e-spec.ts',
 ];
 
+const EXCLUSIVE_SUITES = [
+  'test/revision-fence-cutover.e2e-spec.ts',
+  'test/announcement-audience.e2e-spec.ts',
+];
+
 export default defineConfig({
   plugins: [tsconfigPaths()],
   test: {
@@ -108,7 +113,7 @@ export default defineConfig({
         test: {
           name: 'e2e',
           include: ['**/*.e2e-spec.ts'],
-          exclude: ['**/node_modules/**', ...RELEASE_WORKER_SUITES],
+          exclude: ['**/node_modules/**', ...RELEASE_WORKER_SUITES, ...EXCLUSIVE_SUITES],
         },
       },
       {
@@ -117,6 +122,19 @@ export default defineConfig({
           name: 'e2e-release-workers',
           include: RELEASE_WORKER_SUITES,
           fileParallelism: false,
+        },
+      },
+      {
+        // Whole-database by design, so nothing else may run beside them: the fence tool locks every fenced table
+        // (deadlocking concurrent account deletes, PostgreSQL log 2026-12-13) and the audience review counts every
+        // customer (a single-statement snapshot, so its totals hold; only another file's rows move the deltas).
+        // groupOrder 1: starts once both projects above have finished.
+        extends: true,
+        test: {
+          name: 'e2e-exclusive',
+          include: EXCLUSIVE_SUITES,
+          fileParallelism: false,
+          sequence: { groupOrder: 1 },
         },
       },
     ],

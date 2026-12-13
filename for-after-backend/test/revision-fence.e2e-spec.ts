@@ -84,12 +84,12 @@ describe('Revision write fence (e2e, PostgreSQL)', () => {
 
   it('the switch: with the fence disabled an old build can write again (rollback), and re-enabling restores it', async () => {
     const { messageId } = await seed();
-    await prisma.$executeRawUnsafe('ALTER TABLE "Message" DISABLE TRIGGER for_after_revision_fence');
-    try {
-      await prisma.message.update({ where: { id: messageId }, data: { title: 'Rollback build edit' } });
-    } finally {
-      await prisma.$executeRawUnsafe('ALTER TABLE "Message" ENABLE TRIGGER for_after_revision_fence');
-    }
+    // One transaction: PostgreSQL DDL is transactional, so files running alongside never see the fence off.
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('ALTER TABLE "Message" DISABLE TRIGGER for_after_revision_fence');
+      await tx.message.update({ where: { id: messageId }, data: { title: 'Rollback build edit' } });
+      await tx.$executeRawUnsafe('ALTER TABLE "Message" ENABLE TRIGGER for_after_revision_fence');
+    });
     await expect(prisma.message.update({ where: { id: messageId }, data: { title: 'Again' } })).rejects.toThrow(FENCED);
   });
 

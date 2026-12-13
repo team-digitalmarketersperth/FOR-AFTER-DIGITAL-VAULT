@@ -440,10 +440,12 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
       fakeSub(a, customer, 'active', future());
       const contended = updated(a, customer);
       const spy = fake.listSubscriptions.getMockImplementation()!;
-      // Another sync commits during each of this event's reads.
+      // Another sync commits during each of this event's reads. Strictly increasing, like real syncs: a random time
+      // could repeat the version just read, and then this event's write would rightly win.
+      let version = Date.now() + 60_000;
       fake.listSubscriptions.mockImplementation(async (c: string) => {
         const listed = await spy(c);
-        await prisma.billingAccount.update({ where: { userId: id }, data: { syncedAt: new Date(Date.now() + Math.random() * 1000) } });
+        await prisma.billingAccount.update({ where: { userId: id }, data: { syncedAt: new Date(++version) } });
         return listed;
       });
       try {

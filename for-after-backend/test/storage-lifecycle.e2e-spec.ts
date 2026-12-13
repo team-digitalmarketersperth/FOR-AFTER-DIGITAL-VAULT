@@ -199,14 +199,18 @@ describe('Storage lifecycle (e2e, PostgreSQL, fake provider)', () => {
     // The scan starts (claims the row), then waits while the cleanup runs.
     let finish!: () => void;
     const gate = new Promise<void>((r) => (finish = r));
+    // This request's own scan, not an earlier test's call: the claim is committed once it starts.
+    let scanning!: () => void;
+    const started = new Promise<void>((r) => (scanning = r));
     scanner.scan.mockImplementationOnce(async (file) => {
+      scanning();
       for await (const _ of file) void _;
       await gate;
       return 'CLEAN';
     });
     const completing = ada.post(photoUrl(rid, `/${id}/complete`)).send({ providerFileId: fileId });
     const pending = completing.then((r) => r);
-    await vi.waitFor(() => expect(scanner.scan).toHaveBeenCalled());
+    await started;
     await cleanup.reconcile(new Date(Date.now() + minutes(5)));
     expect((await rowOf(id)).deletedAt).toBeNull();
     finish();
