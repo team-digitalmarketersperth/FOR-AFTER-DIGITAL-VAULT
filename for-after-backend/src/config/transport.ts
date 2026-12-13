@@ -49,8 +49,8 @@ export const transportSettings = (config: ConfigService) => {
   }
   if (isPublic && !rawHops) {
     throw new Error(
-      `TRUST_PROXY_HOPS is required here (${why}). Set it to the number of proxies in front of this API that append X-Forwarded-For ` +
-        '(1 for a single load balancer or platform edge). It is never guessed: too few makes every client share the proxy address; too many lets clients forge theirs.',
+      `TRUST_PROXY_HOPS is required here (${why}). Set it to the number of trusted X-Forwarded-For entries in front of this API, measured on the ` +
+        'deployment (a platform edge may add more than one; Railway needs 2). It is never guessed: too few gives every request a proxy address, so no per-client limits; too many lets clients forge theirs.',
     );
   }
   const trustProxyHops = rawHops ? Number(rawHops) : 0;
