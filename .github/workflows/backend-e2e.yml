@@ -1,0 +1,104 @@
+# Backend e2e suite on its own PostgreSQL and Redis. Synthetic configuration only: no repository secrets, and every
+# provider is faked by the suites (test/setup-e2e.ts also refuses Microsoft hosts). Two independent full runs, so a
+# flaky isolation defect shows up as a difference between them.
+name: backend-e2e
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/backend-e2e.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: for_after_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci -d for_after_test" --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 20
+    defaults:
+      run:
+        working-directory: for-after-backend
+    env:
+      DATABASE_URL: postgresql://ci:ci-only-password@127.0.0.1:5432/for_after_test
+      REDIS_URL: redis://127.0.0.1:6379
+      QUEUE_REDIS_URL: redis://127.0.0.1:6379
+      NODE_ENV: development
+      PORT: '4000'
+      APP_BASE_URL: http://localhost:3000
+      FRONTEND_URL: http://localhost:3000
+      WORDPRESS_URL: http://localhost:8080
+      SESSION_SECRET: ci-session-secret-not-a-real-secret-0000000000
+      SESSION_TTL_SECONDS: '604800'
+      EMAIL_FROM: ci@example.test
+      EMAIL_FROM_NAME: For After
+      OPS_ALERT_EMAIL: ops@example.test
+      MS_TENANT_ID: 00000000-0000-0000-0000-000000000000
+      MS_CLIENT_ID: 00000000-0000-0000-0000-000000000000
+      MS_CLIENT_SECRET: ci-not-a-secret
+      MS_SENDER_MAILBOX: 00000000-0000-0000-0000-000000000000
+      IMAGEKIT_PUBLIC_KEY: public_ci_not_a_key
+      IMAGEKIT_PRIVATE_KEY: private_ci_not_a_key
+      IMAGEKIT_URL_ENDPOINT: https://ik.imagekit.io/ci-not-real
+      OBJECT_STORAGE_ENDPOINT: https://s3.example.test
+      OBJECT_STORAGE_REGION: us-east-005
+      OBJECT_STORAGE_BUCKET: ci-not-a-bucket
+      OBJECT_STORAGE_ACCESS_KEY_ID: ci-not-a-key
+      OBJECT_STORAGE_SECRET_ACCESS_KEY: ci-not-a-secret
+      OBJECT_STORAGE_FORCE_PATH_STYLE: 'false'
+      STRIPE_SECRET_KEY: sk_test_ci_not_a_key
+      STRIPE_PRICE_PREMIUM_MONTHLY: price_ci_premium_monthly
+      STRIPE_PRICE_PREMIUM_ANNUAL: price_ci_premium_annual
+      STRIPE_PRICE_COMPLETE_MONTHLY: price_ci_complete_monthly
+      STRIPE_PRICE_COMPLETE_ANNUAL: price_ci_complete_annual
+      BILLING_ENFORCE_FROM: '2026-11-12T11:24:49Z'
+      TWILIO_ACCOUNT_SID: AC00000000000000000000000000000000
+      TWILIO_AUTH_TOKEN: ci-not-a-token
+      TWILIO_VERIFY_SERVICE_SID: VA00000000000000000000000000000000
+      TWILIO_MESSAGING_SERVICE_SID: MG00000000000000000000000000000000
+      GROQ_API_KEY: ci-not-a-key
+      GROQ_MODEL: openai/gpt-oss-120b
+      MEDIA_UPLOAD_URL_TTL_SECONDS: '600'
+      MEDIA_ACCESS_URL_TTL_SECONDS: '300'
+      MEDIA_AUDIO_MAX_BYTES: '26214400'
+      MEDIA_MALWARE_SCAN_TIMEOUT_MS: '120000'
+      ADMIN_SESSION_IDLE_TIMEOUT_SECONDS: '1800'
+      ADMIN_TOTP_CHALLENGE_TTL_SECONDS: '300'
+      ADMIN_TOTP_MAX_ATTEMPTS: '5'
+      ADMIN_TOTP_ISSUER: For After
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: for-after-backend/package-lock.json
+      - run: npm ci
+      - run: npx prisma migrate deploy
+      - name: Typecheck, unit tests
+        run: npx tsc --noEmit -p tsconfig.json && npx vitest run
+      - name: Full e2e suite (run ${{ matrix.run }})
+        run: npx vitest run --config ./vitest.config.e2e.ts
