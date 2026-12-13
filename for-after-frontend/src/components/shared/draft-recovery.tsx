@@ -82,7 +82,8 @@ export function RecoveryNotice<P extends DraftPayload>({
   onRestore,
   describe,
 }: {
-  editor: DraftEditor<P>;
+  // Only these three: a local-only editor (Memory Vault, no server drafts) can offer its tab copy here too.
+  editor: Pick<DraftEditor<P>, 'offer' | 'restore' | 'discard'>;
   onRestore: (values: P) => void;
   /** The recovered text, as the Customer would recognise it. */
   describe: (payload: P) => { title?: string; text: string };
@@ -169,7 +170,8 @@ export function KeptDraft({
   draftKey,
   text,
 }: {
-  type: DraftType;
+  // MEMORY: a Memory Vault copy kept in this tab only (no server draft type).
+  type: DraftType | 'MEMORY';
   draftKey: string | null;
   text: (payload: Record<string, unknown>) => string;
 }) {
@@ -217,6 +219,6 @@ export function KeptDraft({
   );
 }
 
-/** A kept message copy as the Customer wrote it: title, then text. */
+/** A kept message (or memory) copy as the Customer wrote it: title, then text. */
 export const messageDraftText = (d: Record<string, unknown>) =>
   [d.title, d.textContent].filter((v) => typeof v === 'string' && v).join('\n\n');

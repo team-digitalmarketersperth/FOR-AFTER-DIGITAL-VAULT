@@ -21,6 +21,8 @@ export type PromptResponse = {
   mediaCount?: number;
   /** Owner-only reminder; never copied into a message. */
   privateNote: string | null;
+  /** Readiness S2-004: edit token (0 until the first save); a save sends it back as baseRevision. */
+  revision: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -84,7 +86,7 @@ export const wishSongsApi = {
 };
 
 /** textContent null = cleared; memoryVaultItemIds (My Story only) replaces the linked memories. */
-export type AnswerInput = { textContent?: string | null; memoryVaultItemIds?: string[]; privateNote?: string | null };
+export type AnswerInput = { textContent?: string | null; memoryVaultItemIds?: string[]; privateNote?: string | null; baseRevision: number };
 
 /**
  * GET /my-story/book: the owner's saved answers as chapters (catalogue order,

@@ -39,6 +39,7 @@ const answered = (over: Partial<NonNullable<Prompt['response']>> = {}) =>
     response: {
       id: 'w1',
       promptKey: KEY,
+      revision: 1,
       textContent: 'Something gentle by the sea.',
       privateNote: null,
       mediaCount: 0,
@@ -179,6 +180,7 @@ describe('My Wishes editor: rich wishes (Phase 15B)', () => {
       expect(api.called('PUT', `${base}/response`)[0]?.body).toEqual({
         textContent: 'Something gentle by the sea.',
         privateNote: 'Review this next year.',
+        baseRevision: 1,
       }),
     );
   });
@@ -187,7 +189,7 @@ describe('My Wishes editor: rich wishes (Phase 15B)', () => {
     const api = routeFetch(routes(answered({ textContent: null, mediaCount: 1 }), { [`PUT ${base}/response`]: json(200, {}) }));
     renderWithClient(<PromptEditor area="my-wishes" promptKey={KEY} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Save answer' }));
-    await waitFor(() => expect(api.called('PUT', `${base}/response`)[0]?.body).toEqual({ textContent: null, privateNote: null }));
+    await waitFor(() => expect(api.called('PUT', `${base}/response`)[0]?.body).toEqual({ textContent: null, privateNote: null, baseRevision: 1 }));
   });
 
   it('an answered wish offers “Create message for loved ones” with calm privacy wording', async () => {

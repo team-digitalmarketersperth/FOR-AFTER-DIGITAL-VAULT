@@ -21,12 +21,25 @@ export function readLocalDraft<P>(storageKey: string): LocalDraft<P> | null {
   }
 }
 
-export function writeLocalDraft(storageKey: string, payload: unknown) {
+/** False when storage is unavailable or full: then nothing was kept, and the app must not say it was. */
+export function writeLocalDraft(storageKey: string, payload: unknown): boolean {
   try {
     sessionStorage.setItem(storageKey, JSON.stringify({ payload, updatedAt: new Date().toISOString() }));
+    return true;
   } catch {
     // Unavailable or full: the text stays in the open form, as before.
+    return false;
   }
+}
+
+/** Whether this tab holds any kept copy for this account (read only to word the sign-in notice). */
+export function hasLocalDrafts(userId: string) {
+  try {
+    for (let i = 0; i < sessionStorage.length; i++) if (sessionStorage.key(i)?.startsWith(`${PREFIX}${userId}:`)) return true;
+  } catch {
+    // Unavailable: nothing kept.
+  }
+  return false;
 }
 
 export function dropLocalDraft(storageKey: string) {
@@ -37,7 +50,11 @@ export function dropLocalDraft(storageKey: string) {
   }
 }
 
-/** On sign-in, sign-out and session expiry: removes every kept draft that isn't this account's (all of them when signed out). */
+/**
+ * On sign-in: removes every kept draft that isn't this account's. On sign-out: all of them. On session expiry only the
+ * expired account's copies stay (keepUserId = that account), so its unsaved words survive re-authentication but are
+ * never offered to anyone else: every read is by this account's key, and the next sign-in by another account removes them.
+ */
 export function clearLocalDrafts(keepUserId?: string | null) {
   try {
     const keep = keepUserId ? `${PREFIX}${keepUserId}:` : null;

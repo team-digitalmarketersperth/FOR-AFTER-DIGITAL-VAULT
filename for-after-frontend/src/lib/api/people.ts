@@ -15,16 +15,20 @@ export type Recipient = {
   // Phase 09: the current READY photo, or null (initials). Its short-lived
   // signed URL is fetched only when an avatar is shown.
   photoId: string | null;
+  /** Readiness S2-004: edit token; a save sends it back as baseRevision. */
+  revision: number;
   createdAt: string;
   updatedAt: string;
 };
 
 /**
- * Phase 10: the invitation, as the API reports it. EXPIRED = sent but past its
- * lifetime; NOT_SENT = never sent, the send failed, or the address it went to
- * (email or mobile) changed since.
+ * Phase 10: the newest invitation's delivery and answer, as the API reports it
+ * (never authority: see readiness.canAct). EXPIRED = sent but past its
+ * lifetime; SEND_FAILED = the newest send failed; NOT_SENT = never sent, or the
+ * address it went to (email or mobile) changed since.
  */
-export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED' | 'NOT_SENT';
+export type SmsDelivery = 'PENDING' | 'DELIVERED' | 'FAILED';
+export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED' | 'NOT_SENT' | 'SEND_FAILED';
 /** How the current invitation was sent (2026-10-17: email or SMS, the Customer's choice). */
 export type InvitationChannel = 'EMAIL' | 'SMS';
 
@@ -36,14 +40,24 @@ export type InvitationChannel = 'EMAIL' | 'SMS';
 export type ReadinessStatus = 'READY' | 'INVITATION_PENDING' | 'INVITATION_EXPIRED' | 'ACTION_NEEDED';
 export type TrustedContactReadiness = {
   status: ReadinessStatus;
-  /** ACTION_NEEDED only. */
-  reason: 'NOT_SENT' | 'DECLINED' | null;
+  /**
+   * Why it is not READY. DECLINED stands until they accept a newer invitation,
+   * whatever a resend's delivery state (status: INVITATION_PENDING = awaiting
+   * their answer). Resending or editing the address never clears it.
+   */
+  reason: 'NOT_SENT' | 'SEND_FAILED' | 'DECLINED' | null;
+  /** Authority, separate from delivery: false while a decline stands. */
+  canAct: boolean;
   invitationSentAt: string | null;
   invitationAcceptedAt: string | null;
 };
 
 export type TrustedContact = Omit<Recipient, 'birthday' | 'privateNote' | 'photoId'> & {
-  invitation: { status: InvitationStatus; sentAt: string | null; channel: InvitationChannel | null };
+  /**
+   * delivery (SMS only, else null): PENDING until Twilio confirms; Twilio accepting the text is PENDING, never
+   * DELIVERED. A confirmed failure on an unanswered text arrives as status SEND_FAILED.
+   */
+  invitation: { status: InvitationStatus; sentAt: string | null; channel: InvitationChannel | null; delivery: SmsDelivery | null };
   readiness: TrustedContactReadiness;
 };
 
@@ -58,8 +72,8 @@ export type Page<T> = {
 export const RECIPIENT_PAGE_SIZE = 25;
 
 // Only DTO fields; null clears an optional field on PATCH.
-export type RecipientInput = Omit<Recipient, 'id' | 'photoId' | 'createdAt' | 'updatedAt'>;
-export type TrustedContactInput = Omit<TrustedContact, 'id' | 'createdAt' | 'updatedAt' | 'invitation' | 'readiness'>;
+export type RecipientInput = Omit<Recipient, 'id' | 'photoId' | 'createdAt' | 'updatedAt' | 'revision'> & { baseRevision?: number };
+export type TrustedContactInput = Omit<TrustedContact, 'id' | 'createdAt' | 'updatedAt' | 'invitation' | 'readiness' | 'revision'> & { baseRevision?: number };
 
 export const recipientsApi = {
   ...resource<Recipient, RecipientInput>('/recipients'),

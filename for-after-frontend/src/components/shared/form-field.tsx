@@ -79,7 +79,7 @@ export function PasswordField(props: Omit<TextFieldProps, 'type' | 'trailing'>) 
           aria-label={visible ? 'Hide password' : 'Show password'}
           aria-pressed={visible}
           aria-controls={props.id}
-          className="rounded-sm p-2.5 text-foreground-muted outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="rounded-sm p-2.5 text-foreground-muted outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
         >
           <Icon aria-hidden className="size-4" />
         </button>
@@ -110,6 +110,20 @@ export function FormError({ error, title }: { error: ApiError | null; title?: st
                 View plans
               </Link>
             )}
+          </>
+        )}
+        {/* Readiness S2-004: never merged or overwritten; the typed words stay in the form until the person chooses. */}
+        {error.code === 'STALE_EDIT' && (
+          <>
+            <p>What you typed is still here. Copy anything you want to keep, then review the latest version or reload.</p>
+            <p className="flex flex-wrap gap-x-4 gap-y-1">
+              <a href={typeof window === 'undefined' ? '#' : window.location.href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+                Open the latest version in a new tab
+              </a>
+              <button type="button" onClick={() => window.location.reload()} className="underline underline-offset-2">
+                Reload and discard my changes
+              </button>
+            </p>
           </>
         )}
         {(error.code === 'TRIAL_LIMIT' || error.code === 'PAID_FEATURE' || error.code === 'TIER_REQUIRED') && (
@@ -221,7 +235,7 @@ function LockedChoice({ choice }: { choice: Choice & { locked: NonNullable<Choic
           type="button"
           className={cn(
             CHOICE_CARD,
-            'w-full cursor-pointer text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            'w-full cursor-pointer text-left outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring',
           )}
         >
           <span aria-hidden className="mt-1 size-4 shrink-0 rounded-full border border-border-strong" />

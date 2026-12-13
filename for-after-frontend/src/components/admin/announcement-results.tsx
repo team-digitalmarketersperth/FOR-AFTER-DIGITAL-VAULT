@@ -518,7 +518,7 @@ function RecipientResults({ id, runId, b }: { id: string; runId: string; b: Broa
             onChange={(e) => setTyped(e.target.value)}
             placeholder="Search recipients…"
             maxLength={100}
-            className="h-10 w-full rounded-lg border border-border-strong bg-surface pr-3 pl-9 text-sm outline-none focus-visible:outline-2 focus-visible:outline-ring"
+            className="h-10 w-full rounded-lg border border-border-strong bg-surface pr-3 pl-9 text-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           />
         </label>
         <div role="group" aria-label="Filter by outcome" className="flex flex-wrap gap-2">
@@ -532,7 +532,7 @@ function RecipientResults({ id, runId, b }: { id: string; runId: string; b: Broa
                 setPage(1);
               }}
               className={cn(
-                'inline-flex min-h-9 items-center gap-2 rounded-full border px-3.5 text-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                'inline-flex min-h-9 items-center gap-2 rounded-full border px-3.5 text-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring',
                 filter === f ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-surface hover:border-border-strong',
               )}
             >

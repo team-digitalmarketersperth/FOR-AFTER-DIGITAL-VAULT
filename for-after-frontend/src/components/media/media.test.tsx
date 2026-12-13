@@ -41,6 +41,9 @@ describe('MediaManager (direct uploads)', () => {
     await userEvent.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, svg, { applyAccept: false });
     expect(await screen.findByRole('alert')).toHaveTextContent('Please choose a JPEG, PNG or WebP photo.');
     expect(api.called('POST', '/messages/m1/media/upload-url')).toHaveLength(0);
+    // The same file would be refused again: only Dismiss is offered.
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
   });
 
   it('upload-url → direct upload to the provider → complete with its file id → READY', async () => {
@@ -91,6 +94,70 @@ describe('MediaManager (direct uploads)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Upload failed: We couldn't upload this file/);
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     expect(api.called('POST', '/messages/m1/media/a9/complete')).toHaveLength(0);
+  });
+
+  it('safety check unavailable (503): says so truthfully, keeps the upload, and "Check again" re-confirms the SAME asset (no second upload or reservation)', async () => {
+    let media: MediaAsset[] = [];
+    let completes = 0;
+    const api = routeFetch({
+      'GET /messages/m1/media': () => json(200, media),
+      'POST /messages/m1/media/upload-url': json(201, uploadTarget),
+      'POST /messages/m1/media/a9/complete': () => {
+        completes += 1;
+        if (completes < 3) return json(503, { statusCode: 503, message: "We couldn't finish checking this file. Please try again." });
+        media = [asset({ id: 'a9' })];
+        return json(200, media[0]);
+      },
+      'GET /messages/m1/media/a9/access-url': json(200, { url: 'https://storage.test/get?sig=3', expiresAt: '2030-01-01T00:00:00Z' }),
+    });
+    const puts = fakeStorage(200);
+    renderWithClient(<MediaManager scope={scope} kinds={['PHOTO']} editable />);
+    await screen.findByText('Nothing added yet.');
+    await pickPhoto(png());
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/checker is temporarily unavailable/);
+    expect(alert).toHaveTextContent(/no need to upload it again/);
+    expect(alert).not.toHaveTextContent(/Upload failed|infect|virus|ClamAV|scanner/i);
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+
+    // Still unavailable: the same message, still offering Check again.
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    await waitFor(() => expect(completes).toBe(2));
+    expect(await screen.findByRole('button', { name: 'Check again' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByRole('img', { name: 'beach.png' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    // One upload URL, one provider upload, nothing removed; every confirmation is for that one file.
+    expect(api.called('POST', '/messages/m1/media/upload-url')).toHaveLength(1);
+    expect(puts).toHaveLength(1);
+    expect(api.called('DELETE', '/messages/m1/media/a9')).toHaveLength(0);
+    expect(api.called('POST', '/messages/m1/media/a9/complete').map((c) => c.body)).toEqual([
+      { providerFileId: FAKE_PROVIDER_FILE_ID },
+      { providerFileId: FAKE_PROVIDER_FILE_ID },
+      { providerFileId: FAKE_PROVIDER_FILE_ID },
+    ]);
+  });
+
+  it('a recheck the server refuses for another reason falls back to the normal failure with "Try again"', async () => {
+    let completes = 0;
+    routeFetch({
+      'GET /messages/m1/media': json(200, []),
+      'POST /messages/m1/media/upload-url': json(201, uploadTarget),
+      'POST /messages/m1/media/a9/complete': () =>
+        ++completes === 1
+          ? json(503, { statusCode: 503, message: "We couldn't finish checking this file. Please try again." })
+          : json(400, { statusCode: 400, message: 'This file could not be accepted. Please choose a different file.' }),
+    });
+    fakeStorage(200);
+    renderWithClient(<MediaManager scope={scope} kinds={['PHOTO']} editable />);
+    await screen.findByText('Nothing added yet.');
+    await pickPhoto(png());
+    await userEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Upload failed: This file could not be accepted.');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
   });
 
   it('shows unfinished uploads as not usable, and deletes after confirming', async () => {

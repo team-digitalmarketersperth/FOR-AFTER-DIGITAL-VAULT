@@ -20,8 +20,9 @@ export function RegisterForm() {
 
   const onSubmit = form.handleSubmit((values) => {
     if (registerUser.isPending) return;
-    // POST /auth/register creates the account but no session, so the next step
-    // is signing in. The flag carries no personal data.
+    // POST /auth/register answers the same whether or not the email already
+    // has an account (PROD-006) and never signs in: the next step is the
+    // emailed link. The flag carries no personal data.
     registerUser.mutate(values, {
       onSuccess: () => router.replace('/login?registered=1'),
     });

@@ -42,7 +42,8 @@ export const isAdminMfaChallenge = (
 export const authApi = {
   /** Creates a Customer. Does not sign in: the backend creates no session. */
   register: (input: RegisterInput) =>
-    apiRequest<CurrentUser>('/auth/register', { method: 'POST', body: input }),
+    // PROD-006: 202 with the same message for new and existing emails; no user, no session.
+    apiRequest<{ message: string }>('/auth/register', { method: 'POST', body: input }),
 
   login: (input: LoginInput) =>
     apiRequest<CurrentUser | AdminMfaChallenge>('/auth/login', {

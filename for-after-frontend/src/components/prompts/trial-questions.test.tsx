@@ -29,6 +29,7 @@ const status = (questionsAnswered: number, trial = true) => ({
 const response = (key: string, textContent: string | null) => ({
   id: `r-${key}`,
   promptKey: key,
+  revision: 1,
   textContent,
   privateNote: null,
   createdAt: '2026-09-01T00:00:00Z',

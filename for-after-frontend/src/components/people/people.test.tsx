@@ -6,7 +6,7 @@ import { BILLING_OFF, fakeStorage, json, page, renderWithClient, routeFetch as b
 // Step 7: create pages open once the plan is known; screens that don't test the plan read billing off.
 const routeFetch = (routes: Parameters<typeof baseRouteFetch>[0]) => baseRouteFetch({ 'GET /billing': json(200, BILLING_OFF), ...routes });
 import { EditRecipient, NewRecipient, RecipientDetail, RecipientList } from './recipients';
-import { EditTrustedContact, NewTrustedContact, TrustedContactList } from './trusted-contacts';
+import { EditTrustedContact, NewTrustedContact, TrustedContactList, readinessDetail } from './trusted-contacts';
 
 vi.mock('next/navigation', () => ({ useRouter: () => router, usePathname: () => '/people' }));
 
@@ -704,6 +704,7 @@ describe('Trusted Contacts', () => {
     ['ACTION_NEEDED', 'DECLINED', 'Send a new invitation'],
     ['INVITATION_EXPIRED', null, 'Send a new invitation'],
     ['ACTION_NEEDED', 'NOT_SENT', 'Send invitation'],
+    ['ACTION_NEEDED', 'SEND_FAILED', 'Try again'],
   ])('%s %s: offers "%s", which posts to the invitation route', async (status, reason, label) => {
     const contact = { ...david, readiness: { ...david.readiness, status, reason } };
     const api = routeFetch({
@@ -714,6 +715,21 @@ describe('Trusted Contacts', () => {
     await userEvent.click(await screen.findByRole('button', { name: label }));
     await waitFor(() => expect(api.called('POST', '/trusted-contacts/t1/invitation')).toHaveLength(1));
     expect(await screen.findByText('Invitation pending')).toBeInTheDocument();
+  });
+
+  // Step 1 consent rules: delivery wording never implies a resend or an edit restored a decliner.
+  it.each([
+    ['declined, new invitation pending', 'INVITATION_PENDING', 'DECLINED', /^They declined earlier. A new invitation was sent by email on 1 Oct 2026; they can’t act for you unless they accept it.$/],
+    ['declined, the resend failed or the address changed', 'ACTION_NEEDED', 'DECLINED', /^They declined. They can’t act for you unless they accept a new invitation/],
+    ['declined, new invitation expired', 'INVITATION_EXPIRED', 'DECLINED', /^They declined earlier, and the new invitation expired/],
+    ['never declined, the send failed', 'ACTION_NEEDED', 'SEND_FAILED', /^We couldn’t deliver the last invitation/],
+  ] as const)('%s', (_, status, reason, text) => {
+    const detail = readinessDetail(
+      { status, reason, canAct: reason !== 'DECLINED', invitationSentAt: '2026-10-01T00:00:00Z', invitationAcceptedAt: null },
+      'EMAIL',
+    );
+    expect(detail).toMatch(text);
+    expect(detail).not.toMatch(/Waiting for them|No invitation has reached/);
   });
 
   it('READY offers no resend on either channel', async () => {
@@ -735,7 +751,7 @@ describe('Trusted Contacts', () => {
     };
     const smsSent = {
       ...moOnly,
-      invitation: { status: 'PENDING', sentAt: '2026-10-01T00:00:00Z', channel: 'SMS' },
+      invitation: { status: 'PENDING', sentAt: '2026-10-01T00:00:00Z', channel: 'SMS', delivery: 'PENDING' },
       readiness: david.readiness,
     };
     const both = { ...david, mobile: '+61400000000' };
@@ -767,9 +783,19 @@ describe('Trusted Contacts', () => {
       await userEvent.click(within(item).getByRole('button', { name: 'Send invitation by SMS' }));
       await waitFor(() => expect(api.called('POST', '/trusted-contacts/t1/invitation')).toHaveLength(1));
       expect(api.called('POST', '/trusted-contacts/t1/invitation')[0].body).toEqual({ channel: 'SMS' });
-      expect(await within(item).findByText('Waiting for them to accept your invitation, sent by SMS on 1 Oct 2026.')).toBeInTheDocument();
+      // Twilio accepting the text is not delivery.
+      expect(await within(item).findByText('Waiting for them to accept your invitation, sent by SMS on 1 Oct 2026. Delivery of the text isn’t confirmed yet.')).toBeInTheDocument();
+      expect(within(item).queryByText(/was delivered/)).toBeNull();
       expect(within(item).getByText('Invitation pending')).toBeInTheDocument();
       expect(within(item).getByRole('button', { name: 'Resend invitation by SMS' })).toBeInTheDocument();
+    });
+
+    it('SMS delivery: delivered only once Twilio confirms it; a confirmed failure asks to try again', async () => {
+      const pending = { status: 'INVITATION_PENDING', reason: null, canAct: true, invitationSentAt: '2026-10-01T00:00:00Z', invitationAcceptedAt: null } as const;
+      expect(readinessDetail(pending, 'SMS', 'DELIVERED')).toBe('Waiting for them to accept your invitation, sent by SMS on 1 Oct 2026. The text was delivered.');
+      expect(readinessDetail(pending, 'EMAIL', null)).not.toMatch(/text/);
+      const failed = { status: 'ACTION_NEEDED', reason: 'SEND_FAILED', canAct: true, invitationSentAt: '2026-10-01T00:00:00Z', invitationAcceptedAt: null } as const;
+      expect(readinessDetail(failed, 'SMS', 'FAILED')).toMatch(/^We couldn’t deliver the last invitation/);
     });
 
     it('SMS provider failure: the safe message is shown, the card is not marked pending', async () => {

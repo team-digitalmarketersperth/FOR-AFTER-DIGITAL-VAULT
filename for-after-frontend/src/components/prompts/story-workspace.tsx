@@ -39,7 +39,7 @@ import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { useAnswerMutation, usePrompts, useStoryBook } from '@/hooks/use-vault';
 import { textRevision } from '@/lib/api/drafts';
 import { MIME_TYPES, type MediaKind } from '@/lib/api/media';
-import { ANSWER_MAX, type Prompt } from '@/lib/api/prompts';
+import { ANSWER_MAX, type Prompt, type PromptResponse } from '@/lib/api/prompts';
 import { humanize } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { answerSchema } from '@/schemas/vault';
@@ -344,6 +344,11 @@ function FocusedEditor({
 }) {
   const mutation = useAnswerMutation('my-story', p.key);
   const [saved, setSaved] = useState({ text: p.response?.textContent ?? '', note: p.response?.privateNote ?? '' });
+  // Readiness S2-004: the revision this editor's words were based on. A newer one whose words and note equal this
+  // editor's baseline (a memory link, a file) changed nothing it writes, so it is adopted; anything else is a conflict.
+  const [baseRevision, setBaseRevision] = useState(p.response?.revision ?? 0);
+  const r = p.response; // adjusted during render (React's pattern for state that follows props), not in an effect
+  if (r && typeof r.revision === 'number' && r.revision !== baseRevision && (r.textContent ?? '') === saved.text && (r.privateNote ?? '') === saved.note) setBaseRevision(r.revision);
   const [text, setText] = useState(saved.text);
   const [note, setNote] = useState(saved.note);
   const [errors, setErrors] = useState<{ textContent?: string; privateNote?: string }>({});
@@ -377,7 +382,12 @@ function FocusedEditor({
     onSaving();
     try {
       // Words and private note, as the full answer page sends them; files and links are saved on their own.
-      await mutation.mutateAsync({ textContent: sent.text.trim() ? sent.text : null, privateNote: sent.note.trim() || null });
+      const res = (await mutation.mutateAsync({
+        textContent: sent.text.trim() ? sent.text : null,
+        privateNote: sent.note.trim() || null,
+        baseRevision,
+      })) as PromptResponse;
+      setBaseRevision(res.revision);
       setSaved(sent);
       setSaves((n) => n + 1);
       setStatus('Your answer and private note are saved.');
@@ -548,7 +558,7 @@ const kindOf = (file: File) =>
 function StoryAttachments({ prompt: p, onUploading }: { prompt: Prompt; onUploading: (busy: boolean) => void }) {
   const scope = useMemo(() => ({ kind: 'my-story' as const, id: p.key }), [p.key]);
   const list = useMediaList(scope);
-  const { state, upload, cancel, reset } = useUpload(scope);
+  const { state, upload, recheck, cancel, reset } = useUpload(scope);
   const input = useRef<HTMLInputElement>(null);
   const [last, setLast] = useState<File | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
@@ -624,7 +634,12 @@ function StoryAttachments({ prompt: p, onUploading }: { prompt: Prompt; onUpload
       {failed && (
         <UploadFailed
           message={failed}
-          onRetry={last && !refused ? () => void start(last) : undefined}
+          onRetry={last && !refused && !(state.phase === 'failed' && state.retryable === false) ? () => void start(last) : undefined}
+          onRecheck={
+            !refused && state.phase === 'failed' && state.recheckable && last
+              ? () => void recheck().then((a) => a && toast.success(`${KIND_LABEL[a.kind]} added`))
+              : undefined
+          }
           onDismiss={() => {
             setRefused(null);
             reset();
@@ -723,7 +738,7 @@ function MemoryPicker({ prompt: p }: { prompt: Prompt }) {
             disabled={chosen.length === 0 || save.isPending}
             onClick={() =>
               save.mutate(
-                { memoryVaultItemIds: [...linked, ...chosen.map((c) => c.id)] },
+                { memoryVaultItemIds: [...linked, ...chosen.map((c) => c.id)], baseRevision: p.response?.revision ?? 0 },
                 {
                   onSuccess: () => {
                     toast.success(chosen.length === 1 ? 'Memory linked' : 'Memories linked');

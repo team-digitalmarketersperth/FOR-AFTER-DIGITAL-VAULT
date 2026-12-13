@@ -189,13 +189,40 @@ function scopeText(f: BillingFilters, enabled: boolean) {
 }
 
 function Summary({ data, filters }: { data: BillingPage; filters: BillingFilters }) {
-  const { accounts, verified, states } = data.summary;
+  const { accounts, verified, states, multipleSubscriptions, openCheckoutsBesideSubscription = 0, checkoutsAwaitingOutcome = 0 } = data.summary;
   const paid = states.paid_active + states.cancellation_scheduled + states.payment_issue;
   // Admin → Users' "billing record" (a trial or a subscription status): every listed state but the two "nothing yet"
   // ones. `accounts` also lists customers whose checkout was opened but never completed.
   const withRecord = accounts - states.trial_available - states.no_billing_record;
   return (
     <>
+      {multipleSubscriptions > 0 && (
+        // Readiness S2-001: never cancelled or refunded automatically, so a person has to look.
+        <p role="alert" className="flex items-start gap-2 rounded-lg bg-warning/10 px-4 py-3 text-sm text-warning">
+          <AlertTriangle aria-hidden strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />
+          {multipleSubscriptions === 1 ? '1 account has' : `${count(multipleSubscriptions)} accounts have`} more than one live subscription and
+          may be charged twice. Check them in Stripe: nothing is cancelled or refunded automatically.
+        </p>
+      )}
+      {openCheckoutsBesideSubscription > 0 && (
+        // A failed Stripe expiry: the session may still be paid. Retried automatically every minute.
+        <p role="alert" className="flex items-start gap-2 rounded-lg bg-warning/10 px-4 py-3 text-sm text-warning">
+          <AlertTriangle aria-hidden strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />
+          {openCheckoutsBesideSubscription === 1 ? '1 checkout page is' : `${count(openCheckoutsBesideSubscription)} checkout pages are`}{' '}
+          still open for an account that already has a subscription, because Stripe couldn’t close it yet. It’s retried
+          every minute; if this stays, expire it in Stripe.
+        </p>
+      )}
+      {checkoutsAwaitingOutcome > 0 && (
+        // Not payable any more, but its result never arrived: read back from Stripe every minute.
+        <p role="status" className="flex items-start gap-2 rounded-lg bg-surface-muted px-4 py-3 text-sm text-foreground-muted">
+          <Info aria-hidden strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />
+          {checkoutsAwaitingOutcome === 1
+            ? '1 checkout has passed its expiry without a result from Stripe. It can’t be paid any more'
+            : `${count(checkoutsAwaitingOutcome)} checkouts have passed their expiry without a result from Stripe. They can’t be paid any more`}
+          ; the result is checked every minute. If this stays, look it up in Stripe.
+        </p>
+      )}
       <section aria-labelledby="billing-summary" className="grid gap-3">
         <h2 id="billing-summary" className="sr-only">
           Billing summary
@@ -403,6 +430,11 @@ function Records({ data, filters, nav }: { data: BillingPage; filters: BillingFi
                     {b.subscriptionReference && (
                       <span className="font-mono text-xs break-all text-foreground-muted" title={b.subscriptionReference}>
                         {b.subscriptionReference}
+                      </span>
+                    )}
+                    {b.additionalSubscriptionReferences?.length > 0 && (
+                      <span className="text-xs break-all text-warning">
+                        Also live (may be charged twice): <span className="font-mono">{b.additionalSubscriptionReferences.join(', ')}</span>
                       </span>
                     )}
                   </span>

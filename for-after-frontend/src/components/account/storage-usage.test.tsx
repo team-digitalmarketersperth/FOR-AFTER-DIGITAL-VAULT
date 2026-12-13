@@ -40,6 +40,15 @@ describe('Storage usage (Phase 12C)', () => {
     expect(link).toHaveFocus();
   });
 
+  it('no allowance applies (e.g. trial ended, payment pending): used only, no limit, bar or percentage; says why', async () => {
+    routeFetch({ 'GET /users/me/storage': json(200, usage(1, 'NORMAL', { usedBytes: 25_000_000, allowanceApplies: false })) });
+    renderWithClient(<StorageUsageSection />);
+    expect(await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === '23.8 MB used')).toBeInTheDocument(); // units follow the server's limit (GiB here)
+    expect(screen.queryByText(/of 5\.0 GB/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('No storage allowance applies while your plan isn’t active.');
+  });
+
   it('a trial’s 100,000,000-byte allowance from the server reads in decimal MB', async () => {
     routeFetch({
       'GET /users/me/storage': json(200, usage(0, 'NORMAL', { usedBytes: 25_000_000, limitBytes: 100_000_000, remainingBytes: 75_000_000, percentage: 25 })),

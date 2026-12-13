@@ -64,7 +64,7 @@ export function NeedsAttention() {
                     href={item.actionHref}
                     // One sentence for assistive tech; the spans alone would run together.
                     aria-label={`${high ? 'Worth doing soon: ' : ''}${item.title}. ${item.description ? `${item.description} ` : ''}${item.actionLabel}`}
-                    className="group flex flex-col gap-2 py-4 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:flex-row sm:items-center sm:gap-6"
+                    className="group flex flex-col gap-2 py-4 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring sm:flex-row sm:items-center sm:gap-6"
                   >
                     <span className="flex min-w-0 flex-1 items-start gap-4">
                       <span

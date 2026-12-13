@@ -674,7 +674,7 @@ function Reference({ value, label }: { value: string; label: string }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-2">
       <details className="min-w-0">
-        <summary className="cursor-pointer rounded-sm font-mono text-sm outline-none focus-visible:outline-2 focus-visible:outline-ring">
+        <summary className="cursor-pointer rounded-sm font-mono text-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring">
           <span aria-hidden>{shortId(value)}</span>
           <span className="sr-only">Show the full {label}</span>
         </summary>

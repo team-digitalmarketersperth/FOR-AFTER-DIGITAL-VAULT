@@ -30,6 +30,11 @@ import { isApiError } from '@/lib/api/errors';
  */
 export const queryKeys = {
   me: ['auth', 'me'] as const,
+  // Set only when the server ended the session (expiry), never on sign-out: { userId, path } of the expired account,
+  // so sign-in can say a temporary copy may be waiting and return that same account to the page. Never fetched.
+  sessionEnded: ['auth', 'session-ended'] as const,
+  // Where sign-in returns that same account to (its page when the session ended); read by every post-sign-in redirect.
+  returnTo: ['auth', 'return-to'] as const,
   recipients: ['recipients'] as const,
   recipientPages: ['recipients', 'page'] as const,
   recipientPage: (page: number) => ['recipients', 'page', page] as const,
@@ -178,11 +183,23 @@ export async function endAdminSession(client: QueryClient) {
  * The Customer changed (login, logout, expiry): drops every private query except
  * the separate admin session's; auth/me is written in place so gates react.
  */
-export async function resetPrivateCache(client: QueryClient, user: unknown) {
-  // Trial Step 7: words kept in this tab after a refused autosave never outlive the person who typed them.
-  clearLocalDrafts((user as { id?: string } | null)?.id);
+export type SessionEnded = { userId: string; path: string };
+
+export async function resetPrivateCache(client: QueryClient, user: unknown, expired = false) {
+  const prev = client.getQueryData<{ id?: string } | null>(queryKeys.me)?.id;
+  const ended = client.getQueryData<SessionEnded>(queryKeys.sessionEnded);
+  // Trial Step 7: words kept in this tab never outlive the person who typed them. Sign-in keeps only that account's;
+  // sign-out removes all; expiry keeps only the expired account's (a second 401 after the first, with no account known
+  // any more, changes nothing).
+  if (!expired) clearLocalDrafts((user as { id?: string } | null)?.id);
+  else if (prev) clearLocalDrafts(prev);
   await client.cancelQueries({ queryKey: queryKeys.me });
   client.removeQueries({ predicate: ({ queryKey }) => !isMe(queryKey) && queryKey[0] !== 'admin' });
+  const next = expired ? (prev ? { userId: prev, path: window.location.pathname } : ended) : undefined;
+  if (next) client.setQueryData(queryKeys.sessionEnded, next);
+  // Only the account whose session ended goes back to its page; anyone else starts at the dashboard.
+  const back = (user as { id?: string } | null)?.id;
+  if (back && ended?.userId === back) client.setQueryData(queryKeys.returnTo, ended.path);
   client.setQueryData(queryKeys.me, user);
 }
 
@@ -205,7 +222,7 @@ export function makeQueryClient() {
     if (key?.[0] === 'login' || key?.[1] === 'sign-in') return;
     if (key?.[0] === 'admin') void endAdminSession(client);
     else if (isPortal(key?.[0])) void resetPortalCache(client, key[0]);
-    else void resetPrivateCache(client, null);
+    else void resetPrivateCache(client, null, true);
   };
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({ onError: (error, query) => onError(error, query.queryKey) }),

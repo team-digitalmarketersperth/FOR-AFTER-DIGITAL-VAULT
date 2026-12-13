@@ -36,7 +36,7 @@ const isInvalidLink = (error: ApiError | null) =>
 const RESEND_COOLDOWN_S = 60;
 
 const linkClass =
-  'rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-ring';
+  'rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring';
 
 function Notice({ title, children }: { title: string; children: ReactNode }) {
   return (

@@ -140,7 +140,7 @@ function Pager({
 function RecipientPhotoEditor({ recipient }: { recipient: Recipient }) {
   const qc = useQueryClient();
   const scope = useMemo<MediaScope>(() => ({ kind: 'recipients', id: recipient.id }), [recipient.id]);
-  const { state, upload, cancel, reset } = useUpload(scope);
+  const { state, upload, recheck, cancel, reset } = useUpload(scope);
   const remove = useRemoveMedia(scope);
   const [lastFile, setLastFile] = useState<File | null>(null);
   const busy = state.phase === 'uploading' || state.phase === 'confirming';
@@ -149,10 +149,10 @@ function RecipientPhotoEditor({ recipient }: { recipient: Recipient }) {
   // The detail, every list page and the picker carry photoId.
   const refresh = () => qc.invalidateQueries({ queryKey: queryKeys.recipients });
 
-  const start = async (file: File) => {
+  const start = async (file: File, again = false) => {
     setLastFile(file);
     const hadPhoto = !!recipient.photoId;
-    const photo = await upload('PHOTO', file);
+    const photo = again ? await recheck() : await upload('PHOTO', file);
     if (!photo) return;
     await refresh();
     toast.success(hadPhoto ? 'Photo changed' : 'Photo added');
@@ -203,10 +203,16 @@ function RecipientPhotoEditor({ recipient }: { recipient: Recipient }) {
             {state.message}
           </span>
           <span className="flex gap-2">
-            {lastFile && (
-              <Button type="button" size="sm" variant="outline" onClick={() => void start(lastFile)}>
-                Try again
+            {lastFile && state.recheckable ? (
+              <Button type="button" size="sm" variant="outline" onClick={() => void start(lastFile, true)}>
+                Check again
               </Button>
+            ) : (
+              lastFile && (
+                <Button type="button" size="sm" variant="outline" onClick={() => void start(lastFile)}>
+                  Try again
+                </Button>
+              )
             )}
             <Button type="button" size="sm" variant="ghost" onClick={reset}>
               Dismiss
@@ -410,6 +416,8 @@ function RecipientForm({
     resolver: zodResolver(recipientSchema(mobile)),
     defaultValues: toValues(initial, mobile),
   });
+  // Readiness S2-004: the revision these values were loaded from, never a refetched one; the API refuses a stale save.
+  const [baseRevision] = useState(initial?.revision);
   const { errors, isDirty, isSubmitSuccessful } = form.formState;
   const [privateNote, relationship, mobileCountry, mobileValue] = useWatch({
     control: form.control,
@@ -428,7 +436,7 @@ function RecipientForm({
   return (
     <form
       noValidate
-      onSubmit={form.handleSubmit((v) => !pending && onSubmit(toInput(v, mobile)))}
+      onSubmit={form.handleSubmit((v) => !pending && onSubmit({ ...toInput(v, mobile), ...(baseRevision !== undefined && { baseRevision }) }))}
       className="grid max-w-3xl gap-8 rounded-xl border border-border bg-surface p-6 sm:p-10"
     >
       <FormError error={error} />

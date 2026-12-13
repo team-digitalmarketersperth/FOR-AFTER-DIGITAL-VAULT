@@ -2,11 +2,13 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, type ReactNode } from 'react';
 import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { ErrorState, PageLoader, Spinner } from '@/components/shared/states';
 import { Button } from '@/components/ui/button';
 import { useCurrentUser, useLogout } from '@/hooks/use-auth';
+import { queryKeys } from '@/lib/query/query-client';
 import { isApiError } from '@/lib/api/errors';
 
 // These gates are UX, not security: they decide what to render from GET
@@ -77,14 +79,16 @@ const LINK_PAGES = new Set(['/verify-email', '/settings/verify-email-change', '/
 /** Wraps sign-in pages: a signed-in Customer goes straight to the dashboard. */
 export function GuestGate({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const qc = useQueryClient();
   const { data: user, isPending } = useCurrentUser();
   // Emailed links work whether or not this browser is signed in.
   const pathname = usePathname();
   const isCustomer = user?.role === 'CUSTOMER' && !LINK_PAGES.has(pathname);
 
   useEffect(() => {
-    if (isCustomer) router.replace('/dashboard');
-  }, [isCustomer, router]);
+    // After an expired session, the same account returns to its page (set at sign-in); otherwise the dashboard.
+    if (isCustomer) router.replace(qc.getQueryData<string>(queryKeys.returnTo) ?? '/dashboard');
+  }, [isCustomer, router, qc]);
 
   if (isPending || isCustomer) {
     return (

@@ -211,6 +211,21 @@ type ScheduleAction =
   | { type: 'unschedule' };
 
 /** Create / change / remove a schedule; the message's status changes with it. */
+/** Readiness S2-005: choose who receives a scheduled message that has no one left (it stays scheduled). */
+export function useCorrectRecipients(messageId: string) {
+  const qc = useQueryClient();
+  return useMutation<unknown, ApiError, { recipientIds: string[]; baseRevision: number }>({
+    mutationFn: (input) => scheduleApi.correctRecipients(messageId, input),
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.message(messageId) }),
+        qc.invalidateQueries({ queryKey: queryKeys.schedule(messageId) }),
+        qc.invalidateQueries({ queryKey: queryKeys.messages, exact: true }),
+        qc.invalidateQueries({ queryKey: queryKeys.attention }),
+      ]),
+  });
+}
+
 export function useScheduleMutation(messageId: string) {
   const qc = useQueryClient();
   return useMutation<unknown, ApiError, ScheduleAction>({

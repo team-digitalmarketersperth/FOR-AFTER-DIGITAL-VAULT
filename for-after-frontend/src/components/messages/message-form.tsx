@@ -166,6 +166,8 @@ function MessageForm({
       recipientIds: initial?.recipients.map((r) => r.id) ?? [],
     },
   });
+  // Readiness S2-004: the revision these values were loaded from, never a refetched one; the API refuses a stale save.
+  const [baseRevision] = useState(initial?.revision);
   const { errors, isDirty, isSubmitSuccessful, isSubmitting } = form.formState;
   const busy = pending || isSubmitting;
   const paid = usePaidMedia();
@@ -222,6 +224,7 @@ function MessageForm({
                 textContent: v.textContent.trim() ? v.textContent : null,
                 privateNote: v.privateNote.trim() || null,
                 recipientIds: v.recipientIds,
+                ...(baseRevision !== undefined && { baseRevision }),
                 // A new message's save also clears its autosave.
                 ...(draft.type === 'NEW_MESSAGE' && editor.draftKey() ? { recoveryDraftKey: editor.draftKey()! } : {}),
               },

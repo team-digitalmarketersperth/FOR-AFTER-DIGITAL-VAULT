@@ -36,6 +36,7 @@ const billing = (state: BillingSummary['state'], id: string): BillingSummary => 
   plan: null,
   subscriptionStatus: null,
   subscriptionReference: null,
+  additionalSubscriptionReferences: [],
   cancelAtPeriodEnd: false,
   currentPeriodEnd: null,
   lastSyncedAt: null,

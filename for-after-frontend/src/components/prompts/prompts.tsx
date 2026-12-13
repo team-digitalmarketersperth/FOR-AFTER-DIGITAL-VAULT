@@ -187,7 +187,7 @@ export function PromptList({ area, category }: { area: PromptArea; category?: st
 }
 
 const cardClass =
-  'flex h-full flex-col gap-4 rounded-lg border border-border bg-surface p-6 outline-none transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-ring sm:p-7';
+  'flex h-full flex-col gap-4 rounded-lg border border-border bg-surface p-6 outline-none transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring sm:p-7';
 
 function PromptCard({ area, prompt: p }: { area: PromptArea; prompt: Prompt }) {
   const { full } = useTrialQuestions();
@@ -277,6 +277,12 @@ function AnswerForm({ area, prompt: p }: { area: PromptArea; prompt: Prompt }) {
     defaultValues: { textContent: p.response?.textContent ?? '', privateNote: p.response?.privateNote ?? '' },
   });
   const { errors, isDirty, isSubmitSuccessful } = form.formState;
+  // Readiness S2-004: the revision the form's values came from. A newer one with the same words and note (a file or a
+  // memory link saved on this page) changed nothing this form writes, so it is adopted; anything else is a conflict.
+  const [baseRevision, setBaseRevision] = useState(p.response?.revision ?? 0);
+  const baseline = form.formState.defaultValues;
+  const r = p.response; // adjusted during render (React's pattern for state that follows props), not in an effect
+  if (r && typeof r.revision === 'number' && r.revision !== baseRevision && (r.textContent ?? '') === baseline?.textContent && (r.privateNote ?? '') === baseline?.privateNote) setBaseRevision(r.revision);
   const answer = useWatch({ control: form.control, name: 'textContent' });
   const note = useWatch({ control: form.control, name: 'privateNote' });
   useUnsavedChanges(isDirty && !isSubmitSuccessful);
@@ -358,7 +364,7 @@ function AnswerForm({ area, prompt: p }: { area: PromptArea; prompt: Prompt }) {
         (v) =>
           !mutation.isPending &&
           // Sent exactly as written: answers are not trimmed.
-          mutation.mutate({ textContent: v.textContent.trim() ? v.textContent : null, privateNote: v.privateNote.trim() || null }, {
+          mutation.mutate({ textContent: v.textContent.trim() ? v.textContent : null, privateNote: v.privateNote.trim() || null, baseRevision }, {
             onSuccess: () => {
               toast.success('Your answer is saved');
               back();
@@ -528,7 +534,7 @@ function MemoryLinks({ prompt: p }: { prompt: Prompt }) {
         <MemorySearch
           exclude={(p.response?.memories ?? []).map((m) => m.id)}
           disabled={save.isPending}
-          onLink={({ id }) => save.mutate({ memoryVaultItemIds: [...(p.response?.memories ?? []).map((m) => m.id), id] })}
+          onLink={({ id }) => save.mutate({ memoryVaultItemIds: [...(p.response?.memories ?? []).map((m) => m.id), id], baseRevision: p.response?.revision ?? 0 })}
         />
       )}
     </section>
@@ -558,7 +564,7 @@ export function LinkedMemories({ prompt: p }: { prompt: Prompt }) {
               aria-label={`Unlink ${m.title}`}
               disabled={unlink.isPending}
               onClick={() => unlink.mutate(m.id)}
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-full outline-none hover:bg-border focus-visible:outline-2 focus-visible:outline-ring"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-full outline-none hover:bg-border focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
             >
               <X aria-hidden className="size-3.5" />
             </button>

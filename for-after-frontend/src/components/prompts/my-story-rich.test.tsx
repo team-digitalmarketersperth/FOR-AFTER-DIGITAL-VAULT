@@ -38,6 +38,7 @@ const answered = (over: Partial<NonNullable<Prompt['response']>> = {}) =>
     response: {
       id: 'r1',
       promptKey: KEY,
+      revision: 1,
       promptTextSnapshot: 'Tell us about a journey that stayed with you.',
       promptVersion: 1,
       textContent: 'By train to Kalgoorlie.',
@@ -147,7 +148,7 @@ describe('My Story editor: rich answers (Phase 14B)', () => {
     const api = routeFetch(routes(answered({ textContent: null, mediaCount: 1 }), { [`PUT ${base}/response`]: json(200, {}) }));
     renderWithClient(<PromptEditor area="my-story" promptKey={KEY} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Save answer' }));
-    await waitFor(() => expect(api.called('PUT', `${base}/response`)[0]?.body).toEqual({ textContent: null, privateNote: null }));
+    await waitFor(() => expect(api.called('PUT', `${base}/response`)[0]?.body).toEqual({ textContent: null, privateNote: null, baseRevision: 1 }));
   });
 
   it('links by replacing the set and unlinks with the removal-only request (Step 7)', async () => {
@@ -164,7 +165,7 @@ describe('My Story editor: rich answers (Phase 14B)', () => {
     expect(within(options).queryByText('Night in Esperance')).not.toBeInTheDocument();
     await userEvent.click(within(options).getByRole('button', { name: 'Link' }));
     await waitFor(() =>
-      expect(api.called('PUT', `${base}/response`)[0]?.body).toEqual({ memoryVaultItemIds: ['m2', 'm1'] }),
+      expect(api.called('PUT', `${base}/response`)[0]?.body).toEqual({ memoryVaultItemIds: ['m2', 'm1'], baseRevision: 1 }),
     );
     await userEvent.click(screen.getByRole('button', { name: 'Unlink Night in Esperance' }));
     await waitFor(() => expect(api.called('DELETE', `${base}/response/memories`)[0]?.body).toEqual({ memoryVaultItemIds: ['m2'] }));

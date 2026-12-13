@@ -10,6 +10,7 @@ const COPY: Record<ActivityType, string> = {
   TRUSTED_CONTACT_REMOVED: 'Trusted Contact removed',
   MESSAGE_CREATED: 'Message created',
   MESSAGE_UPDATED: 'Message updated',
+  MESSAGE_RECIPIENTS_CHANGED: 'Who a message is for changed',
   MESSAGE_DELETED: 'Message removed',
   MESSAGE_SCHEDULED: 'Message scheduled',
   MESSAGE_RESCHEDULED: 'Schedule changed',

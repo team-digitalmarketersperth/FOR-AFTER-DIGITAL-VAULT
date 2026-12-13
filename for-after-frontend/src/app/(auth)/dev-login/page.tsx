@@ -27,7 +27,7 @@ export default function DevLoginPage() {
       <LoginForm />
       <p className="mt-8 text-sm text-foreground-muted">
         Need a local account?{' '}
-        <Link href="/register" className="rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-ring">
+        <Link href="/register" className="rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring">
           Register one
         </Link>
       </p>

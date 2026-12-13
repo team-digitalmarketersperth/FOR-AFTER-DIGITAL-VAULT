@@ -221,7 +221,7 @@ function SideNav({ onNavigate }: { onNavigate?: () => void }) {
                   onClick={onNavigate}
                   aria-current={isActive(href) ? 'page' : undefined}
                   className={cn(
-                    'flex min-h-11 items-center gap-3 rounded-md px-3 text-[15px] text-foreground-secondary outline-none transition-colors hover:bg-surface-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+                    'flex min-h-11 items-center gap-3 rounded-md px-3 text-[15px] text-foreground-secondary outline-none transition-colors hover:bg-surface-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
                     isActive(href) && 'bg-sidebar-active font-medium text-primary hover:bg-sidebar-active hover:text-primary',
                   )}
                 >

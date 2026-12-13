@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { API, customer, json, mockFetch, renderWithClient, router } from '@/test/utils';
+import { API, json, mockFetch, renderWithClient, router } from '@/test/utils';
 import { RegisterForm } from './register-form';
 
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
@@ -39,7 +39,8 @@ describe('RegisterForm', () => {
   });
 
   it('sends exactly the RegisterDto fields, then goes to sign-in (no auto-login)', async () => {
-    const fetchMock = mockFetch(json(201, customer));
+    // PROD-006: 202 with one message for new and existing emails alike.
+    const fetchMock = mockFetch(json(202, { message: 'Check your email to finish setting up your account.' }));
     await fill();
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/login?registered=1'));
     const [url, init] = fetchMock.mock.calls[0];
@@ -53,12 +54,10 @@ describe('RegisterForm', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the duplicate-email conflict message', async () => {
-    mockFetch(json(409, { statusCode: 409, message: 'An account with this email already exists.' }));
+  it('a refused request (rate limit) shows the friendly limit message and stays on the form', async () => {
+    mockFetch(json(429, { statusCode: 429, message: 'Too many requests. Please try again later.' }));
     await fill();
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'An account with this email already exists.',
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many attempts. Please try again shortly.');
     expect(router.replace).not.toHaveBeenCalled();
   });
 

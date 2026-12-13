@@ -38,6 +38,7 @@ const row = (over: Partial<BillingSummary> = {}): BillingSummary => ({
   plan: 'monthly',
   subscriptionStatus: 'active',
   subscriptionReference: 'sub_123',
+  additionalSubscriptionReferences: [],
   cancelAtPeriodEnd: true,
   currentPeriodEnd: FUTURE,
   lastSyncedAt: PAST,
@@ -46,7 +47,21 @@ const row = (over: Partial<BillingSummary> = {}): BillingSummary => ({
 const billingPage = (
   items: BillingSummary[],
   states: Partial<Record<AccessState, number>> = {},
-  { enabled = true, verified = 0, total }: { enabled?: boolean; verified?: number; total?: number } = {},
+  {
+    enabled = true,
+    verified = 0,
+    total,
+    multipleSubscriptions = 0,
+    openCheckoutsBesideSubscription = 0,
+    checkoutsAwaitingOutcome = 0,
+  }: {
+    enabled?: boolean;
+    verified?: number;
+    total?: number;
+    multipleSubscriptions?: number;
+    openCheckoutsBesideSubscription?: number;
+    checkoutsAwaitingOutcome?: number;
+  } = {},
 ): BillingPage => {
   const s = { ...NONE, ...states };
   const accounts = Object.values(s).reduce((a, b) => a + b, 0);
@@ -55,7 +70,7 @@ const billingPage = (
     evaluatedAt: NOW,
     enabled,
     enforceFrom: enabled ? '2026-11-01T00:00:00.000Z' : null,
-    summary: { accounts, verified, states: s },
+    summary: { accounts, verified, states: s, multipleSubscriptions, openCheckoutsBesideSubscription, checkoutsAwaitingOutcome },
     items,
     pagination: { page: 1, limit: 25, total: t, pages: Math.max(1, Math.ceil(t / 25)) },
   };
@@ -66,6 +81,45 @@ const dataPanel = () => within(screen.getByRole('region', { name: 'Data & access
 beforeEach(() => vi.clearAllMocks());
 
 describe('Subscriptions & payments', () => {
+  it('Readiness S2-001: warns about accounts with more than one live subscription and lists the extra one', async () => {
+    routeFetch({
+      'GET /admin/billing/accounts': json(
+        200,
+        billingPage([row({ state: 'paid_active', cancelAtPeriodEnd: false, additionalSubscriptionReferences: ['sub_456'] })], { paid_active: 1 }, { multipleSubscriptions: 1 }),
+      ),
+    });
+    renderWithClient(<AdminBillingList filters={{ page: 1 }} />);
+    expect(await screen.findByText(/1 account has more than one live subscription and may be charged twice/)).toBeInTheDocument();
+    expect(screen.getByText(/nothing is cancelled or refunded automatically/)).toBeInTheDocument();
+    expect(screen.getAllByText('sub_456').length).toBeGreaterThan(0);
+  });
+
+  it('warns when a checkout page is still open beside an existing subscription (Stripe expiry not yet succeeded)', async () => {
+    routeFetch({
+      'GET /admin/billing/accounts': json(200, billingPage([row()], { paid_active: 1 }, { openCheckoutsBesideSubscription: 2 })),
+    });
+    renderWithClient(<AdminBillingList filters={{ page: 1 }} />);
+    expect(await screen.findByText(/2 checkout pages are still open for an account that already has a subscription/)).toBeInTheDocument();
+    expect(screen.getByText(/retried every minute; if this stays, expire it in Stripe/)).toBeInTheDocument();
+  });
+
+  it('keeps checkouts past their expiry without a Stripe result visible (not payable, still unresolved)', async () => {
+    routeFetch({
+      'GET /admin/billing/accounts': json(200, billingPage([row()], { paid_active: 1 }, { checkoutsAwaitingOutcome: 1 })),
+    });
+    renderWithClient(<AdminBillingList filters={{ page: 1 }} />);
+    expect(await screen.findByText(/1 checkout has passed its expiry without a result from Stripe\. It can’t be paid any more/)).toBeInTheDocument();
+    expect(screen.queryByText(/still open for an account that already has a subscription/)).not.toBeInTheDocument();
+  });
+
+  it('no alert when nobody holds a second subscription', async () => {
+    routeFetch({ 'GET /admin/billing/accounts': json(200, billingPage([row()], { cancellation_scheduled: 1 })) });
+    renderWithClient(<AdminBillingList filters={{ page: 1 }} />);
+    await screen.findAllByText('sub_123');
+    expect(screen.queryByText(/may be charged twice/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/checkout pages? (is|are) still open/)).not.toBeInTheDocument();
+  });
+
   it('billing off, no records: off notice, zero cards, compact overview, one empty state, verification Not available', async () => {
     routeFetch({ 'GET /admin/billing/accounts': json(200, billingPage([], {}, { enabled: false })) });
     renderWithClient(<AdminBillingList filters={{ page: 1 }} />);

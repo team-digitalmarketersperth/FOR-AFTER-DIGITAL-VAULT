@@ -34,7 +34,7 @@ export function MediaManager({
   title?: string;
 }) {
   const list = useMediaList(scope);
-  const { state, upload, cancel, reset } = useUpload(scope);
+  const { state, upload, recheck, cancel, reset } = useUpload(scope);
   const [recorderKeys, setRecorderKeys] = useState({ AUDIO: 0, VIDEO: 0 });
   const [lastFile, setLastFile] = useState<{ kind: MediaKind; file: File } | null>(null);
   const busy = state.phase === 'uploading' || state.phase === 'confirming';
@@ -42,9 +42,9 @@ export function MediaManager({
   // Step 6: no write access at all: adding is locked; files above stay viewable, downloadable and removable.
   const plan = usePlanLock();
 
-  const start = async (kind: MediaKind, file: File) => {
+  const start = async (kind: MediaKind, file: File, again = false) => {
     setLastFile({ kind, file });
-    const asset = await upload(kind, file);
+    const asset = again ? await recheck() : await upload(kind, file);
     if (!asset) return;
     toast.success(`${KIND_LABEL[kind]} added`);
     // A fresh recorder (and freed preview) once its recording is READY; a failed
@@ -129,7 +129,8 @@ export function MediaManager({
             <UploadFailed
               message={state.message}
               code={state.code}
-              onRetry={lastFile ? () => start(lastFile.kind, lastFile.file) : undefined}
+              onRetry={lastFile && state.retryable !== false ? () => start(lastFile.kind, lastFile.file) : undefined}
+              onRecheck={state.recheckable && lastFile ? () => start(lastFile.kind, lastFile.file, true) : undefined}
               onDismiss={reset}
             />
           )}
@@ -184,17 +185,20 @@ export function FilePick({
 
 /**
  * A failed upload (refused locally or by the server's checks), with Try again for the same file. Refused as paid-only
- * (the plan changed under the page): View plans instead, since trying again would be refused too.
+ * (the plan changed under the page): View plans instead, since trying again would be refused too. The safety check
+ * could not run (onRecheck): Check again confirms the kept upload instead of uploading a second copy.
  */
 export function UploadFailed({
   message,
   code,
   onRetry,
+  onRecheck,
   onDismiss,
 }: {
   message: string;
   code?: string;
   onRetry?: () => void;
+  onRecheck?: () => void;
   onDismiss: () => void;
 }) {
   // Trial (PAID_FEATURE) or a kind the plan lacks (TIER_REQUIRED): trying again would be refused too.
@@ -202,16 +206,23 @@ export function UploadFailed({
   return (
     <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md bg-danger/8 px-4 py-3 text-sm text-danger">
       <AlertCircle aria-hidden className="size-4" />
-      <span className="min-w-0 flex-1">Upload failed: {message}</span>
+      <span className="min-w-0 flex-1">{onRecheck ? message : `Upload failed: ${message}`}</span>
       {paidOnly && (
         <Button asChild size="sm" variant="outline">
           <Link href="/settings/plan">View plans</Link>
         </Button>
       )}
-      {onRetry && !paidOnly && (
-        <Button type="button" size="sm" variant="outline" onClick={onRetry}>
-          Try again
+      {onRecheck ? (
+        <Button type="button" size="sm" variant="outline" onClick={onRecheck}>
+          Check again
         </Button>
+      ) : (
+        onRetry &&
+        !paidOnly && (
+          <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+            Try again
+          </Button>
+        )
       )}
       <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>
         Dismiss
@@ -354,7 +365,7 @@ export function PhotoPreview({ scope, asset, alt = asset.originalFileName }: { s
         <button
           type="button"
           aria-label={`Enlarge ${alt}`}
-          className="block w-full cursor-zoom-in rounded-md outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="block w-full cursor-zoom-in rounded-md outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           {image(`${PREVIEW_FRAME} bg-surface-muted object-contain`)}
         </button>

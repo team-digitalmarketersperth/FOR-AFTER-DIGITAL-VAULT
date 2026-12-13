@@ -11,6 +11,10 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  hasAllowance,
+  NO_ALLOWANCE_TEXT,
+} from "@/components/account/storage-usage";
 import { Badge } from "@/components/admin/admin-ui";
 import { FormError } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
@@ -337,7 +341,10 @@ function Current({ b }: { b: BillingStatus }) {
         </Note>
       )}
       {b.state === "payment_pending" && (
-        <Note tone="warning">Your payment hasn’t been confirmed yet.</Note>
+        <Note tone="warning">
+          Your payment hasn’t been confirmed yet. Adding and changing unlock as
+          soon as it is. You can still read everything you’ve saved.
+        </Note>
       )}
       {b.state === "plan_unresolved" && (
         <Note tone="warning">
@@ -355,7 +362,10 @@ function Current({ b }: { b: BillingStatus }) {
           Your plan won’t renew. You keep full access until the date above.
         </Note>
       )}
-      {b.enforced && !b.hasAccess && b.state !== "plan_unresolved" && (
+      {b.enforced &&
+        !b.hasAccess &&
+        b.state !== "plan_unresolved" &&
+        b.state !== "payment_pending" && (
         <Note tone="warning">
           Choose a plan to keep adding and changing your messages, memories,
           story and wishes. You can still read everything you’ve saved, and
@@ -520,9 +530,12 @@ function Usage({ b }: { b: BillingStatus }) {
         {(() => {
           const u = storage.data;
           const used = u ? u.usedBytes + u.reservedBytes : undefined;
-          const text = u
-            ? `${formatBytes(used!, decimalLimit(u.limitBytes))} of ${formatBytes(u.limitBytes, decimalLimit(u.limitBytes))} used`
-            : "";
+          const applies = !!u && hasAllowance(u);
+          const text = !u
+            ? ""
+            : applies
+              ? `${formatBytes(used!, decimalLimit(u.limitBytes))} of ${formatBytes(u.limitBytes, decimalLimit(u.limitBytes))} used`
+              : `${formatBytes(used!, decimalLimit(u.limitBytes))} used`;
           return (
             <Meter
               label="Storage"
@@ -531,8 +544,12 @@ function Usage({ b }: { b: BillingStatus }) {
               value={text}
               valueText={text}
               used={used}
-              max={u?.limitBytes}
-              note="Shared across your whole account. Storage doesn’t reset each month."
+              max={applies ? u?.limitBytes : undefined}
+              note={
+                u && !applies
+                  ? NO_ALLOWANCE_TEXT
+                  : "Shared across your whole account. Storage doesn’t reset each month."
+              }
             />
           );
         })()}

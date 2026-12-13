@@ -10,8 +10,14 @@ import { cn } from '@/lib/utils';
 
 export const STORAGE_MANAGER_HREF = '/settings/storage';
 
+/** No allowance applies (see StorageUsage.allowanceApplies): show what is used, never a limit. */
+export const hasAllowance = (u: StorageUsage) => u.allowanceApplies !== false;
+export const NO_ALLOWANCE_TEXT =
+  'No storage allowance applies while your plan isn’t active. Everything you’ve saved stays available to view, download and remove.';
+
 /** Calm, factual notice and call to action per level; no upgrade path (plans come with billing). */
 export function storageNotice(u: StorageUsage): { text: string; tone: string; cta: string } | null {
+  if (!hasAllowance(u)) return { text: NO_ALLOWANCE_TEXT, tone: 'text-foreground-secondary', cta: 'Manage storage' };
   switch (u.level) {
     case 'NORMAL':
       return null;
@@ -31,6 +37,12 @@ export function storageNotice(u: StorageUsage): { text: string; tone: string; ct
 /** "25.0 MB of 5.0 GB used" (or "… of 100.0 MB" on a trial). Uploads in progress count as used, as the quota does. */
 export function StorageAmount({ usage: u }: { usage: StorageUsage }) {
   const decimal = decimalLimit(u.limitBytes);
+  if (!hasAllowance(u))
+    return (
+      <p className="text-[15px]">
+        <span className="font-semibold">{formatBytes(u.usedBytes + u.reservedBytes, decimal)}</span> used
+      </p>
+    );
   return (
     <p className="text-[15px]">
       <span className="font-semibold">{formatBytes(u.usedBytes + u.reservedBytes, decimal)}</span> of{' '}
@@ -40,6 +52,7 @@ export function StorageAmount({ usage: u }: { usage: StorageUsage }) {
 }
 
 export function StorageBar({ usage: u }: { usage: StorageUsage }) {
+  if (!hasAllowance(u)) return null;
   return (
     <div
       role="progressbar"

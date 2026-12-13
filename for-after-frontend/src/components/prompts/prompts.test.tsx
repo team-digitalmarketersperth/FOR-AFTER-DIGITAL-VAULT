@@ -28,6 +28,7 @@ const answered = prompt({
   response: {
     id: 'x',
     promptKey: 'family.tradition',
+    revision: 1,
     textContent: 'Sunday lunch.',
     privateNote: null,
     createdAt: '2026-09-01T00:00:00Z',
@@ -72,6 +73,7 @@ describe('My Story', () => {
     expect(api.called('PUT', '/my-story/prompts/childhood.home/response')[0].body).toEqual({
       textContent: '  A small house by the sea.',
       privateNote: null,
+      baseRevision: 0, // Readiness S2-004: a first answer
     });
     expect(screen.queryByRole('button', { name: 'Delete answer' })).not.toBeInTheDocument();
   });
@@ -153,6 +155,7 @@ const answeredWish = prompt({
   response: {
     id: 'w1',
     promptKey: 'ceremony.style',
+    revision: 1,
     privateNote: null,
     textContent: 'Something small, outdoors.',
     createdAt: '2026-09-01T00:00:00Z',
@@ -199,6 +202,7 @@ describe('My Wishes notice (informational)', () => {
     expect(api.called('PUT', '/my-wishes/prompts/ceremony.style/response')[0].body).toEqual({
       textContent: 'Something small, outdoors.',
       privateNote: null,
+      baseRevision: 0,
     });
     expect(api.called('POST', '/my-wishes/disclaimer/acknowledgement')).toHaveLength(0);
   });

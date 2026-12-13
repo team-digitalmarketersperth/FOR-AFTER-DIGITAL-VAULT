@@ -100,6 +100,12 @@ export type StorageUsage = {
   remainingBytes: number;
   percentage: number;
   level: StorageLevel;
+  /**
+   * False when no allowance applies now (trial not started or ended, payment pending, plan unresolved, access ended):
+   * limitBytes, remainingBytes, percentage and level are then only the server's enforcement fallback, never shown.
+   * Absent (an older API) means true.
+   */
+  allowanceApplies?: boolean;
   /** READY bytes per source; sums to usedBytes. */
   breakdown: { source: StorageSource; bytes: number }[];
 };

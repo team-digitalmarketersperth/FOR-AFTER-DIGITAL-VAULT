@@ -91,7 +91,7 @@ function VersionRow({ version: v, onOpen }: { version: MessageVersionSummary; on
     <button
       type="button"
       onClick={onOpen}
-      className="grid w-full gap-1 rounded-lg border border-border bg-surface px-5 py-4 text-left transition-colors outline-none hover:border-border-strong focus-visible:outline-2 focus-visible:outline-ring"
+      className="grid w-full gap-1 rounded-lg border border-border bg-surface px-5 py-4 text-left transition-colors outline-none hover:border-border-strong focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
     >
       <span className="flex items-center justify-between gap-3">
         <span className="font-medium">Version {v.version}</span>

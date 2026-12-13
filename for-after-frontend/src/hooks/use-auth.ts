@@ -79,7 +79,7 @@ export function useLogin() {
 }
 
 export function useRegister() {
-  return useMutation<CurrentUser, ApiError, RegisterInput>({
+  return useMutation<{ message: string }, ApiError, RegisterInput>({
     mutationFn: authApi.register,
     gcTime: 0,
   });

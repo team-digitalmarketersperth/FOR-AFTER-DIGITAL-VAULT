@@ -32,6 +32,7 @@ import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { trustedContacts } from '@/hooks/use-vault';
 import {
   type InvitationChannel,
+  type SmsDelivery,
   MAX_TRUSTED_CONTACTS,
   type ReadinessStatus,
   type TrustedContact,
@@ -84,23 +85,38 @@ const STATUS: Record<ReadinessStatus, { label: string; icon: LucideIcon; tone: s
   INVITATION_EXPIRED: { label: 'Invitation expired', icon: CircleAlert, tone: 'text-warning' },
   ACTION_NEEDED: { label: 'Needs attention', icon: CircleAlert, tone: 'text-warning' },
 };
-const REASON_LABEL = { NOT_SENT: 'Invitation not sent', DECLINED: 'Invitation declined' };
+const REASON_LABEL = { NOT_SENT: 'Invitation not sent', SEND_FAILED: 'Invitation not delivered', DECLINED: 'Invitation declined' };
 const CHANNEL_WORD: Record<InvitationChannel, string> = { EMAIL: 'email', SMS: 'SMS' };
 
 const statusLabel = (r: TrustedContactReadiness) => (r.reason ? REASON_LABEL[r.reason] : STATUS[r.status].label);
 
 /** One calm sentence: what is done, or what would help. Names the channel, never the address. */
-export function readinessDetail(r: TrustedContactReadiness, channel?: InvitationChannel | null): string {
+export function readinessDetail(r: TrustedContactReadiness, channel?: InvitationChannel | null, delivery?: SmsDelivery | null): string {
   const by = channel ? ` by ${CHANNEL_WORD[channel]}` : '';
+  // A decline stands until they accept a newer invitation: delivery wording
+  // must never suggest a resend or an edited address restored their role.
+  if (r.reason === 'DECLINED') {
+    switch (r.status) {
+      case 'INVITATION_PENDING':
+        return `They declined earlier. A new invitation was sent${by}${r.invitationSentAt ? ` on ${formatDate(r.invitationSentAt)}` : ''}; they can’t act for you unless they accept it.`;
+      case 'INVITATION_EXPIRED':
+        return 'They declined earlier, and the new invitation expired. They can’t act for you unless they accept a new one.';
+      default:
+        return 'They declined. They can’t act for you unless they accept a new invitation. You can send one, or choose someone else.';
+    }
+  }
   switch (r.reason ?? r.status) {
     case 'READY':
       return r.invitationAcceptedAt ? `Setup complete. Invitation accepted ${formatDate(r.invitationAcceptedAt)}.` : 'Setup complete.';
     case 'INVITATION_PENDING':
-      return `Waiting for them to accept your invitation${r.invitationSentAt ? `, sent${by} on ${formatDate(r.invitationSentAt)}` : ''}.`;
+      // A text accepted by the provider is not a delivered text: say which one it is.
+      return `Waiting for them to accept your invitation${r.invitationSentAt ? `, sent${by} on ${formatDate(r.invitationSentAt)}` : ''}.${
+        channel === 'SMS' ? (delivery === 'DELIVERED' ? ' The text was delivered.' : ' Delivery of the text isn’t confirmed yet.') : ''
+      }`;
     case 'INVITATION_EXPIRED':
       return 'The invitation expired before they answered. Send a fresh invitation to continue.';
-    case 'DECLINED':
-      return 'They declined the invitation. You can invite them again, or choose someone else.';
+    case 'SEND_FAILED':
+      return 'We couldn’t deliver the last invitation. Check their details and try again.';
     default:
       return 'No invitation has reached them yet.';
   }
@@ -132,10 +148,15 @@ function InviteButton({ contact }: { contact: TrustedContact }) {
   if (contact.email) channels.push('EMAIL');
   if (contact.mobile) channels.push('SMS');
   const base =
-    status === 'INVITATION_PENDING' ? 'Resend invitation' : reason === 'NOT_SENT' ? 'Send invitation' : 'Send a new invitation';
+    status === 'INVITATION_PENDING' ? 'Resend invitation' : reason === 'NOT_SENT' ? 'Send invitation' : reason === 'SEND_FAILED' ? 'Try again' : 'Send a new invitation';
   const send = (channel: InvitationChannel) =>
     invite.mutate(channel, {
-      onSuccess: () => toast.success(`Invitation sent to ${contact.firstName} by ${CHANNEL_WORD[channel]}`),
+      onSuccess: () =>
+        toast.success(
+          channel === 'SMS'
+            ? `Invitation texted to ${contact.firstName}. Delivery isn’t confirmed yet.`
+            : `Invitation sent to ${contact.firstName} by ${CHANNEL_WORD[channel]}`,
+        ),
     });
   const only = channels.length === 1 ? channels[0] : null;
   const Icon = only ? CHANNEL_ICON[only] : Mail;
@@ -196,7 +217,7 @@ function InvitationPanel({ contact }: { contact: TrustedContact }) {
         </h2>
         <ReadinessLabel readiness={contact.readiness} />
       </div>
-      <p className="text-[15px] text-foreground-secondary">{readinessDetail(contact.readiness, contact.invitation.channel)}</p>
+      <p className="text-[15px] text-foreground-secondary">{readinessDetail(contact.readiness, contact.invitation.channel, contact.invitation.delivery)}</p>
       <div>
         <InviteButton contact={contact} />
       </div>
@@ -271,7 +292,7 @@ export function TrustedContactList() {
                       extra={<ReadinessLabel readiness={c.readiness} />}
                     />
                     <div className="grid gap-3 px-1">
-                      <p className="text-sm text-foreground-muted">{readinessDetail(c.readiness, c.invitation.channel)}</p>
+                      <p className="text-sm text-foreground-muted">{readinessDetail(c.readiness, c.invitation.channel, c.invitation.delivery)}</p>
                       <InviteButton contact={c} />
                     </div>
                   </li>
@@ -313,7 +334,7 @@ const addedToast = (c: TrustedContact) =>
     ? `${c.firstName} was added and we’ve emailed them an invitation`
     : !c.email
       ? `${c.firstName} was added. You can now send them an invitation by SMS`
-      : c.invitation.status === 'NOT_SENT'
+      : c.invitation.status === 'SEND_FAILED'
         ? `${c.firstName} was added. We couldn’t send the invitation; you can resend it from their page`
         : `${c.firstName} was added`;
 
@@ -454,6 +475,8 @@ function TrustedContactForm({
     resolver: zodResolver(trustedContactSchema(mobile)),
     defaultValues: toValues(initial, mobile),
   });
+  // Readiness S2-004: the revision these values were loaded from, never a refetched one; the API refuses a stale save.
+  const [baseRevision] = useState(initial?.revision);
   const { errors, isDirty, isSubmitSuccessful } = form.formState;
   const [mobileCountry, mobileValue] = useWatch({ control: form.control, name: ['mobileCountry', 'mobile'] });
   useUnsavedChanges(isDirty && !isSubmitSuccessful);
@@ -469,7 +492,7 @@ function TrustedContactForm({
   return (
     <form
       noValidate
-      onSubmit={form.handleSubmit((v) => !pending && onSubmit(toInput(v, mobile)))}
+      onSubmit={form.handleSubmit((v) => !pending && onSubmit({ ...toInput(v, mobile), ...(baseRevision !== undefined && { baseRevision }) }))}
       className="grid max-w-3xl gap-8 rounded-xl border border-border bg-surface p-6 sm:p-10"
     >
       <FormError error={error} />

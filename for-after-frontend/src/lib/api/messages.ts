@@ -20,6 +20,8 @@ export type Message = {
   recipients: { id: string; firstName: string; lastName: string | null; relationship: string | null }[];
   /** The current version number; 0 for a message from before version history. */
   version: number;
+  /** Readiness S2-004: edit token (any saved change increments it); a save sends it back as baseRevision. */
+  revision: number;
 };
 
 // Mirrors MessageSummary: a GET /messages item. No full text, only a short
@@ -36,6 +38,8 @@ export type MessageInput = {
   recipientIds: string[];
   /** Create only: the new-message autosave this save replaces (it is cleared). */
   recoveryDraftKey?: string;
+  /** Update only (required there): the revision the edit started from. */
+  baseRevision?: number;
 };
 
 export const TEXT_CONTENT_MAX = 20_000;
@@ -136,4 +140,7 @@ export const scheduleApi = {
   /** Unschedule: SCHEDULED → DRAFT. Nothing is deleted from the message. */
   remove: (messageId: string) =>
     apiRequest<void>(schedulePath(messageId), { method: 'DELETE' }),
+  /** Readiness S2-005: a scheduled message with no one left to receive it gets people again; it stays scheduled. */
+  correctRecipients: (messageId: string, input: { recipientIds: string[]; baseRevision: number }) =>
+    apiRequest<Schedule>(`${schedulePath(messageId)}/recipients`, { method: 'PUT', body: input }),
 };
