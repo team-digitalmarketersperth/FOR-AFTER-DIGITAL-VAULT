@@ -31,7 +31,7 @@
 | Node.js | v22.23.2+ (managed with NVM for Windows) |
 | npm | v11.x |
 | PostgreSQL | v16 |
-| Redis | v7+ (Docker: `docker run -d --name for-after-redis --restart unless-stopped -p 6379:6379 redis:7-alpine`) |
+| Redis | v7+ (Docker: `docker run -d --name for-after-redis --restart unless-stopped -p 127.0.0.1:6379:6379 redis:7-alpine`) |
 | ClamAV (clamd) | Phase 12B malware scanning, required to complete uploads (Docker: `docker run -d --name for-after-clamav --restart unless-stopped -p 127.0.0.1:3310:3310 -e CLAMD_CONF_StreamMaxLength=110M clamav/clamav:stable`; first start downloads signatures for a few minutes; see `docs/media-storage.md` §2e) |
 | Git | any recent |
 
