@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import localFont from 'next/font/local';
 import { Providers } from '@/components/providers';
+import { APP_ENV } from '@/lib/env';
 import './globals.css';
 
 // The WordPress site's own fonts (Figtree body, Cormorant display), both SIL
@@ -39,6 +40,11 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
     <html lang="en-AU" className={`${body.variable} ${display.variable}`}>
       <body className="min-h-dvh">
+        {APP_ENV === 'demo' && (
+          <p className="bg-foreground px-4 py-1 text-center text-xs font-medium text-background">
+            Demo — test payments only. No real charges are made.
+          </p>
+        )}
         <Providers>{children}</Providers>
       </body>
     </html>

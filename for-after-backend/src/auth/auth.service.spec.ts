@@ -15,6 +15,7 @@ import {
   AuthService,
   INVALID_CREDENTIALS,
   INVALID_LINK,
+  REGISTRATION_CLOSED,
   REGISTRATION_RECEIVED,
   TOO_MANY_SIGN_INS,
 } from './auth.service.js';
@@ -51,7 +52,7 @@ const tokens = {
   resetPassword: vi.fn(),
 };
 
-const serviceWith = (found: Awaited<ReturnType<typeof storedUser>> | null) => {
+const serviceWith = (found: Awaited<ReturnType<typeof storedUser>> | null, env: Record<string, string> = {}) => {
   const users = {
     findByEmail: vi.fn().mockResolvedValue(found),
     createUser: vi.fn((input: { passwordHash: string }) =>
@@ -66,7 +67,7 @@ const serviceWith = (found: Awaited<ReturnType<typeof storedUser>> | null) => {
       users as unknown as UsersService,
       tokens as unknown as AuthTokensService,
       { client: redis.client } as unknown as RedisService,
-      new ConfigService({}),
+      new ConfigService(env),
     ),
   };
 };
@@ -86,6 +87,29 @@ describe('AuthService', () => {
     expect(passwordHash).toMatch(/^\$argon2id\$/);
     expect(passwordHash).not.toContain(PASSWORD);
     expect(await argon2.verify(passwordHash, PASSWORD)).toBe(true);
+  });
+
+  it('REGISTRATION_ALLOWLIST: only listed addresses or @domains register; others get one answer and no email', async () => {
+    const env = { REGISTRATION_ALLOWLIST: ' Reviewer@Demo.test , @team.example ' };
+    for (const found of [null, await storedUser()]) {
+      const { users, auth } = serviceWith(found, env);
+      tokens.sendVerification.mockClear();
+      tokens.sendAccountExistsNotice.mockClear();
+      await expect(auth.register(registerDto)).rejects.toThrow(REGISTRATION_CLOSED);
+      expect(users.findByEmail).not.toHaveBeenCalled();
+      expect(users.createUser).not.toHaveBeenCalled();
+      expect(tokens.sendVerification).not.toHaveBeenCalled();
+      expect(tokens.sendAccountExistsNotice).not.toHaveBeenCalled();
+    }
+    for (const email of ['reviewer@demo.test', 'ana@team.example']) {
+      const { users, auth } = serviceWith(null, env);
+      expect(await auth.register({ ...registerDto, email })).toEqual({ message: REGISTRATION_RECEIVED });
+      expect(users.createUser).toHaveBeenCalledOnce();
+    }
+    // '@team.example' must not admit a lookalike domain.
+    await expect(serviceWith(null, env).auth.register({ ...registerDto, email: 'x@evilteam.example' })).rejects.toThrow(
+      REGISTRATION_CLOSED,
+    );
   });
 
   // PROD-006: registration does not reveal whether the address has an account.

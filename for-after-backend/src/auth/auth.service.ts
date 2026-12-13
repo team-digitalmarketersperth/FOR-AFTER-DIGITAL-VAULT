@@ -31,6 +31,8 @@ export const INVALID_CREDENTIALS =
 /** PROD-006: one answer for a new address and an existing one. */
 export const REGISTRATION_RECEIVED =
   'Check your email to finish setting up your account.';
+/** REGISTRATION_ALLOWLIST set and the address is not on it (a closed demo). */
+export const REGISTRATION_CLOSED = 'New sign-ups are closed. Ask the For After team for an invitation.';
 // One answer for a wrong, expired, used or superseded link.
 export const INVALID_LINK = 'This link is invalid or has expired.';
 const EMAIL_TAKEN = 'An account with this email already exists.';
@@ -71,7 +73,15 @@ export class AuthService {
     this.attemptLimit = positiveInt(config, 'LOGIN_ATTEMPT_LIMIT', 10);
     this.accountAttemptLimit = positiveInt(config, 'LOGIN_ACCOUNT_ATTEMPT_LIMIT', 30);
     this.attemptWindowSeconds = positiveInt(config, 'LOGIN_ATTEMPT_WINDOW_SECONDS', 900);
+    // Demo/closed deployments: only these addresses (or @domains) may register, so a public URL cannot make the
+    // app email arbitrary people. Unset = open registration.
+    this.registrationAllowlist = (config.get<string>('REGISTRATION_ALLOWLIST') ?? '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
   }
+
+  private readonly registrationAllowlist: string[];
 
   /**
    * PROD-006: the same answer, status and work (one Argon2id hash) whether or
@@ -84,6 +94,14 @@ export class AuthService {
    * account.
    */
   async register(dto: RegisterDto): Promise<{ message: string }> {
+    const email = dto.email.toLowerCase();
+    if (
+      this.registrationAllowlist.length &&
+      !this.registrationAllowlist.some((a) => (a.startsWith('@') ? email.endsWith(a) : email === a))
+    ) {
+      // The same answer for every address outside the list, whether or not it has an account.
+      throw new ForbiddenException(REGISTRATION_CLOSED);
+    }
     const passwordHash = await argon2id(dto.password);
     const existing = await this.users.findByEmail(dto.email);
     if (existing) {
