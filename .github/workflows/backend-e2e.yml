@@ -8,6 +8,7 @@ on:
   push:
     paths:
       - .github/workflows/backend-e2e.yml
+      - for-after-backend/**
 
 permissions:
   contents: read

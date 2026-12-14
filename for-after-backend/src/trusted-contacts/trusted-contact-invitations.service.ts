@@ -494,7 +494,7 @@ export class TrustedContactInvitationsService {
     answer: 'ACCEPTED' | 'DECLINED',
     meta: RequestMeta = {},
   ): Promise<InvitationView> {
-    const now = new Date();
+    let now = new Date();
     const answered = await this.prisma.$transaction(async (tx) => {
       const row = await tx.trustedContactInvitation.findUnique({
         where: { tokenHash: sha256(token) },
@@ -511,6 +511,9 @@ export class TrustedContactInvitationsService {
       // and confirmation sizing, never in between.
       await tx.$queryRaw`SELECT u.id FROM "User" u JOIN "TrustedContact" t ON t."ownerUserId" = u.id
         WHERE t.id = ${row.trustedContactId}::uuid FOR UPDATE OF u`;
+      // The answer's time is taken under the lock: a decline that waited behind a report commits after it, and its
+      // declinedAt must say so (the admin review compares it with the report's createdAt, also stamped under the lock).
+      now = new Date();
       const { count } = await tx.trustedContactInvitation.updateMany({
         where: {
           id: row.id,
