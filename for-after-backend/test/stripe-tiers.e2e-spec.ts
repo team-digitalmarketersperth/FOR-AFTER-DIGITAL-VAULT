@@ -94,6 +94,11 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
       if (!s) throw new Error('No such subscription (fake)');
       return s;
     }),
+    // S2-002 default: one paid invoice covering the subscription's own period (a paid renewal).
+    paidInvoices: vi.fn(async (id: string): Promise<Stripe.Invoice[]> => {
+      const end = Math.max(...(subs.get(id)?.items?.data ?? []).map((i) => i.current_period_end ?? 0));
+      return [{ status: 'paid', lines: { data: [{ parent: { type: 'subscription_item_details', subscription_item_details: { proration: false } }, period: { end } }] } } as unknown as Stripe.Invoice];
+    }),
     listSubscriptions: vi.fn(async (cus: string) => [...subs.values()].filter((s) => s.customer === cus).reverse()),
   };
   const setSub = (id: string, n: Name, status: string, prices: string[], opts: { end?: Date; cancel?: boolean; created?: number; quantity?: number } = {}) =>

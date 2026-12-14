@@ -379,6 +379,18 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     expect(await screen.findByText(/Your last payment didn’t go through/)).toBeInTheDocument();
     expect(screen.getByText('Paid until')).toBeInTheDocument();
     unmount();
+    // S2-002: the grace end is shown; retrying (Manage billing) vs retries exhausted (choose a plan again).
+    const grace = { plan: 'monthly', cancelAtPeriodEnd: false, currentPeriodEnd: END, graceEndsAt: END, mapping: 'mapped' as const };
+    routes(status({ ...PREMIUM, state: 'payment_issue', subscription: { ...grace, status: 'past_due' } }));
+    const retrying = renderWithClient(<PlanPage />);
+    expect(await screen.findByText('Full access until')).toBeInTheDocument();
+    expect(screen.getByText(/Update your payment details with Manage billing/)).toBeInTheDocument();
+    retrying.unmount();
+    routes(status({ ...PREMIUM, state: 'payment_issue', subscription: { ...grace, status: 'canceled' } }));
+    const cancelled = renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/so your subscription was cancelled/)).toBeInTheDocument();
+    expect(screen.getByText('Full access until')).toBeInTheDocument();
+    cancelled.unmount();
     routes(status({ ...PREMIUM, state: 'cancellation_scheduled', subscription: { plan: 'monthly', cancelAtPeriodEnd: true, currentPeriodEnd: END, mapping: 'mapped' } }));
     renderWithClient(<PlanPage />);
     expect(await screen.findByText('Access ends')).toBeInTheDocument();

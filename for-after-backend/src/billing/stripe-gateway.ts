@@ -65,6 +65,8 @@ export class StripeGateway {
         cancel_url: input.cancelUrl,
         expires_at: Math.floor(input.expiresAt.getTime() / 1000),
         metadata: { forAfterCheckoutAttemptId: input.attemptId },
+        // Approved 2026-12-14: AUD only. Session-scoped, so the account's Adaptive Pricing default is left alone.
+        adaptive_pricing: { enabled: false },
       },
       { idempotencyKey: input.idempotencyKey },
     );
@@ -89,18 +91,16 @@ export class StripeGateway {
   }
 
   retrieveSubscription(id: string) {
-    return this.client().subscriptions.retrieve(id, { expand: ['latest_invoice'] });
+    return this.client().subscriptions.retrieve(id);
   }
 
-  /** S2-002: the service-period end of the subscription's newest paid invoice (lines' periods), or null if none. */
-  async lastPaidServiceEnd(subscription: string) {
-    const [invoice] = (await this.client().invoices.list({ subscription, status: 'paid', limit: 1 })).data;
-    const ends = (invoice?.lines.data ?? []).map((l) => l.period?.end).filter((n): n is number => typeof n === 'number');
-    return ends.length ? new Date(Math.max(...ends) * 1000) : null;
+  /** S2-002: the subscription's paid invoices, newest first. shortcut: newest 10, ample to reach the last renewal. */
+  async paidInvoices(subscription: string) {
+    return (await this.client().invoices.list({ subscription, status: 'paid', limit: 10 })).data;
   }
 
   /** Newest first, every status. shortcut: first 100 only, far more than one customer should ever hold. */
   async listSubscriptions(customer: string) {
-    return (await this.client().subscriptions.list({ customer, status: 'all', limit: 100, expand: ['data.latest_invoice'] })).data;
+    return (await this.client().subscriptions.list({ customer, status: 'all', limit: 100 })).data;
   }
 }

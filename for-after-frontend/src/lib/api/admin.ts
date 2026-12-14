@@ -653,6 +653,8 @@ export type BillingSummary = {
   additionalSubscriptionReferences: string[];
   cancelAtPeriodEnd: boolean;
   currentPeriodEnd: string | null;
+  /** S2-002: end of the 7-day renewal grace after a failed payment; null = none. */
+  graceEndsAt?: string | null;
   lastSyncedAt: string | null;
 };
 export const BILLING_FILTERS = ['trial_active', 'trial_expired', 'paid_active', 'cancellation_scheduled', 'payment_issue', 'payment_pending', 'plan_unresolved', 'access_ended'] as const;

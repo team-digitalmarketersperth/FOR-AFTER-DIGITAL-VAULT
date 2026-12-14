@@ -47,17 +47,32 @@ export type Plan = (typeof PLANS)[number];
 export const NOT_AVAILABLE = 'Plans and free trials aren’t available yet.';
 const isUniqueViolation = (err: unknown) => err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 const stripeId = (v: unknown) => (typeof v === 'string' ? v : v && typeof v === 'object' && typeof (v as { id?: unknown }).id === 'string' ? (v as { id: string }).id : null);
+/** S2-002: approved renewal grace: seven consecutive days of full access from the end of paid coverage. */
+export const RENEWAL_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
- * S2-002: a renewal whose invoice is unpaid. Stripe has already advanced current_period_end to the end of the unpaid
- * period, so that date says nothing about payment. A failed mid-period invoice (e.g. a proration) is not a renewal and
- * leaves the paid period alone. An unexpanded latest_invoice infers nothing.
+ * S2-002: a subscription whose access depends on what was actually paid, not on current_period_end (Stripe advances it
+ * when it bills a renewal, paid or not): a renewal being retried or left unpaid, or a subscription Stripe cancelled
+ * because retries ran out. A requested cancellation and a first purchase never paid (incomplete) are not.
  */
-export function failedRenewal(sub: Stripe.Subscription) {
-  const inv = sub.latest_invoice;
-  return (
-    (sub.status === 'past_due' || sub.status === 'unpaid') &&
-    !!inv && typeof inv === 'object' && inv.billing_reason === 'subscription_cycle' && inv.status !== 'paid' && inv.status !== 'void'
-  );
+export const coverageFromInvoices = (sub: Pick<Stripe.Subscription, 'status' | 'cancellation_details'>) =>
+  sub.status === 'past_due' || sub.status === 'unpaid' || (sub.status === 'canceled' && sub.cancellation_details?.reason === 'payment_failed');
+
+/**
+ * S2-002: the end of the service period that paid invoices cover: the newest paid invoice with a non-proration
+ * subscription line (a full renewal or first period). Prorations, credits and one-off items never count as a paid
+ * period. Invoices newest first, as Stripe lists them. null = nothing paid.
+ */
+export function paidCoverageEnd(invoices: readonly Pick<Stripe.Invoice, 'status' | 'lines'>[]): Date | null {
+  for (const invoice of invoices) {
+    if (invoice.status !== 'paid') continue;
+    const ends = (invoice.lines?.data ?? [])
+      .filter((l) => l.parent?.type === 'subscription_item_details' && l.parent.subscription_item_details?.proration === false)
+      .map((l) => l.period?.end)
+      .filter((n): n is number => typeof n === 'number');
+    if (ends.length) return new Date(Math.max(...ends) * 1000);
+  }
+  return null;
 }
 type BillingAccount = Prisma.BillingAccountGetPayload<object>;
 type CheckoutAttempt = Prisma.CheckoutAttemptGetPayload<object>;
@@ -97,6 +112,7 @@ const billingSelect = {
       subscriptionStatus: true,
       cancelAtPeriodEnd: true,
       currentPeriodEnd: true,
+      graceEndsAt: true,
       stripeSubscriptionId: true,
       additionalSubscriptionIds: true,
       syncedAt: true,
@@ -261,6 +277,9 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
             plan: acct.plan,
             cancelAtPeriodEnd: acct.cancelAtPeriodEnd,
             currentPeriodEnd: acct.currentPeriodEnd?.toISOString() ?? null,
+            // S2-002 (additive): end of the renewal grace after a failed payment; null = none.
+            graceEndsAt: acct.graceEndsAt?.toISOString() ?? null,
+            status: acct.subscriptionStatus,
             // Step 6 (additive): how the subscription's price resolved. "unmapped" = an existing or legacy subscription
             // with no tier (its access is preserved); "unresolved" = a price no configured plan matches.
             mapping: acct.priceUnresolved ? 'unresolved' : acct.tier ? 'mapped' : 'unmapped',
@@ -355,10 +374,14 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     if (!this.policy.enabled || !this.stripe.configured) throw new ServiceUnavailableException(NOT_AVAILABLE);
     const price = this.prices.priceFor(tier, interval);
     if (!price) throw new BadRequestException('This plan isn’t available.');
-    const a = this.state(await this.row(userId), now);
+    const row = await this.row(userId);
+    const a = this.state(row, now);
     // Step 8: payment_pending too. A first payment still being confirmed is a subscription; a second Checkout could be
     // paid as well (double charge). The Customer finishes or fixes it through Manage billing, or it expires.
-    if (['paid_active', 'cancellation_scheduled', 'payment_issue', 'payment_pending', 'plan_unresolved'].includes(a.state)) {
+    // S2-002: renewal grace after Stripe cancelled the subscription (retries exhausted) holds nothing that can be paid:
+    // a new purchase is allowed (Stripe's own subscription list is still checked below).
+    const graceAfterCancel = a.state === 'payment_issue' && row.billingAccount?.subscriptionStatus === 'canceled';
+    if (!graceAfterCancel && ['paid_active', 'cancellation_scheduled', 'payment_issue', 'payment_pending', 'plan_unresolved'].includes(a.state)) {
       await this.closeOpenAttempt(userId);
       throw new ConflictException(ALREADY_SUBSCRIBED);
     }
@@ -670,12 +693,19 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         .filter((s) => s.livemode === account.livemode)
         .map(async (s) => {
           const snap = this.snapshot(s);
-          if (!failedRenewal(s)) return snap;
-          // S2-002: access is what was paid for: the newest paid invoice's service period, never the unpaid period's
-          // end, and never more than the subscription's own period. No grace is applied (none is approved).
-          const paid = await this.stripe.lastPaidServiceEnd(s.id);
+          if (!coverageFromInvoices(s)) return snap;
+          // S2-002: paid coverage from paid invoices only, never beyond the subscription's own period. Grace starts
+          // where coverage ends, so retries, repeated failures or late events recompute the same window. Stripe
+          // unreadable: the sync fails (nothing stored changes) and the webhook is retried.
+          let paid: Date | null;
+          try {
+            paid = paidCoverageEnd(await this.stripe.paidInvoices(s.id));
+          } catch (err) {
+            this.logger.error(`billing_coverage_unverified user ${account.userId} subscription ${s.id}`);
+            throw err;
+          }
           const end = paid && snap.currentPeriodEnd && paid > snap.currentPeriodEnd ? snap.currentPeriodEnd : paid;
-          return { ...snap, currentPeriodEnd: end };
+          return { ...snap, currentPeriodEnd: end, graceEndsAt: end ? new Date(end.getTime() + RENEWAL_GRACE_MS) : null };
         }),
     );
     const best = candidates.reduce((a, b) => {
@@ -704,6 +734,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       best.status === account.subscriptionStatus &&
       best.cancelAtPeriodEnd === account.cancelAtPeriodEnd &&
       best.currentPeriodEnd?.getTime() === account.currentPeriodEnd?.getTime() &&
+      best.graceEndsAt?.getTime() === account.graceEndsAt?.getTime() &&
       additional.join(',') === [...account.additionalSubscriptionIds].sort().join(',');
     if (!current && unchanged) {
       // An event about a subscription the account has moved on from: nothing applied, so no sync audit row.
@@ -725,6 +756,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
           subscriptionStatus: best.status,
           cancelAtPeriodEnd: best.cancelAtPeriodEnd,
           currentPeriodEnd: best.currentPeriodEnd,
+          graceEndsAt: best.graceEndsAt,
           additionalSubscriptionIds: additional,
           syncedAt: new Date(Math.max(now.getTime(), (account.syncedAt?.getTime() ?? 0) + 1)),
         },
@@ -784,6 +816,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       status: sub.status as string,
       cancelAtPeriodEnd: sub.cancel_at_period_end,
       currentPeriodEnd: periodEnds.length ? new Date(Math.max(...periodEnds) * 1000) : null,
+      graceEndsAt: null as Date | null,
     };
   }
 
@@ -817,6 +850,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       additionalSubscriptionReferences: r.billingAccount?.additionalSubscriptionIds ?? [],
       cancelAtPeriodEnd: r.billingAccount?.cancelAtPeriodEnd ?? false,
       currentPeriodEnd: r.billingAccount?.currentPeriodEnd?.toISOString() ?? null,
+      graceEndsAt: r.billingAccount?.graceEndsAt?.toISOString() ?? null,
       lastSyncedAt: r.billingAccount?.syncedAt?.toISOString() ?? null,
     };
   }

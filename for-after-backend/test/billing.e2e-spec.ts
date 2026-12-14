@@ -54,7 +54,11 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
       if (!s) throw new Error('No such subscription (fake)');
       return s;
     }),
-    lastPaidServiceEnd: vi.fn(async (): Promise<Date | null> => null),
+    // S2-002 default: one paid invoice covering the subscription's own period (a paid renewal).
+    paidInvoices: vi.fn(async (id: string): Promise<Stripe.Invoice[]> => {
+      const end = Math.max(...(subs.get(id)?.items?.data ?? []).map((i) => i.current_period_end ?? 0));
+      return [{ status: 'paid', lines: { data: [{ parent: { type: 'subscription_item_details', subscription_item_details: { proration: false } }, period: { end } }] } } as unknown as Stripe.Invoice];
+    }),
     listSubscriptions: vi.fn(async (customer: string) => [...subs.values()].filter((s) => s.customer === customer).reverse()),
   };
   const api = (p: string) => `/api/v1${p}`;
@@ -279,42 +283,68 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     const future = new Date(Date.now() + 86_400_000);
     expect(await sync('active', future, true)).toMatchObject({ state: 'cancellation_scheduled', hasAccess: true });
     expect(await sync('past_due', future)).toMatchObject({ state: 'payment_issue', hasAccess: true });
-    // S2-002: a failed renewal advanced current_period_end, but that period is unpaid: access runs to the end of the
-    // newest PAID invoice's service period (no grace). Each sync re-reads Stripe, so event order does not matter.
-    const start = Math.floor((Date.now() - 3_600_000) / 1000);
-    const renew = async (subStatus: string, invoice: object | string, lastPaid: Date | null) => {
-      fake.lastPaidServiceEnd.mockResolvedValue(lastPaid);
+    // S2-002 (fixtures): access follows PAID invoices, plus the approved 7-day grace from the end of paid coverage.
+    // Each sync re-reads Stripe, so retries, duplicates and event order recompute the same window.
+    const DAY_S = 86_400;
+    const nowS = () => Math.floor(Date.now() / 1000);
+    const line = (end: number, proration = false) => ({ parent: { type: 'subscription_item_details', subscription_item_details: { proration } }, period: { end } });
+    const paidInv = (...lines: object[]) => ({ status: 'paid', lines: { data: lines } }) as unknown as Stripe.Invoice;
+    const renew = (subStatus: string, invoices: Stripe.Invoice[] | Error, over: object = {}) => {
+      if (invoices instanceof Error) fake.paidInvoices.mockRejectedValueOnce(invoices);
+      else fake.paidInvoices.mockResolvedValueOnce(invoices);
+      const start = nowS() - 3600;
       subs.set('sub_ana1', {
         ...subs.get('sub_ana1')!,
         status: subStatus,
         cancel_at_period_end: false,
-        latest_invoice: invoice,
-        items: { data: [{ price: { id: 'price_monthly_test' }, current_period_start: start, current_period_end: start + 30 * 86_400 }] },
+        cancellation_details: null,
+        latest_invoice: 'in_open', // an id only: never read for coverage
+        items: { data: [{ price: { id: 'price_monthly_test' }, current_period_start: start, current_period_end: start + 30 * DAY_S }] },
+        ...over,
       } as unknown as Stripe.Subscription);
-      await send(event('invoice.payment_failed', { id: 'in_x', customer: acct.stripeCustomerId, subscription: 'sub_ana1' })).expect(200);
-      return status(agents.ana);
+      return send(event('invoice.payment_failed', { id: 'in_x', customer: acct.stripeCustomerId, subscription: 'sub_ana1' }));
     };
-    const cycleOpen = { billing_reason: 'subscription_cycle', status: 'open' };
-    const lastPaidAtStart = new Date(start * 1000);
-    expect(await renew('past_due', cycleOpen, lastPaidAtStart)).toMatchObject({ state: 'access_ended', hasAccess: false });
-    expect((await prisma.billingAccount.findUniqueOrThrow({ where: { userId: ids.ana } })).currentPeriodEnd).toEqual(lastPaidAtStart);
-    expect(await renew('unpaid', cycleOpen, lastPaidAtStart)).toMatchObject({ state: 'access_ended', hasAccess: false });
-    // A second consecutive failure: the newest paid invoice is two periods back, not the current period's start.
-    const twoBack = new Date((start - 30 * 86_400) * 1000);
-    expect(await renew('past_due', cycleOpen, twoBack)).toMatchObject({ state: 'access_ended' });
-    expect((await prisma.billingAccount.findUniqueOrThrow({ where: { userId: ids.ana } })).currentPeriodEnd).toEqual(twoBack);
-    expect(await renew('past_due', cycleOpen, null)).toMatchObject({ state: 'access_ended', hasAccess: false }); // nothing ever paid
-    // A paid invoice still covering now (Stripe advanced early): access to that end only, shown as a payment issue.
-    expect(await renew('past_due', cycleOpen, new Date(Date.now() + 86_400_000))).toMatchObject({ state: 'payment_issue', hasAccess: true });
-    // Never beyond the subscription's own period, whatever the invoice says.
-    await renew('past_due', cycleOpen, new Date((start + 60 * 86_400) * 1000));
-    expect((await prisma.billingAccount.findUniqueOrThrow({ where: { userId: ids.ana } })).currentPeriodEnd).toEqual(new Date((start + 30 * 86_400) * 1000));
-    // A failed mid-period proration is not a renewal: the paid period stands. Invoices are not read for it.
-    fake.lastPaidServiceEnd.mockClear();
-    expect(await renew('past_due', { billing_reason: 'subscription_update', status: 'open' }, null)).toMatchObject({ state: 'payment_issue', hasAccess: true });
-    expect(fake.lastPaidServiceEnd).not.toHaveBeenCalled();
-    // A successful retry: active again for the renewed period.
-    expect(await renew('active', { billing_reason: 'subscription_cycle', status: 'paid' }, null)).toMatchObject({ state: 'paid_active', hasAccess: true });
+    const stored = () => prisma.billingAccount.findUniqueOrThrow({ where: { userId: ids.ana } });
+    // Renewal failed an hour ago: coverage ended then; grace runs 7 days from there (full access, payment issue).
+    const covered = nowS() - 3600;
+    await renew('past_due', [paidInv(line(covered))]).expect(200);
+    expect(await status(agents.ana)).toMatchObject({ state: 'payment_issue', hasAccess: true });
+    expect(await stored()).toMatchObject({ currentPeriodEnd: new Date(covered * 1000), graceEndsAt: new Date((covered + 7 * DAY_S) * 1000) });
+    const body = await status(agents.ana);
+    expect(body.subscription.graceEndsAt).toBe(new Date((covered + 7 * DAY_S) * 1000).toISOString());
+    // A paid proration or credit newer than the renewal is not a paid period: the window does not move.
+    await renew('past_due', [paidInv(line(nowS() + 29 * DAY_S, true)), paidInv(line(covered))]).expect(200);
+    expect((await stored()).graceEndsAt).toEqual(new Date((covered + 7 * DAY_S) * 1000));
+    // Repeated failure, now unpaid: same anchor, never restarted.
+    await renew('unpaid', [paidInv(line(covered))]).expect(200);
+    expect(await status(agents.ana)).toMatchObject({ state: 'payment_issue', hasAccess: true });
+    expect((await stored()).graceEndsAt).toEqual(new Date((covered + 7 * DAY_S) * 1000));
+    // Coverage ended more than 7 days ago (e.g. a second unpaid renewal): grace over; read/download/delete only.
+    const old = nowS() - 8 * DAY_S;
+    await renew('past_due', [paidInv(line(old))]).expect(200);
+    expect(await status(agents.ana)).toMatchObject({ state: 'access_ended', hasAccess: false });
+    await write(agents.ana).expect(402);
+    // Nothing ever paid: no grace.
+    await renew('past_due', []).expect(200);
+    expect(await stored()).toMatchObject({ currentPeriodEnd: null, graceEndsAt: null });
+    expect(await status(agents.ana)).toMatchObject({ state: 'access_ended', hasAccess: false });
+    // Invoices unreadable: the sync fails (Stripe retries the webhook) and what is stored stays as it was.
+    await renew('past_due', [paidInv(line(covered))]).expect(200);
+    const before = await stored();
+    await renew('past_due', new Error('stripe down')).expect(500);
+    expect(await stored()).toMatchObject({ currentPeriodEnd: before.currentPeriodEnd, graceEndsAt: before.graceEndsAt, syncedAt: before.syncedAt });
+    // Retries exhausted, Stripe cancels: grace still ends where it would have; never a new paid period.
+    await renew('canceled', [paidInv(line(covered))], { cancellation_details: { reason: 'payment_failed' } }).expect(200);
+    expect(await status(agents.ana)).toMatchObject({ state: 'payment_issue', hasAccess: true });
+    expect((await stored()).graceEndsAt).toEqual(new Date((covered + 7 * DAY_S) * 1000));
+    // A cancellation the customer asked for: no grace.
+    await renew('canceled', [paidInv(line(covered))], { cancellation_details: { reason: 'cancellation_requested' } }).expect(200);
+    expect(await status(agents.ana)).toMatchObject({ state: 'access_ended', hasAccess: false });
+    expect((await stored()).graceEndsAt).toBeNull();
+    // A successful retry: active for the renewed (now paid) period; grace cleared.
+    await renew('active', [paidInv(line(nowS() + 29 * DAY_S))]).expect(200);
+    expect(await status(agents.ana)).toMatchObject({ state: 'paid_active', hasAccess: true });
+    expect((await stored()).graceEndsAt).toBeNull();
     expect(await sync('canceled', future)).toMatchObject({ state: 'access_ended', hasAccess: false });
     await write(agents.ana).expect(402);
     expect(await prisma.recipient.count({ where: { ownerUserId: ids.ana, deletedAt: null } })).toBe(2); // nothing deleted
@@ -503,13 +533,17 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     const earlier = new Date(now.getTime() - 86_400_000);
     const trials = [null, { startedAt: earlier, endsAt: later }, { startedAt: earlier, endsAt: earlier }];
     const statuses = ['active', 'trialing', 'past_due', 'incomplete', 'incomplete_expired', 'canceled', 'unpaid', 'paused', 'something_new'];
-    type Acct = { subscriptionStatus: string | null; currentPeriodEnd: Date | null; cancelAtPeriodEnd: boolean; priceUnresolved?: boolean } | null;
+    type Acct = { subscriptionStatus: string | null; currentPeriodEnd: Date | null; cancelAtPeriodEnd: boolean; priceUnresolved?: boolean; graceEndsAt?: Date | null } | null;
     const accts: Acct[] = [null, { subscriptionStatus: null, currentPeriodEnd: null, cancelAtPeriodEnd: false }];
     for (const subscriptionStatus of statuses)
       for (const currentPeriodEnd of [later, earlier, null]) for (const cancelAtPeriodEnd of [false, true]) accts.push({ subscriptionStatus, currentPeriodEnd, cancelAtPeriodEnd });
     // Step 6: an unresolved price, in and out of a paid period.
     for (const subscriptionStatus of ['active', 'past_due', 'incomplete', 'canceled'])
       for (const currentPeriodEnd of [later, earlier]) accts.push({ subscriptionStatus, currentPeriodEnd, cancelAtPeriodEnd: false, priceUnresolved: true });
+    // S2-002: renewal grace (in force / over) on every status, resolved and unresolved, coverage ended.
+    for (const subscriptionStatus of statuses)
+      for (const graceEndsAt of [later, earlier])
+        for (const priceUnresolved of [false, true]) accts.push({ subscriptionStatus, currentPeriodEnd: earlier, cancelAtPeriodEnd: false, priceUnresolved, graceEndsAt });
 
     const expected = new Map<string, string>();
     const inScope = new Set<string>(); // listed accounts: a trial or a billing account

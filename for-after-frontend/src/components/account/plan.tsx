@@ -305,6 +305,12 @@ function Current({ b }: { b: BillingStatus }) {
             </dd>
           </div>
         )}
+        {b.state === "payment_issue" && b.subscription?.graceEndsAt && (
+          <div className="grid gap-0.5">
+            <dt className="text-sm text-foreground-muted">Full access until</dt>
+            <dd className="text-[15px]">{when(b.subscription.graceEndsAt)}</dd>
+          </div>
+        )}
       </dl>
       {!b.enabled ? (
         <p className="text-[15px] text-foreground-secondary">
@@ -334,12 +340,22 @@ function Current({ b }: { b: BillingStatus }) {
           </Button>
         </div>
       ) : null}
-      {b.state === "payment_issue" && (
-        <Note tone="warning">
-          Your last payment didn’t go through. Update your payment details to
-          keep your plan.
-        </Note>
-      )}
+      {b.state === "payment_issue" &&
+        (b.subscription?.status === "canceled" ? (
+          <Note tone="warning">
+            Your payment didn’t go through, so your subscription was cancelled.
+            You keep full access until the date above. After that you can still
+            view, download and delete what you’ve saved. Choose a plan below to
+            continue.
+          </Note>
+        ) : (
+          <Note tone="warning">
+            Your last payment didn’t go through. Update your payment details
+            with Manage billing to keep your plan. After the date above you can
+            still view, download and delete what you’ve saved, but not add or
+            change anything.
+          </Note>
+        ))}
       {b.state === "payment_pending" && (
         <Note tone="warning">
           Your payment hasn’t been confirmed yet. Adding and changing unlock as
@@ -667,7 +683,10 @@ const INTERVAL_LABEL: Record<PlanKey, string> = {
 function purchase(b: BillingStatus) {
   const options = b.checkoutOptions ?? [];
   // No second subscription and no tier switching (not built); the API also refuses a second Checkout.
-  const holds = HOLDS_SUBSCRIPTION.includes(b.state);
+  // Grace after Stripe cancelled the subscription: nothing is held, so a new plan can be chosen.
+  const holds =
+    HOLDS_SUBSCRIPTION.includes(b.state) &&
+    !(b.state === "payment_issue" && b.subscription?.status === "canceled");
   const tiers =
     b.enabled && !holds
       ? PAID_TIERS.filter((t) => options.some((o) => o.tier === t))

@@ -85,6 +85,11 @@ describe('S2-001 Checkout attempts and duplicate subscriptions (e2e, Stripe fake
         ({ id, active: true, livemode: false, type: 'recurring', recurring: { interval: id.includes('annual') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price,
     ),
     retrieveSubscription: vi.fn(async (id: string) => subs.get(id)!),
+    // S2-002 default: one paid invoice covering the subscription's own period (a paid renewal).
+    paidInvoices: vi.fn(async (id: string): Promise<Stripe.Invoice[]> => {
+      const end = Math.max(...(subs.get(id)?.items?.data ?? []).map((i) => i.current_period_end ?? 0));
+      return [{ status: 'paid', lines: { data: [{ parent: { type: 'subscription_item_details', subscription_item_details: { proration: false } }, period: { end } }] } } as unknown as Stripe.Invoice];
+    }),
     listSubscriptions: vi.fn(async (customer: string) => [...subs.values()].filter((s) => s.customer === customer).reverse()),
   };
   const api = (p: string) => `/api/v1${p}`;

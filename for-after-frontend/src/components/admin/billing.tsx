@@ -44,6 +44,7 @@ export function BillingFacts({ b }: { b: BillingSummary }) {
           ['Plan', planLabel(b.plan)],
           ['Trial ends', b.trialEndsAt ? formatDateTime(b.trialEndsAt) : '—'],
           ['Paid period ends', b.currentPeriodEnd ? formatDateTime(b.currentPeriodEnd) : '—'],
+          ...(b.graceEndsAt ? [['Payment failed: grace ends', formatDateTime(b.graceEndsAt)] as [string, string]] : []),
         ]}
       />
       <Link href={`${BASE}?accountId=${b.accountId}`} className={`w-fit text-sm ${linkClass}`}>
@@ -308,6 +309,10 @@ const Row = ({ label, value }: { label: string; value: ReactNode }) => (
 /** Trial dates and paid periods kept apart; "ended" is judged against the server's read time. */
 function period(b: BillingSummary, serverNow: string) {
   const past = (iso: string) => Date.parse(iso) <= Date.parse(serverNow);
+  if (b.graceEndsAt) {
+    const at = formatTimestamp(b.graceEndsAt);
+    return past(b.graceEndsAt) ? `Payment failed; grace ended ${at}` : `Payment failed; grace until ${at}`;
+  }
   if (b.currentPeriodEnd) {
     const at = formatTimestamp(b.currentPeriodEnd);
     if (past(b.currentPeriodEnd)) return `Paid period ended ${at}`;
