@@ -449,6 +449,7 @@ export type StorageAsset = {
   uploadState: UploadState;
   deletion: DeletionState;
   legacyStorage: boolean;
+  storageProvider: 'IMAGEKIT' | 'B2' | 'RAILWAY';
   createdAt: string;
   updatedAt: string;
   /** When it became READY (all checks passed); null otherwise. */

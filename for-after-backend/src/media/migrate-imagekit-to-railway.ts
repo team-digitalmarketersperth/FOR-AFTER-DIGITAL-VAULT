@@ -90,7 +90,7 @@ export async function migrateImageKitToRailway(
   apply: boolean,
   logger = new Logger('ImageKitToRailway'),
 ) {
-  const total = { candidates: 0, bytes: 0, migrated: 0, failed: 0, excluded: 0, unpurged: 0, sourceMissing: 0 };
+  const total = { candidates: 0, bytes: 0, migrated: 0, failed: 0, excluded: 0, unpurged: 0, sourceKept: 0, sourceMissing: 0 };
   for (const table of MEDIA_TABLES) {
     const delegate = prisma[table] as unknown as Delegate;
     const live = { storageProvider: MediaStorageProvider.IMAGEKIT };
@@ -135,9 +135,11 @@ export async function migrateImageKitToRailway(
       }
     }
   }
+  // Migrated rows whose ImageKit source is kept for rollback: deleting them still calls ImageKit.
+  total.sourceKept = await prisma.mediaStorageMigration.count({ where: { sourceDeletedAt: null } });
   logger.log(
     `migration_${apply ? 'done' : 'dry_run'} candidates ${total.candidates} bytes ${total.bytes} ` +
-      `migrated ${total.migrated} failed ${total.failed} excluded ${total.excluded} unpurged ${total.unpurged} source_missing ${total.sourceMissing}`,
+      `migrated ${total.migrated} failed ${total.failed} excluded ${total.excluded} unpurged ${total.unpurged} source_kept ${total.sourceKept} source_missing ${total.sourceMissing}`,
   );
   return total;
 }

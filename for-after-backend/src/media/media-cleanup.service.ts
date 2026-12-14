@@ -91,7 +91,7 @@ export type PurgeResult = { purged: number; failed: number; deferred: number };
  * - + scanLeaseMs: a verification started in the window holds the row this
  *   long; only then may `reconcile` retire the row (soft delete) and purge it.
  *
- * Only ImageKit files are ever deleted automatically. A legacy B2 file is
+ * Only ImageKit and bucket files are ever deleted automatically. A legacy B2 file is
  * deleted only by its owner's own delete request, never by the reconciler.
  */
 @Injectable()

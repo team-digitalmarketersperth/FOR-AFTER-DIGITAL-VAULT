@@ -27,7 +27,7 @@ const setup = (rows = [row]) => {
     count: vi.fn().mockResolvedValue(2),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   });
-  const ledger = { create: vi.fn() };
+  const ledger = { create: vi.fn(), count: vi.fn().mockResolvedValue(3) };
   const prisma = {
     mediaAsset: table(rows),
     memoryVaultMediaAsset: table([]),
@@ -73,7 +73,7 @@ describe('migrateImageKitToRailway', () => {
   it('dry run: counts and checks sources, writes nothing', async () => {
     const t = setup();
     const result = await t.run(false);
-    expect(result).toMatchObject({ candidates: 1, bytes: jpeg.length, migrated: 0, excluded: 12, unpurged: 12, sourceMissing: 0 });
+    expect(result).toMatchObject({ candidates: 1, bytes: jpeg.length, migrated: 0, excluded: 12, unpurged: 12, sourceKept: 3, sourceMissing: 0 });
     expect(t.storage.dest.putObject).not.toHaveBeenCalled();
     expect(t.prisma.$transaction).not.toHaveBeenCalled();
   });

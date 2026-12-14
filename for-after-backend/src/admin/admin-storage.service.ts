@@ -75,6 +75,7 @@ export const toStorageAsset = (r: Row) => ({
   deletion: r.deletion,
   // Legacy B2 files are never removed automatically (MediaCleanup).
   legacyStorage: r.provider === 'B2',
+  storageProvider: r.provider,
   createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),
   verifiedAt: iso(r.uploadedAt),
