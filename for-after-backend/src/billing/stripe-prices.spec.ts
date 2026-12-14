@@ -28,6 +28,14 @@ describe('PriceCatalog (Updated Plans Step 6)', () => {
     expect(noPremium.options.map((o) => o.tier)).toEqual(['COMPLETE', 'COMPLETE']);
   });
 
+  it('a superseded price keeps its tier for existing subscriptions but is never sold', () => {
+    const c = PriceCatalog.fromConfig(env({ STRIPE_PRICE_PREMIUM_MONTHLY: 'price_pm599', STRIPE_PRICE_PREMIUM_MONTHLY_PREVIOUS: ' price_pm999 ,' }));
+    expect(c.priceFor('PREMIUM', 'monthly')).toBe('price_pm599');
+    expect(c.resolve([item('price_pm999')])).toEqual({ kind: 'mapped', tier: 'PREMIUM', interval: 'monthly' });
+    expect(c.options.filter((o) => o.tier === 'PREMIUM')).toEqual([{ tier: 'PREMIUM', interval: 'monthly' }]);
+    expect(() => PriceCatalog.fromConfig(env({ STRIPE_PRICE_PREMIUM_MONTHLY_PREVIOUS: 'price_cm' }))).toThrow(/same Stripe price/);
+  });
+
   it('legacy settings stay interval-only (no tier) and are never sold', () => {
     const c = PriceCatalog.fromConfig(env());
     expect(c.resolve([item('price_legacy_m')])).toEqual({ kind: 'legacy', interval: 'monthly' });

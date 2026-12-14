@@ -27,17 +27,26 @@ export class PriceCatalog {
   static fromConfig(get: (key: string) => string | undefined): PriceCatalog {
     const byPrice = new Map<string, Mapping>();
     const sellable = new Map<string, string>();
-    const add = (setting: string, tier: PaidTier | null, interval: BillingInterval) => {
-      const id = get(setting)?.trim();
+    const add = (setting: string, tier: PaidTier | null, interval: BillingInterval, sell = true, value?: string) => {
+      const id = value ?? get(setting)?.trim();
       if (!id) return;
       if (!/^price_[A-Za-z0-9_]{1,200}$/.test(id)) throw new Error(`${setting} must be a Stripe price id (price_…).`);
       const other = byPrice.get(id);
       if (other) throw new Error(`${setting} and ${other.setting} name the same Stripe price: each price may map to one tier and interval only.`);
       byPrice.set(id, { tier, interval, setting });
-      if (tier) sellable.set(`${tier}:${interval}`, id);
+      if (tier && sell) sellable.set(`${tier}:${interval}`, id);
     };
     for (const tier of [PaidTier.PREMIUM, PaidTier.COMPLETE])
-      for (const interval of ['monthly', 'annual'] as const) add(TIER_PRICE_SETTINGS[tier][interval], tier, interval);
+      for (const interval of ['monthly', 'annual'] as const) {
+        const setting = TIER_PRICE_SETTINGS[tier][interval];
+        add(setting, tier, interval);
+        // Superseded prices (e.g. Premium A$9.99 → A$5.99): existing subscriptions keep their tier; never sold again.
+        get(`${setting}_PREVIOUS`)
+          ?.split(',')
+          .map((v) => v.trim())
+          .filter(Boolean)
+          .forEach((id, i) => add(`${setting}_PREVIOUS[${i}]`, tier, interval, false, id));
+      }
     for (const interval of ['monthly', 'annual'] as const) add(LEGACY_PRICE_SETTINGS[interval], null, interval);
     return new PriceCatalog(byPrice, sellable);
   }

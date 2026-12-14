@@ -278,6 +278,23 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     const future = new Date(Date.now() + 86_400_000);
     expect(await sync('active', future, true)).toMatchObject({ state: 'cancellation_scheduled', hasAccess: true });
     expect(await sync('past_due', future)).toMatchObject({ state: 'payment_issue', hasAccess: true });
+    // S2-002: a failed renewal advanced the period, but that period is unpaid: access ends at its start (no grace).
+    const renew = async (subStatus: string, invoice: object) => {
+      const start = Math.floor((Date.now() - 3_600_000) / 1000);
+      subs.set('sub_ana1', {
+        ...subs.get('sub_ana1')!,
+        status: subStatus,
+        latest_invoice: invoice,
+        items: { data: [{ price: { id: 'price_monthly_test' }, current_period_start: start, current_period_end: start + 30 * 86_400 }] },
+      } as unknown as Stripe.Subscription);
+      await send(event('invoice.updated', { id: 'in_x', customer: acct.stripeCustomerId, subscription: 'sub_ana1' })).expect(200);
+      return status(agents.ana);
+    };
+    expect(await renew('past_due', { billing_reason: 'subscription_cycle', status: 'open' })).toMatchObject({ state: 'access_ended', hasAccess: false });
+    expect(await renew('unpaid', { billing_reason: 'subscription_cycle', status: 'open' })).toMatchObject({ state: 'access_ended', hasAccess: false });
+    // A failed proration mid-period keeps the paid period; a successful retry restores the renewed period.
+    expect(await renew('past_due', { billing_reason: 'subscription_update', status: 'open' })).toMatchObject({ state: 'payment_issue', hasAccess: true });
+    expect(await renew('active', { billing_reason: 'subscription_cycle', status: 'paid' })).toMatchObject({ state: 'paid_active', hasAccess: true });
     expect(await sync('canceled', future)).toMatchObject({ state: 'access_ended', hasAccess: false });
     await write(agents.ana).expect(402);
     expect(await prisma.recipient.count({ where: { ownerUserId: ids.ana, deletedAt: null } })).toBe(2); // nothing deleted

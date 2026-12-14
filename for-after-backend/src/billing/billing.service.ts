@@ -47,6 +47,21 @@ export type Plan = (typeof PLANS)[number];
 export const NOT_AVAILABLE = 'Plans and free trials aren’t available yet.';
 const isUniqueViolation = (err: unknown) => err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 const stripeId = (v: unknown) => (typeof v === 'string' ? v : v && typeof v === 'object' && typeof (v as { id?: unknown }).id === 'string' ? (v as { id: string }).id : null);
+/**
+ * S2-002: the stored period end is how far payment supports access. A failed renewal advances current_period_end to
+ * the end of the unpaid period; that period is not paid, so access runs only to its start (no grace is approved).
+ * A failed mid-period invoice (e.g. a proration) does not cut the period already paid. Without an expanded
+ * latest_invoice nothing is inferred.
+ */
+export function paidThrough(sub: Stripe.Subscription, periodEnds: number[]): Date | null {
+  if (!periodEnds.length) return null;
+  const inv = sub.latest_invoice;
+  const failedRenewal =
+    (sub.status === 'past_due' || sub.status === 'unpaid') &&
+    !!inv && typeof inv === 'object' && inv.billing_reason === 'subscription_cycle' && inv.status !== 'paid' && inv.status !== 'void';
+  const starts = (sub.items?.data ?? []).map((i) => i.current_period_start).filter((n): n is number => typeof n === 'number');
+  return new Date((failedRenewal && starts.length ? Math.min(...starts) : Math.max(...periodEnds)) * 1000);
+}
 type BillingAccount = Prisma.BillingAccountGetPayload<object>;
 type CheckoutAttempt = Prisma.CheckoutAttemptGetPayload<object>;
 
@@ -759,7 +774,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       price: this.prices.resolve(items),
       status: sub.status as string,
       cancelAtPeriodEnd: sub.cancel_at_period_end,
-      currentPeriodEnd: periodEnds.length ? new Date(Math.max(...periodEnds) * 1000) : null,
+      currentPeriodEnd: paidThrough(sub, periodEnds),
     };
   }
 

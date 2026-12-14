@@ -89,11 +89,11 @@ export class StripeGateway {
   }
 
   retrieveSubscription(id: string) {
-    return this.client().subscriptions.retrieve(id);
+    return this.client().subscriptions.retrieve(id, { expand: ['latest_invoice'] });
   }
 
   /** Newest first, every status. shortcut: first 100 only, far more than one customer should ever hold. */
   async listSubscriptions(customer: string) {
-    return (await this.client().subscriptions.list({ customer, status: 'all', limit: 100 })).data;
+    return (await this.client().subscriptions.list({ customer, status: 'all', limit: 100, expand: ['data.latest_invoice'] })).data;
   }
 }
