@@ -98,12 +98,46 @@ export const toSecurityEvent = (r: Row, verifiedFrom: Date | null = null) => {
   };
 };
 
+/** ICU's id for a zone (aliases share one), or null when ICU does not know it. */
+const icuZone = (zone: string) => {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+};
+
 @Injectable()
 export class AdminSecurityService {
+  /** ICU zone id -> the name this PostgreSQL knows it by (read once). */
+  private pgZones?: Promise<Map<string, string>>;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ipBlocks: IpBlockService,
   ) {}
+
+  /**
+   * The viewer's zone as this PostgreSQL names it. Browsers still report legacy names (Chrome: Asia/Calcutta) that a
+   * server on system tzdata without the legacy links does not know (Railway's Debian trixie image: "time zone not
+   * recognized", a 500). The same ICU zone under another name gives the same bins; no equivalent at all: UTC.
+   */
+  private async pgZone(zone: string) {
+    this.pgZones ??= this.prisma.$queryRawUnsafe<{ name: string }[]>('SELECT name FROM pg_timezone_names').then((rows) => {
+      const byIcu = new Map<string, string>();
+      for (const { name } of rows) byIcu.set(name, name); // exact names first
+      for (const { name } of rows) {
+        const id = icuZone(name);
+        if (id && !byIcu.has(id)) byIcu.set(id, name);
+      }
+      return byIcu;
+    });
+    const known = await this.pgZones.catch((err: unknown) => {
+      this.pgZones = undefined; // retried on the next request
+      throw err;
+    });
+    return known.get(zone) ?? known.get(icuZone(zone) ?? '') ?? 'UTC';
+  }
 
   async list(q: SecurityEventQueryDto, now = new Date()) {
     const to = q.to ? new Date(q.to) : now;
@@ -130,7 +164,7 @@ export class AdminSecurityService {
       ],
     };
     const unit = to.getTime() - from.getTime() <= HOURLY_MAX_MS ? 'hour' : 'day';
-    const tz = q.tz ?? 'UTC';
+    const tz = await this.pgZone(q.tz ?? 'UTC');
     // Bins stop at now: a future hour is not a confirmed zero.
     const [fromIso, toIso] = [from.toISOString(), (to > now ? now : to).toISOString()];
     const signIn = typesWhere((m) => m.category === 'admin_sign_in');
