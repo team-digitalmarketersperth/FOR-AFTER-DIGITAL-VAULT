@@ -1,4 +1,16 @@
+import { readFileSync } from 'node:fs';
 import type { NextConfig } from 'next';
+
+// Step 3 deploy provenance: `git archive` writes the commit into REVISION (.gitattributes export-subst); a checkout
+// keeps the placeholder, so no header is sent.
+const revision = (() => {
+  try {
+    const value = readFileSync('REVISION', 'utf8').trim();
+    return /^[0-9a-f]{40}$/.test(value) ? value.slice(0, 12) : null;
+  } catch {
+    return null;
+  }
+})();
 
 // Conservative headers only. A Content-Security-Policy is deferred until the
 // staging domains are known (it must allow api.forafter.com.au and B2 media);
@@ -23,6 +35,7 @@ const nextConfig: NextConfig = {
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          ...(revision ? [{ key: 'X-Revision', value: revision }] : []),
         ],
       },
       {
