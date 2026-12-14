@@ -112,7 +112,6 @@ const SORT = {
   createdAt: (dir: Prisma.SortOrder) => [{ createdAt: dir }],
   scheduledFor: (dir: Prisma.SortOrder) => [{ schedule: { scheduledFor: { sort: dir, nulls: 'last' as const } } }],
 } satisfies Record<string, (dir: Prisma.SortOrder) => Prisma.MessageOrderByWithRelationInput[]>;
-export const RELEASE_SORTS = Object.keys(SORT) as (keyof typeof SORT)[];
 
 export const RELEASE_NOT_FOUND = 'Release not found.';
 

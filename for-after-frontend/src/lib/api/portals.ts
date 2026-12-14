@@ -74,7 +74,6 @@ export const CASE_STATUSES = [
   'CANCELLED',
 ] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
-export const OPEN_CASE_STATUSES: readonly CaseStatus[] = ['PENDING_VERIFICATION', 'SAFEGUARD_ACTIVE', 'READY_FOR_REVIEW'];
 
 export type TrustedAccount = {
   trustedContactId: string;
