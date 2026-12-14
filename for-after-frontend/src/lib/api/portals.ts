@@ -58,6 +58,7 @@ export type ReleasedMessageDetail = ReleasedMessage & { textContent: string | nu
 
 /** A shorter page than this is the last one. */
 export const RECIPIENT_PAGE_SIZE = 50;
+export const TRUSTED_ACCOUNTS_PAGE_SIZE = 50;
 
 export const recipientApi = {
   /** One page, newest first; `after` (the previous page's last item) asks for the next one. */
@@ -92,6 +93,8 @@ export type TrustedAccount = {
   relationship: string | null;
   hasPreservedContent: boolean;
   deathVerificationStatus: CaseStatus | null;
+  /** When the account holder named this contact: the list's order and its page cursor. */
+  namedAt: string;
 };
 
 /** About the account holder's current (newest) case. */
@@ -154,7 +157,16 @@ export type DeathReportReceipt = {
 export const REPORT_NOTE_MAX = 2000;
 
 export const trustedContactApi = {
-  accounts: (signal?: AbortSignal) => apiRequest<TrustedAccount[]>('/trusted-contact/accounts', { signal }),
+  accounts: (signal?: AbortSignal, after?: Pick<TrustedAccount, 'trustedContactId' | 'namedAt'> | null) => {
+    const q = new URLSearchParams({ limit: String(TRUSTED_ACCOUNTS_PAGE_SIZE) });
+    if (after) {
+      q.set('cursorNamedAt', after.namedAt);
+      q.set('cursorId', after.trustedContactId);
+    }
+    return apiRequest<TrustedAccount[]>(`/trusted-contact/accounts?${q}`, { signal });
+  },
+  account: (trustedContactId: string, signal?: AbortSignal) =>
+    apiRequest<TrustedAccount>(`/trusted-contact/accounts/${trustedContactId}`, { signal }),
   status: (trustedContactId: string, signal?: AbortSignal) =>
     apiRequest<CaseStatusForReporter>(`/trusted-contact/accounts/${trustedContactId}/death-verification`, { signal }),
   report: (trustedContactId: string, input: DeathReportInput) =>

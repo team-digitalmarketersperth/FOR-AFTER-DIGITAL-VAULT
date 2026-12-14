@@ -451,6 +451,7 @@ const account = (over: object = {}) => ({
   relationship: 'Friend',
   hasPreservedContent: true,
   deathVerificationStatus: null,
+  namedAt: '2026-01-01T00:00:00.000Z',
   ...over,
 });
 
@@ -561,9 +562,59 @@ describe('Trusted Contact portal (FE-24 to FE-27)', () => {
     expect(screen.getByText(/you don't confirm the death yourself, and a report never releases any messages/)).toBeInTheDocument();
   });
 
+  it('pages the account list: "Show more accounts" asks for the page after the last one shown', async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString();
+    const people = Array.from({ length: 51 }, (_, i) =>
+      account({ trustedContactId: `t${i}`, accountHolder: { displayName: `Person ${i}` }, namedAt: at(i) }),
+    );
+    const urls: string[] = [];
+    routeFetch({
+      'GET /trusted-contact/accounts': (_b, url) => {
+        urls.push(url!.search);
+        return json(200, url!.searchParams.has('cursorId') ? people.slice(50) : people.slice(0, 50));
+      },
+    });
+    renderWithClient(<AccountList />);
+    expect(await screen.findByRole('link', { name: /Person 49/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Show more accounts' }));
+    expect(await screen.findByRole('link', { name: /Person 50/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show more accounts' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /Person \d+/ })).toHaveLength(51);
+    expect(urls).toEqual(['?limit=50', `?limit=50&cursorNamedAt=${encodeURIComponent(at(49))}&cursorId=t49`]);
+  });
+
+  it('a failed next page of accounts keeps the accounts already shown and says so', async () => {
+    const first = Array.from({ length: 50 }, (_, i) => account({ trustedContactId: `t${i}`, accountHolder: { displayName: `Person ${i}` } }));
+    routeFetch({ 'GET /trusted-contact/accounts': (_b, url) => (url!.searchParams.has('cursorId') ? json(500, { statusCode: 500 }) : json(200, first)) });
+    renderWithClient(<AccountList />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show more accounts' }));
+    expect(await screen.findByText("We couldn't load more accounts. Please try again.")).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /Person \d+/ })).toHaveLength(50);
+  });
+
+  it('an account opens from its own GET, never by searching the paged list', async () => {
+    const api = routeFetch({
+      'GET /trusted-contact/accounts/t77': json(200, account({ trustedContactId: 't77', accountHolder: { displayName: 'Page Two Person' } })),
+      'GET /trusted-contact/accounts/t77/death-verification': json(200, { status: null, reportedByYou: false, openedAt: null, canReport: true }),
+    });
+    renderWithClient(<AccountStatus id="t77" />);
+    expect(await screen.findByRole('heading', { name: 'Page Two Person' })).toBeInTheDocument();
+    expect(api.called('GET', '/trusted-contact/accounts')).toHaveLength(0);
+  });
+
+  it('someone else\'s or a removed account (404) shows not found', async () => {
+    routeFetch({
+      'GET /trusted-contact/accounts/t9': json(404, { statusCode: 404, message: 'Account not found.' }),
+      'GET /trusted-contact/accounts/t9/death-verification': json(404, { statusCode: 404, message: 'Account not found.' }),
+    });
+    renderWithClient(<AccountStatus id="t9" />);
+    expect(await screen.findByRole('heading', { name: 'We couldn’t find this account' })).toBeInTheDocument();
+  });
+
   it.each([...CASE_STATUSES, null] as (CaseStatus | null)[])('describes the %s status humanely', async (status) => {
     routeFetch({
       'GET /trusted-contact/accounts': json(200, [account({ deathVerificationStatus: status })]),
+      'GET /trusted-contact/accounts/t1': json(200, account({ deathVerificationStatus: status })),
       // As the API answers: only a VERIFIED case can never be reported again.
       'GET /trusted-contact/accounts/t1/death-verification': json(200, {
         status,
@@ -587,6 +638,7 @@ describe('Trusted Contact portal (FE-24 to FE-27)', () => {
   it('a contact who reported into a closed case may report again (the API decides)', async () => {
     routeFetch({
       'GET /trusted-contact/accounts': json(200, [account({ deathVerificationStatus: 'CANCELLED' })]),
+      'GET /trusted-contact/accounts/t1': json(200, account({ deathVerificationStatus: 'CANCELLED' })),
       'GET /trusted-contact/accounts/t1/death-verification': json(200, {
         status: 'CANCELLED',
         reportedByYou: true,
@@ -601,6 +653,7 @@ describe('Trusted Contact portal (FE-24 to FE-27)', () => {
   const reportRoutes = (reportResponse: Response) =>
     routeFetch({
       'GET /trusted-contact/accounts': json(200, [account()]),
+      'GET /trusted-contact/accounts/t1': json(200, account()),
       'GET /trusted-contact/accounts/t1/death-verification': json(200, { status: null, reportedByYou: false, openedAt: null, canReport: true }),
       'POST /trusted-contact/accounts/t1/death-reports': reportResponse,
     });
@@ -642,10 +695,10 @@ describe('Trusted Contact portal (FE-24 to FE-27)', () => {
     // mutation is still settling (the order seen in a real browser).
     let reported = false;
     const api = routeFetch({
-      'GET /trusted-contact/accounts': (() =>
+      'GET /trusted-contact/accounts/t1': (() =>
         reported
-          ? new Promise((r) => setTimeout(() => r(json(200, [account()])), 100))
-          : json(200, [account()])) as unknown as Response,
+          ? new Promise((r) => setTimeout(() => r(json(200, account())), 100))
+          : json(200, account())) as unknown as Response,
       'GET /trusted-contact/accounts/t1/death-verification': () =>
         json(200, reported
           ? { status: 'PENDING_VERIFICATION', reportedByYou: true, openedAt: '2026-09-30T00:00:00Z', canReport: false }
@@ -811,6 +864,7 @@ describe('Trusted Contact supporting evidence (Phase 19A)', () => {
     let list: object[] = [];
     return routeFetch({
       'GET /trusted-contact/accounts': json(200, [account({ deathVerificationStatus: 'SAFEGUARD_ACTIVE' })]),
+      'GET /trusted-contact/accounts/t1': json(200, account({ deathVerificationStatus: 'SAFEGUARD_ACTIVE' })),
       'GET /trusted-contact/accounts/t1/death-verification': json(200, status()),
       [`GET ${BASE}`]: () => json(200, list),
       [`POST ${BASE}/upload-url`]: json(201, {

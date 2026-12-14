@@ -410,6 +410,7 @@ describe('Trusted Contact auth + death report intake (e2e)', () => {
           relationship: 'Friend',
           hasPreservedContent: true,
           deathVerificationStatus: null,
+          namedAt: expect.any(String),
         },
         {
           trustedContactId: ids.davidForJohn,
@@ -417,6 +418,7 @@ describe('Trusted Contact auth + death report intake (e2e)', () => {
           relationship: 'Neighbour',
           hasPreservedContent: false,
           deathVerificationStatus: null,
+          namedAt: expect.any(String),
         },
       ]);
       // toEqual above pins the exact shape; this guards the raw payload too.
@@ -433,6 +435,44 @@ describe('Trusted Contact auth + death report intake (e2e)', () => {
       ]) {
         expect(raw).not.toContain(leak);
       }
+    });
+
+    it('pages: keyset traversal equals the full list; bad paging input is 400', async () => {
+      const all = (await david.get(api('/trusted-contact/accounts')).expect(200)).body;
+      expect(all).toHaveLength(2);
+      const seen: string[] = [];
+      let after = '';
+      for (let i = 0; i < 4; i++) {
+        const page = (await david.get(api(`/trusted-contact/accounts?limit=1${after}`)).expect(200)).body;
+        if (page.length === 0) break;
+        expect(page).toHaveLength(1);
+        seen.push(page[0].trustedContactId);
+        after = `&cursorNamedAt=${encodeURIComponent(page[0].namedAt)}&cursorId=${page[0].trustedContactId}`;
+      }
+      expect(seen).toEqual(all.map((a: { trustedContactId: string }) => a.trustedContactId));
+      for (const q of [
+        'limit=0',
+        'limit=101',
+        'limit=x',
+        `cursorId=${ids.david}`,
+        'cursorNamedAt=2030-01-01T00:00:00Z',
+        `cursorNamedAt=yesterday&cursorId=${ids.david}`,
+        'cursorNamedAt=2030-01-01T00:00:00Z&cursorId=nope',
+        'page=2',
+      ]) {
+        await david.get(api(`/trusted-contact/accounts?${q}`)).expect(400);
+      }
+    });
+
+    it('one account: own relationship only; another contact\'s or an unknown id is 404, a bad id 400', async () => {
+      const all = (await david.get(api('/trusted-contact/accounts')).expect(200)).body;
+      const one = await david.get(api(`/trusted-contact/accounts/${ids.david}`)).expect(200);
+      expect(one.body).toEqual(all[0]);
+      for (const id of [ids.sarah, ids.ghost, ids.recipient, ZERO]) {
+        expect((await david.get(api(`/trusted-contact/accounts/${id}`)).expect(404)).body.message).toBe('Account not found.');
+      }
+      await david.get(api('/trusted-contact/accounts/not-a-uuid')).expect(400);
+      await request(app.getHttpServer()).get(api(`/trusted-contact/accounts/${ids.david}`)).expect(401);
     });
 
     it('a deleted relationship is excluded and cannot sign in', async () => {
@@ -723,6 +763,7 @@ describe('Trusted Contact auth + death report intake (e2e)', () => {
         'accountHolder',
         'deathVerificationStatus',
         'hasPreservedContent',
+        'namedAt',
         'relationship',
         'trustedContactId',
       ]);

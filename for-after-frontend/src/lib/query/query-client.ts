@@ -96,6 +96,8 @@ export const portalKeys = {
   releasedMessages: ['recipient', 'messages'] as const,
   releasedMessage: (id: string) => ['recipient', 'messages', id] as const,
   accounts: ['trusted-contact', 'accounts'] as const,
+  // Under accounts: invalidating the list refreshes each account too.
+  account: (trustedContactId: string) => ['trusted-contact', 'accounts', trustedContactId] as const,
   caseStatus: (trustedContactId: string) =>
     ['trusted-contact', 'accounts', trustedContactId, 'death-verification'] as const,
   evidence: (trustedContactId: string) =>

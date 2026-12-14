@@ -1,6 +1,6 @@
 'use client';
 
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isApiError, type ApiError } from '@/lib/api/errors';
 import { uploadToProvider, type AccessUrl } from '@/lib/api/media';
@@ -10,6 +10,7 @@ import {
   type Evidence,
   invitationApi,
   RECIPIENT_PAGE_SIZE,
+  TRUSTED_ACCOUNTS_PAGE_SIZE,
   recipientApi,
   recipientAuthApi,
   trustedContactApi,
@@ -119,9 +120,19 @@ export const useReleasedMessage = (id: string) =>
 // ─── Trusted Contact ────────────────────────────────────────────────────────
 
 export const useTrustedAccounts = () =>
-  useQuery<TrustedAccount[], ApiError>({
+  useInfiniteQuery<TrustedAccount[], ApiError, InfiniteData<TrustedAccount[]>, typeof portalKeys.accounts, TrustedAccount | null>({
     queryKey: portalKeys.accounts,
-    queryFn: ({ signal }) => trustedContactApi.accounts(signal),
+    queryFn: ({ signal, pageParam }) => trustedContactApi.accounts(signal, pageParam),
+    initialPageParam: null,
+    getNextPageParam: (last) =>
+      last.length < TRUSTED_ACCOUNTS_PAGE_SIZE ? undefined : last[last.length - 1],
+  });
+
+/** One account of the signed-in contact's own (404 for anyone else's); not looked up in the paged list. */
+export const useTrustedAccount = (trustedContactId: string) =>
+  useQuery<TrustedAccount, ApiError>({
+    queryKey: portalKeys.account(trustedContactId),
+    queryFn: ({ signal }) => trustedContactApi.account(trustedContactId, signal),
   });
 
 export const useCaseStatus = (trustedContactId: string) =>
