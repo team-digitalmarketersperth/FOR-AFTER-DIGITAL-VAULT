@@ -349,6 +349,8 @@ model TrustedContact {
   @@index([ownerUserId])
   // Trusted Contact OTP eligibility and account lookup by signed-in email.
   @@index([email])
+  // The same after SMS sign-in (by mobile).
+  @@index([mobile])
 }
 
 // Stored states only. EXPIRED is not stored: a PENDING row past expiresAt.

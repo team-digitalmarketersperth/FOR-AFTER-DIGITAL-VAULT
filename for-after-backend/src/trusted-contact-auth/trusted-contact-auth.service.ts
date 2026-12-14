@@ -92,10 +92,12 @@ export class TrustedContactAuthService extends OtpAuthService {
   protected async hasAccess(
     principal: TrustedContactPrincipal,
   ): Promise<boolean> {
-    const rows = await this.prisma.trustedContact.findMany({
-      where: activeRelationship(principal),
+    // Existence only: one indexed row, however many Customers name this person. `declinedAt: null` is declinedRole()
+    // in SQL (the spec pins the two together).
+    const row = await this.prisma.trustedContact.findFirst({
+      where: { ...activeRelationship(principal), declinedAt: null },
       select: relationshipAuthority,
     });
-    return rows.some((row) => !declinedRole(row));
+    return !!row && !declinedRole(row);
   }
 }
