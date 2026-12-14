@@ -52,6 +52,10 @@ const RELEASE_WORKER_SUITES = [
 const EXCLUSIVE_SUITES = [
   'test/revision-fence-cutover.e2e-spec.ts',
   'test/announcement-audience.e2e-spec.ts',
+  // BillingService.reconcileAccounts claims every billing account in the database.
+  'test/stripe-reconciliation.e2e-spec.ts',
+  // Holds the database-wide backup fence: any suite purging bucket rows meanwhile would see its deletes deferred.
+  'test/backup-fence.e2e-spec.ts',
 ];
 
 export default defineConfig({

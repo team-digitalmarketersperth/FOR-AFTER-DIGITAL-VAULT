@@ -437,6 +437,9 @@ function Records({ data, filters, nav }: { data: BillingPage; filters: BillingFi
                         {b.subscriptionReference}
                       </span>
                     )}
+                    {b.syncFailingSince && (
+                      <span className="text-xs text-warning">Stripe check failing since {formatTimestamp(b.syncFailingSince)}</span>
+                    )}
                     {b.additionalSubscriptionReferences?.length > 0 && (
                       <span className="text-xs break-all text-warning">
                         Also live (may be charged twice): <span className="font-mono">{b.additionalSubscriptionReferences.join(', ')}</span>

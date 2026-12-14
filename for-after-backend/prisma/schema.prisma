@@ -1576,10 +1576,17 @@ model BillingAccount {
   // sync. Non-empty = an admin alert: they may be charging. Never cancelled or refunded automatically.
   additionalSubscriptionIds String[]  @default([])
   syncedAt             DateTime?
+  // Periodic reconciliation (BillingService.reconcileAccounts): last successful re-read from Stripe; a claim lease (also
+  // the retry backoff after a failure); and, while reads keep failing, since when and how often (shown to admins).
+  reconciledAt          DateTime?
+  reconcileClaimedUntil DateTime?
+  reconcileFailingSince DateTime?
+  reconcileFailures     Int       @default(0)
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 
   @@index([subscriptionStatus, currentPeriodEnd])
+  @@index([reconciledAt])
 }
 
 // Readiness S2-001: one purchase attempt per Checkout. At most one PENDING or OPEN per account, enforced by the partial
