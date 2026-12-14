@@ -44,6 +44,8 @@ export interface DeathReconcileResult {
  *  - VERIFIED cases whose death-trigger activation is missing or incomplete.
  * Message release jobs stay in the Step 12 message-release queue.
  */
+export const DEATH_RECONCILE_BATCH = 200;
+
 @Injectable()
 export class DeathVerificationQueue implements OnModuleDestroy {
   private readonly logger = new Logger(DeathVerificationQueue.name);
@@ -101,73 +103,87 @@ export class DeathVerificationQueue implements OnModuleDestroy {
 
   private async run(now: Date): Promise<DeathReconcileResult> {
     const result = { notices: 0, safeguards: 0, activations: 0, failed: 0 };
-    let cases: {
-      id: string;
-      status: Status;
-      safeguardEndsAt: Date | null;
-    }[];
-    try {
-      // ponytail: unpaginated; open death cases are few. Page by openedAt if not.
-      cases = await this.prisma.deathVerificationCase.findMany({
-        where: {
-          OR: [
-            {
-              status: Status.PENDING_VERIFICATION,
-              safetyNoticeSentAt: null,
-              reports: { some: {} },
-            },
-            { status: Status.SAFEGUARD_ACTIVE },
-            {
-              status: Status.VERIFIED,
-              OR: [
-                { deathTriggersActivatedAt: null },
-                {
-                  owner: {
-                    messages: {
-                      some: {
-                        status: MessageStatus.SCHEDULED,
-                        deletedAt: null,
-                        deathActivation: { is: null },
-                        schedule: { triggerType: { in: DEATH_TRIGGERS } },
-                      },
-                    },
-                  },
-                },
-              ],
-            },
-          ],
-        },
-        select: { id: true, status: true, safeguardEndsAt: true },
-      });
-    } catch (err) {
-      this.logger.error(`death_reconciliation_error (code: ${errorCode(err)})`);
-      return result;
-    }
-
-    for (const kase of cases) {
+    // Keyset batches by id: bounded reads, but every eligible case is still processed in this run (never capped).
+    // A case that leaves the set while processed is simply not read again; one that joins behind the cursor waits for
+    // the next run.
+    let after: string | undefined;
+    for (;;) {
+      let cases: {
+        id: string;
+        status: Status;
+        safeguardEndsAt: Date | null;
+      }[];
       try {
-        if (kase.status === Status.PENDING_VERIFICATION) {
-          if (await this.startSafeguard(kase.id, now)) result.notices++;
-        } else if (kase.status === Status.SAFEGUARD_ACTIVE) {
-          if (kase.safeguardEndsAt && kase.safeguardEndsAt <= now) {
-            await this.workflow.elapseSafeguard(kase.id, now);
-          } else if (kase.safeguardEndsAt) {
-            await this.ensureSafeguardJob(kase.id, kase.safeguardEndsAt, now);
-          }
-          result.safeguards++;
-        } else {
-          await this.activate(kase.id);
-          result.activations++;
-        }
+        cases = await this.prisma.deathVerificationCase.findMany({
+          where: {
+            AND: [
+              {
+                OR: [
+                  {
+                    status: Status.PENDING_VERIFICATION,
+                    safetyNoticeSentAt: null,
+                    reports: { some: {} },
+                  },
+                  { status: Status.SAFEGUARD_ACTIVE },
+                  {
+                    status: Status.VERIFIED,
+                    OR: [
+                      { deathTriggersActivatedAt: null },
+                      {
+                        owner: {
+                          messages: {
+                            some: {
+                              status: MessageStatus.SCHEDULED,
+                              deletedAt: null,
+                              deathActivation: { is: null },
+                              schedule: { triggerType: { in: DEATH_TRIGGERS } },
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+              after ? { id: { gt: after } } : {},
+            ],
+          },
+          orderBy: { id: 'asc' },
+          take: DEATH_RECONCILE_BATCH,
+          select: { id: true, status: true, safeguardEndsAt: true },
+        });
       } catch (err) {
-        // One failure never stops the rest; PostgreSQL stays authoritative.
-        result.failed++;
-        this.logger.warn(
-          `death_reconciliation_error case ${kase.id} (code: ${errorCode(err)})`,
-        );
+        this.logger.error(`death_reconciliation_error (code: ${errorCode(err)})`);
+        return result;
       }
+
+      for (const kase of cases) {
+        try {
+          if (kase.status === Status.PENDING_VERIFICATION) {
+            if (await this.startSafeguard(kase.id, now)) result.notices++;
+          } else if (kase.status === Status.SAFEGUARD_ACTIVE) {
+            if (kase.safeguardEndsAt && kase.safeguardEndsAt <= now) {
+              await this.workflow.elapseSafeguard(kase.id, now);
+            } else if (kase.safeguardEndsAt) {
+              await this.ensureSafeguardJob(kase.id, kase.safeguardEndsAt, now);
+            }
+            result.safeguards++;
+          } else {
+            await this.activate(kase.id);
+            result.activations++;
+          }
+        } catch (err) {
+          // One failure never stops the rest; PostgreSQL stays authoritative.
+          result.failed++;
+          this.logger.warn(
+            `death_reconciliation_error case ${kase.id} (code: ${errorCode(err)})`,
+          );
+        }
+      }
+
+      if (cases.length < DEATH_RECONCILE_BATCH) return result;
+      after = cases[cases.length - 1].id;
     }
-    return result;
   }
 
   // True if the safeguard started (notice sent).
