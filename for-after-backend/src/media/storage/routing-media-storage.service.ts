@@ -74,11 +74,11 @@ export class RoutingMediaStorage extends MediaStorage {
     return this.active()!.verifyUpload(key, providerFileId);
   }
 
-  readStart(ref: StoredRef, bytes: number) {
+  async readStart(ref: StoredRef, bytes: number) {
     return this.for(ref.storageProvider).readStart(ref, bytes);
   }
 
-  openRead(ref: StoredRef, signal: AbortSignal) {
+  async openRead(ref: StoredRef, signal: AbortSignal) {
     return this.for(ref.storageProvider).openRead(ref, signal);
   }
 
@@ -110,11 +110,11 @@ export class RoutingMediaStorage extends MediaStorage {
     );
   }
 
-  createAccessUrl(ref: StoredRef, ttlSeconds: number) {
+  async createAccessUrl(ref: StoredRef, ttlSeconds: number) {
     return this.for(ref.storageProvider).createAccessUrl(ref, ttlSeconds);
   }
 
-  deleteObject(ref: StoredRef) {
+  async deleteObject(ref: StoredRef) {
     return this.for(ref.storageProvider).deleteObject(ref);
   }
 }

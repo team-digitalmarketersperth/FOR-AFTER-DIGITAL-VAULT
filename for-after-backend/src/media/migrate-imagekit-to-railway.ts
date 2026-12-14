@@ -90,7 +90,7 @@ export async function migrateImageKitToRailway(
   apply: boolean,
   logger = new Logger('ImageKitToRailway'),
 ) {
-  const total = { candidates: 0, bytes: 0, migrated: 0, failed: 0, excluded: 0, sourceMissing: 0 };
+  const total = { candidates: 0, bytes: 0, migrated: 0, failed: 0, excluded: 0, unpurged: 0, sourceMissing: 0 };
   for (const table of MEDIA_TABLES) {
     const delegate = prisma[table] as unknown as Delegate;
     const live = { storageProvider: MediaStorageProvider.IMAGEKIT };
@@ -106,8 +106,13 @@ export async function migrateImageKitToRailway(
     const bytes = rows.reduce((s, r) => s + r.sizeBytes, 0);
     total.candidates += rows.length;
     total.bytes += bytes;
+    // Excluded rows whose ImageKit file cleanup has not yet removed: ImageKit is still needed for them.
+    const unpurged = await delegate.count({
+      where: { ...live, storageDeletedAt: null, NOT: { status: MediaAssetStatus.READY, deletedAt: null } },
+    });
     total.excluded += excluded;
-    logger.log(`table ${table} candidates ${rows.length} bytes ${bytes} excluded ${excluded}`);
+    total.unpurged += unpurged;
+    logger.log(`table ${table} candidates ${rows.length} bytes ${bytes} excluded ${excluded} unpurged ${unpurged}`);
     for (const row of rows) {
       const ctx = `${table} ${row.id}`;
       try {
@@ -132,7 +137,7 @@ export async function migrateImageKitToRailway(
   }
   logger.log(
     `migration_${apply ? 'done' : 'dry_run'} candidates ${total.candidates} bytes ${total.bytes} ` +
-      `migrated ${total.migrated} failed ${total.failed} excluded ${total.excluded} source_missing ${total.sourceMissing}`,
+      `migrated ${total.migrated} failed ${total.failed} excluded ${total.excluded} unpurged ${total.unpurged} source_missing ${total.sourceMissing}`,
   );
   return total;
 }

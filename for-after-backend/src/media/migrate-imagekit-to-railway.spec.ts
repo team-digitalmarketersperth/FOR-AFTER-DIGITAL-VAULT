@@ -73,7 +73,7 @@ describe('migrateImageKitToRailway', () => {
   it('dry run: counts and checks sources, writes nothing', async () => {
     const t = setup();
     const result = await t.run(false);
-    expect(result).toMatchObject({ candidates: 1, bytes: jpeg.length, migrated: 0, excluded: 12, sourceMissing: 0 });
+    expect(result).toMatchObject({ candidates: 1, bytes: jpeg.length, migrated: 0, excluded: 12, unpurged: 12, sourceMissing: 0 });
     expect(t.storage.dest.putObject).not.toHaveBeenCalled();
     expect(t.prisma.$transaction).not.toHaveBeenCalled();
   });
