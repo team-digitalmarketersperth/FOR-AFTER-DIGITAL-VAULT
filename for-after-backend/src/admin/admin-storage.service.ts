@@ -49,7 +49,7 @@ type Row = {
   ownerUserId: string | null;
   status: 'PENDING_UPLOAD' | 'READY' | 'FAILED';
   sizeBytes: number;
-  provider: 'IMAGEKIT' | 'B2';
+  provider: 'IMAGEKIT' | 'B2' | 'RAILWAY';
   createdAt: Date;
   updatedAt: Date;
   uploadedAt: Date | null;

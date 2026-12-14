@@ -139,6 +139,7 @@ export class MessageSnapshotService {
             create: copies.map(({ row }, i) => ({
               ...row,
               ownerUserId,
+              storageProvider: this.storage.uploadProvider,
               createdAt: new Date(now + i),
             })),
           },

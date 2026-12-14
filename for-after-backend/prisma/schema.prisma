@@ -939,12 +939,37 @@ enum MediaAssetStatus {
   FAILED
 }
 
-// Where a media file's bytes live. New uploads always go to IMAGEKIT (Phase 12);
-// B2 rows were uploaded before the move and stay readable through the legacy
-// adapter. storageKey is the provider path either way, never reinterpreted.
+// Where a media file's bytes live. New uploads go to MEDIA_STORAGE_PROVIDER
+// (IMAGEKIT since Phase 12; RAILWAY, a private Railway Storage Bucket, after the
+// 2026-12 move). B2 and IMAGEKIT rows stay readable through their adapters.
+// storageKey is the provider path either way, never reinterpreted, and a
+// providerFileId is only meaningful to the provider that issued it.
 enum MediaStorageProvider {
   B2
   IMAGEKIT
+  RAILWAY
+}
+
+// One file copied to the Railway bucket by the ImageKit migration: the source
+// reference it replaced (enough to switch the row back), and the integrity
+// evidence. Written in the same transaction as the row switch. The source file
+// is kept; it is deleted with the row (customer delete) or by a reviewed
+// decommission, never by the migration.
+model MediaStorageMigration {
+  id              String               @id @default(uuid()) @db.Uuid
+  mediaTable      String
+  mediaId         String               @db.Uuid
+  sourceProvider  MediaStorageProvider
+  sourceKey       String
+  sourceFileId    String?
+  destProvider    MediaStorageProvider
+  destKey         String
+  sizeBytes       Int
+  sha256          String
+  migratedAt      DateTime             @default(now())
+  sourceDeletedAt DateTime?
+
+  @@unique([mediaTable, mediaId])
 }
 
 // A file attached to a draft Message. The bytes live with a private media

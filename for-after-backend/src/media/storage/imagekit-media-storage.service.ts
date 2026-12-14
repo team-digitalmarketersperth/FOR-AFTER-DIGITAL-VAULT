@@ -31,6 +31,10 @@ const REQUIRED = [
 ] as const;
 
 /** ImageKit Upload API V2: every parameter is fixed by the signed JWT. */
+/** Whether ImageKit's settings are present (its rows can be read). */
+export const imageKitConfigured = (config: ConfigService) =>
+  REQUIRED.every((key) => config.get<string>(key)?.trim());
+
 export const IMAGEKIT_UPLOAD_URL =
   'https://upload.imagekit.io/api/v2/files/upload';
 // ImageKit refuses a token living longer than an hour.

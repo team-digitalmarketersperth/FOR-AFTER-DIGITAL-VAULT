@@ -28,16 +28,24 @@ export type StoredRef = {
  * to `url`. Every field is part of a server-made signature, so the browser can
  * change none of them (path, privacy, size check).
  */
-export type UploadTarget = { url: string; fields: Record<string, string> };
+export type UploadTarget = {
+  url: string;
+  fields: Record<string, string>;
+  /** The id complete() sends when the provider's response has none (a bucket POST). */
+  fileId?: string;
+};
 
 /**
  * Provider-neutral media storage used by every media service. Also the DI
- * token: MediaModule binds it to ImageKitMediaStorage, tests bind a fake.
+ * token: MediaModule binds it to RoutingMediaStorage, tests bind a fake.
  * New uploads always go to the active provider; reads and deletes follow the
  * row's storageProvider. Implementations must never let credentials, signed
  * URLs or raw provider errors escape (throw a sanitized error instead).
  */
 export abstract class MediaStorage {
+  /** Where new uploads and copies go; stored on each new row. Absent: the column default (IMAGEKIT). */
+  readonly uploadProvider?: MediaStorageProvider;
+
   /** Signed direct-upload instructions for exactly this key, type and size. */
   abstract createUpload(
     key: string,

@@ -276,7 +276,8 @@ export const checkUpload = async (
   if (!stored) return { status: 'missing' };
   const ref = {
     storageKey: row.storageKey,
-    storageProvider: MediaStorageProvider.IMAGEKIT,
+    // Where verifyUpload looked: the active provider (rows are created with it).
+    storageProvider: storage.uploadProvider ?? MediaStorageProvider.IMAGEKIT,
     providerFileId: stored.providerFileId ?? providerFileId,
   };
   if (!matchesUpload(stored, row)) return { status: 'mismatch', ref };
@@ -378,6 +379,7 @@ export class MediaService {
           messageId,
           kind: dto.kind,
           storageKey,
+          storageProvider: this.storage.uploadProvider,
           originalFileName: dto.originalFileName,
           mimeType: dto.mimeType,
           sizeBytes: dto.sizeBytes,

@@ -108,6 +108,7 @@ export class MemoryVaultMediaService {
           memoryVaultItemId: itemId,
           kind: dto.kind,
           storageKey,
+          storageProvider: this.storage.uploadProvider,
           originalFileName: dto.originalFileName,
           mimeType: dto.mimeType,
           sizeBytes: dto.sizeBytes,

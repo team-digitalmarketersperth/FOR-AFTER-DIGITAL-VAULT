@@ -30,6 +30,10 @@ const setup = (env: Record<string, string> = {}) => {
     recipientPhoto: table(),
     myStoryMediaAsset: table(),
     myWishMediaAsset: table(),
+    mediaStorageMigration: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      update: vi.fn(),
+    },
   };
   const storage = { deleteObject: vi.fn().mockResolvedValue(undefined) };
   const cleanup = new MediaCleanup(
@@ -235,6 +239,27 @@ describe('MediaCleanup', () => {
     });
   });
 
+  it('purge: a bucket row moved from ImageKit takes its kept ImageKit source with it, once', async () => {
+    const { prisma, storage, cleanup } = setup();
+    const moved = row({ storageProvider: 'RAILWAY', providerFileId: 'etag' });
+    prisma.mediaStorageMigration.findUnique.mockResolvedValueOnce({
+      id: 'l1',
+      sourceKey: moved.storageKey,
+      sourceProvider: 'IMAGEKIT',
+      sourceFileId: 'ik1',
+      sourceDeletedAt: null,
+    });
+    expect(await cleanup.purge('mediaAsset', [moved], NOW)).toEqual({ purged: 1, failed: 0, deferred: 0 });
+    expect(storage.deleteObject.mock.calls).toEqual([
+      [moved],
+      [{ storageKey: moved.storageKey, storageProvider: 'IMAGEKIT', providerFileId: 'ik1' }],
+    ]);
+    expect(prisma.mediaStorageMigration.update).toHaveBeenCalledWith({
+      where: { id: 'l1' },
+      data: { sourceDeletedAt: NOW },
+    });
+  });
+
   it('purge: a legacy B2 row is deleted when its owner asked (B2 keys are never reinterpreted)', async () => {
     const { storage, cleanup } = setup();
     const legacy = row({
@@ -242,11 +267,11 @@ describe('MediaCleanup', () => {
       providerFileId: null,
       storageKey: 'users/u/a.jpg',
     });
-    await cleanup.purge('mediaAsset', [legacy], NOW);
+    expect(await cleanup.purge('mediaAsset', [legacy], NOW)).toEqual({ purged: 1, failed: 0, deferred: 0 });
     expect(storage.deleteObject.mock.calls).toEqual([[legacy]]);
   });
 
-  it('reconcile: retires abandoned uploads no scan holds, then retries settled ImageKit leftovers only, bounded', async () => {
+  it('reconcile: retires abandoned uploads no scan holds, then retries settled ImageKit and bucket leftovers (never B2), bounded', async () => {
     const { prisma, storage, cleanup } = setup();
     prisma.memoryVaultMediaAsset.findMany.mockResolvedValue([
       row({ id: 'm1' }),
@@ -256,7 +281,7 @@ describe('MediaCleanup', () => {
       failed: 0,
       deferred: 0,
     });
-    for (const table of Object.values(prisma)) {
+    for (const table of [prisma.mediaAsset, prisma.memoryVaultMediaAsset, prisma.recipientPhoto, prisma.myStoryMediaAsset, prisma.myWishMediaAsset]) {
       expect(table.updateMany.mock.calls[0][0]).toEqual({
         where: {
           status: 'PENDING_UPLOAD',
@@ -270,7 +295,7 @@ describe('MediaCleanup', () => {
       });
       const query = table.findMany.mock.calls[0][0];
       expect(query.where).toEqual({
-        storageProvider: 'IMAGEKIT',
+        storageProvider: { not: 'B2' },
         storageDeletedAt: null,
         createdAt: { lt: minutesAgo(70) },
         OR: [{ deletedAt: { not: null } }, { status: 'FAILED' }],

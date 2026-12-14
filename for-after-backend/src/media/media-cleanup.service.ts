@@ -219,6 +219,9 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
       try {
         if (!imageKit) {
           await this.storage.deleteObject(row);
+          if (row.storageProvider === MediaStorageProvider.RAILWAY) {
+            await this.deleteMigratedSource(table, row.id, now);
+          }
         } else {
           // The known file goes at once (privacy); a lookup by path waits for
           // settling, as the list API lags behind uploads by a few seconds.
@@ -250,6 +253,30 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
     return result;
   }
 
+  /**
+   * A row moved to the bucket by the ImageKit migration still has its source
+   * file there (kept for rollback). Deleting the row deletes that copy too.
+   */
+  private async deleteMigratedSource(
+    table: MediaTable,
+    mediaId: string,
+    now: Date,
+  ) {
+    const source = await this.prisma.mediaStorageMigration.findUnique({
+      where: { mediaTable_mediaId: { mediaTable: table, mediaId } },
+    });
+    if (!source || source.sourceDeletedAt) return;
+    await this.storage.deleteObject({
+      storageKey: source.sourceKey,
+      storageProvider: source.sourceProvider,
+      providerFileId: source.sourceFileId,
+    });
+    await this.prisma.mediaStorageMigration.update({
+      where: { id: source.id },
+      data: { sourceDeletedAt: now },
+    });
+  }
+
   // One run at a time per instance; a call during a run joins it.
   reconcile(now = new Date()) {
     this.running ??= this.run(now).finally(() => (this.running = undefined));
@@ -277,7 +304,8 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
         // Bounded: the next run continues where this one stopped.
         const rows = await this.table(name).findMany({
           where: {
-            storageProvider: MediaStorageProvider.IMAGEKIT,
+            // Bucket rows too; legacy B2 files are never deleted automatically.
+            storageProvider: { not: MediaStorageProvider.B2 },
             storageDeletedAt: null,
             createdAt: { lt: ago(this.settleMs) },
             OR: [
