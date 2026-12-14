@@ -44,6 +44,15 @@ export function AutosaveStatus({ editor }: { editor: DraftEditor<DraftPayload> }
       </p>
     );
   }
+  if (status === 'expired') {
+    return (
+      <p role="alert" className="text-sm text-foreground-secondary">
+        <strong className="font-medium">Not saved to your account.</strong> Your session ended. Your words stay on this
+        page, and where your browser allows, this tab keeps a temporary copy for this account. Sign in again to review
+        and save them.
+      </p>
+    );
+  }
   if (status === 'error') {
     return (
       <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">

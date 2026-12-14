@@ -1,18 +1,19 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCurrentUser } from '@/hooks/use-auth';
 import { type Draft, type DraftPayload, type DraftType, draftsApi } from '@/lib/api/drafts';
 import { dropLocalDraft, type LocalDraft, localDraftKey, readLocalDraft, writeLocalDraft } from '@/lib/local-drafts';
 import { isApiError, type ApiError } from '@/lib/api/errors';
-import { queryKeys } from '@/lib/query/query-client';
+import { queryKeys, type SessionEnded } from '@/lib/query/query-client';
 
 /** After the last change; one request per pause, never per keystroke. */
 export const AUTOSAVE_DELAY_MS = 2500;
 
 // 'plan': the API refused the autosave (402, e.g. the trial ended); retrying can't help until a plan is active.
-export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'plan';
+// 'expired': the session ended (401); retrying can't help until the same account signs in again.
+export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'plan' | 'expired';
 
 export type DraftEditor<P extends DraftPayload> = {
   /**
@@ -84,11 +85,27 @@ export function useDraftEditor<P extends DraftPayload>({
     setLocal({ key: localKey, draft: same ? null : kept });
   }
   const serverOffer = recovery.data ? (recovery.data as Draft<P>) : null;
+  // The tab copy is offered over a server draft only when it is newer and different: the words typed after the
+  // session ended (autosave refused) exist nowhere else.
+  const kept = local?.draft;
+  const keptNewer =
+    !!kept &&
+    (!serverOffer ||
+      (kept.updatedAt > serverOffer.updatedAt && JSON.stringify(kept.payload) !== JSON.stringify(serverOffer.payload)));
   const localOffer =
-    !serverOffer && recovery.isFetched && local?.draft
-      ? { key: draftKey ?? '', payload: local.draft.payload, baseRevision, currentRevision: baseRevision, conflict: false, updatedAt: local.draft.updatedAt, local: true }
+    recovery.isFetched && kept && keptNewer
+      ? {
+          key: serverOffer?.key ?? draftKey ?? '',
+          payload: kept.payload,
+          baseRevision: kept.baseRevision ?? baseRevision,
+          currentRevision: baseRevision,
+          // Typed over an older saved version: shown, never restored over the newer save.
+          conflict: kept.baseRevision !== undefined && kept.baseRevision !== baseRevision,
+          updatedAt: kept.updatedAt,
+          local: true,
+        }
       : null;
-  const offer: DraftEditor<P>['offer'] = resolved ? null : (serverOffer ?? localOffer);
+  const offer: DraftEditor<P>['offer'] = resolved ? null : (localOffer ?? serverOffer);
   // A failed lookup must not block writing: autosave goes ahead.
   const ready = recovery.isError || (recovery.isSuccess && !offer);
 
@@ -131,7 +148,13 @@ export function useDraftEditor<P extends DraftPayload>({
         setSavedAt(new Date());
         setStatus('saved');
       } catch (err) {
-        setStatus(isApiError(err) && err.kind === 'plan_required' ? 'plan' : 'error');
+        setStatus(
+          isApiError(err) && err.kind === 'plan_required'
+            ? 'plan'
+            : isApiError(err) && err.kind === 'unauthenticated'
+              ? 'expired'
+              : 'error',
+        );
       } finally {
         busy.current = false;
         if (again.current) {
@@ -143,14 +166,31 @@ export function useDraftEditor<P extends DraftPayload>({
     [type, baseRevision],
   );
 
-  // Stops after a plan refusal: no retry loop; the text stays in the editor, and (Step 7) in this tab only.
-  const enabled = active && ready && status !== 'plan';
-  const keepLocal = status === 'plan' && !!localKey && json !== savedJson;
+  // Stops after a plan refusal or an ended session: no retry loop; the text stays in the editor and in this tab only.
+  const enabled = active && ready && status !== 'plan' && status !== 'expired';
+  const keepLocal = (status === 'plan' || status === 'expired') && !!localKey && json !== savedJson;
   useEffect(() => {
-    if (!keepLocal || !localKey) return;
-    const timer = setTimeout(() => writeLocalDraft(localKey, JSON.parse(json)), 500);
-    return () => clearTimeout(timer);
-  }, [keepLocal, localKey, json]);
+    // Written at once, not debounced: a redirect can unmount the editor at any moment.
+    if (keepLocal && localKey) writeLocalDraft(localKey, JSON.parse(json), baseRevision);
+  }, [keepLocal, localKey, json, baseRevision]);
+  // However the session ended (an autosave, the explicit Save or any other request answered 401), the words still
+  // open here exist nowhere else: when this account's key goes away because its session ended, keep them for its
+  // re-sign-in. A sign-out sets no sessionEnded, so it keeps nothing (local-drafts: sign-out removes every copy).
+  const qc = useQueryClient();
+  const open = useRef({ json, savedJson, submitted, baseRevision });
+  useEffect(() => {
+    open.current = { json, savedJson, submitted, baseRevision };
+  }, [json, savedJson, submitted, baseRevision]);
+  useEffect(() => {
+    if (!localKey || !userId) return;
+    return () => {
+      const ended = qc.getQueryData<SessionEnded>(queryKeys.sessionEnded);
+      const o = open.current;
+      if (ended?.userId === userId && !qc.getQueryData(queryKeys.me) && !o.submitted && o.json !== o.savedJson) {
+        writeLocalDraft(localKey, JSON.parse(o.json), o.baseRevision);
+      }
+    };
+  }, [qc, localKey, userId]);
   // The server holds these words now (an autosave, the item itself, or the explicit Save): the tab copy goes.
   // Only real evidence that the server holds these words removes the tab copy: a successful autosave or the explicit
   // Save. (Not "the form equals the saved text": that is also true for a moment on every page load, before the copy is
@@ -190,6 +230,9 @@ export function useDraftEditor<P extends DraftPayload>({
       if (!d.local) {
         key.current = d.key;
         setStored(JSON.stringify(values));
+      } else if (serverOffer) {
+        // The tab copy replaces the older server draft: later autosaves update that draft instead of adding another.
+        key.current = serverOffer.key;
       }
       setResolved(true);
       return values;
@@ -197,6 +240,8 @@ export function useDraftEditor<P extends DraftPayload>({
     discard: async () => {
       if (offer!.local) {
         if (localKey) dropLocalDraft(localKey);
+        // The older server draft of the same edit goes too: Discard means neither version.
+        if (serverOffer) await draftsApi.discard(type, serverOffer.key);
       } else {
         await draftsApi.discard(type, offer!.key);
       }
