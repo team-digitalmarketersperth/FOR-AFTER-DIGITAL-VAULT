@@ -34,6 +34,8 @@ const setup = (env: Record<string, string> = {}) => {
       findUnique: vi.fn().mockResolvedValue(null),
       update: vi.fn(),
     },
+    // The backup's deletion fence: free unless a test says otherwise.
+    $queryRaw: vi.fn().mockResolvedValue([{ ok: true }]),
   };
   const storage = { deleteObject: vi.fn().mockResolvedValue(undefined) };
   const cleanup = new MediaCleanup(
@@ -258,6 +260,32 @@ describe('MediaCleanup', () => {
       where: { id: 'l1' },
       data: { sourceDeletedAt: NOW },
     });
+  });
+
+  it('purge: while a backup holds the fence, bucket files stay (deferred, unmarked); other providers proceed', async () => {
+    const { prisma, storage, cleanup } = setup();
+    prisma.$queryRaw.mockResolvedValueOnce([{ ok: false }]);
+    const bucket = row({ id: 'b1', storageProvider: 'RAILWAY', providerFileId: 'etag' });
+    expect(await cleanup.purge('mediaAsset', [bucket, row()], NOW)).toEqual({ purged: 1, failed: 0, deferred: 1 });
+    expect(storage.deleteObject.mock.calls.map(([r]) => r.storageProvider)).toEqual(['IMAGEKIT', 'IMAGEKIT']);
+    expect(prisma.mediaAsset.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'b1', storageDeletedAt: null } }));
+    // Fence released: the next purge (reconcile) deletes it.
+    expect(await cleanup.purge('mediaAsset', [bucket], NOW)).toEqual({ purged: 1, failed: 0, deferred: 0 });
+    expect(storage.deleteObject).toHaveBeenLastCalledWith(bucket);
+  });
+
+  it('purge: an unreadable fence defers bucket deletes, never deletes blind', async () => {
+    const { prisma, storage, cleanup } = setup();
+    prisma.$queryRaw.mockRejectedValueOnce(new Error('db down'));
+    const bucket = row({ storageProvider: 'RAILWAY', providerFileId: 'etag' });
+    expect(await cleanup.purge('mediaAsset', [bucket], NOW)).toEqual({ purged: 0, failed: 0, deferred: 1 });
+    expect(storage.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('purge: no bucket rows, no fence query', async () => {
+    const { prisma, cleanup } = setup();
+    await cleanup.purge('mediaAsset', [row()], NOW);
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('purge: a legacy B2 row is deleted when its owner asked (B2 keys are never reinterpreted)', async () => {

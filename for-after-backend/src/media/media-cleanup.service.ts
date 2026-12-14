@@ -64,6 +64,8 @@ export const SCAN_MARGIN_MS = 10 * MINUTE;
 // reserves its declared size; the browser removes a failed upload at once.
 export const COMPLETION_WINDOW_MS = 24 * 60 * MINUTE;
 const BATCH = 100;
+// Shared with scripts/ops/vault-backup.mjs (BACKUP_MEDIA_FENCE there): the backup's media deletion fence.
+export const BACKUP_MEDIA_FENCE = 7_046_150_001;
 
 export const UPLOAD_EXPIRED =
   'This upload expired before it was confirmed. Please upload the file again.';
@@ -213,7 +215,14 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
     now = new Date(),
   ): Promise<PurgeResult> {
     const result: PurgeResult = { purged: 0, failed: 0, deferred: 0 };
+    const fenced =
+      rows.some((r) => r.storageProvider === MediaStorageProvider.RAILWAY) &&
+      !(await this.backupAllowsBucketDeletes());
     for (const [i, row] of rows.entries()) {
+      if (fenced && row.storageProvider === MediaStorageProvider.RAILWAY) {
+        result.deferred++; // unmarked: the next reconcile deletes it
+        continue;
+      }
       const imageKit = row.storageProvider === MediaStorageProvider.IMAGEKIT;
       const settled = now.getTime() - row.createdAt.getTime() >= this.settleMs;
       try {
@@ -251,6 +260,24 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
       }
     }
     return result;
+  }
+
+  /**
+   * scripts/ops/vault-backup.mjs holds this advisory lock (exclusive) from before its database snapshot until every
+   * bucket object that snapshot references is copied. Every row handed to purge is already non-live (its delete
+   * committed before the call), so a snapshot taken after this check never needs its file; one taken before it
+   * makes this check fail and the file stays until the backup ends. Checked, not held: nothing waits on the backup.
+   * A database error also defers (never delete what a running backup may still need).
+   */
+  private async backupAllowsBucketDeletes(): Promise<boolean> {
+    try {
+      const [row] = await this.prisma.$queryRaw<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock_shared(${BACKUP_MEDIA_FENCE}::bigint) AS ok`;
+      if (row?.ok) return true;
+      this.logger.log('media_cleanup_deferred_backup_running');
+    } catch {
+      this.logger.warn('media_cleanup_deferred_fence_unreadable');
+    }
+    return false;
   }
 
   /**
