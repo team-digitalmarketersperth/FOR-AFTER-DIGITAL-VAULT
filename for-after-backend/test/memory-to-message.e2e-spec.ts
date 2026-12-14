@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
+import { revisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MediaModule } from '../src/media/media.module.js';
@@ -25,6 +26,7 @@ import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage, fileStart } from './fake-media-storage.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 13B: a memory becomes an independent DRAFT Message, which then goes
 // through the normal Recipient assignment, schedule, release, grant and
@@ -170,7 +172,7 @@ describe('Memory → Message (e2e, Phase 13B)', () => {
       await request(app.getHttpServer())
         .post(api('/auth/register'))
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(customers[0]);
     john = await signIn(customers[1]);
@@ -358,7 +360,7 @@ describe('Memory → Message (e2e, Phase 13B)', () => {
       .expect(204);
     await lisa
       .patch(api(`/messages/${draft.body.id}`))
-      .send({ contentType: 'TEXT' })
+      .send({ baseRevision: await revisionOf(`/messages/${draft.body.id}`), contentType: 'TEXT' })
       .expect(200);
     await schedule(lisa, draft.body.id).expect(201);
     await lisa.delete(api(`/messages/${draft.body.id}/schedule`)).expect(204);
@@ -372,7 +374,7 @@ describe('Memory → Message (e2e, Phase 13B)', () => {
   it('editing or deleting the memory and its media never changes the message', async () => {
     await lisa
       .patch(api(`/memory-vault/${ids.memory}`))
-      .send({ textContent: 'Changed content', tags: [] })
+      .send({ baseRevision: await revisionOf(`/memory-vault/${ids.memory}`), textContent: 'Changed content', tags: [] })
       .expect(200);
     await lisa
       .delete(api(`/memory-vault/${ids.memory}/media/${ids.photo}`))

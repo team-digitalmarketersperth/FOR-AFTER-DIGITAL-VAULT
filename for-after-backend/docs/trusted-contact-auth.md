@@ -248,8 +248,8 @@ review or a recent login: none of that is read or returned. Changing the email r
 longer matches); removal drops the contact from the list; a replacement starts from its own state. No manual or
 admin override. Resend is the existing `POST /trusted-contacts/:id/invitation` (3/hour, 409 once accepted).
 
-**Unchanged by this:** who may sign in or report (§11) is still any active contact with that email, accepted or
-not. **Last confirmation:** none exists, so none is shown; the card shows "Invitation accepted {date}". No last
+**Who may sign in or report (§11)** is any active contact with that email or mobile, accepted or not, **except a
+decliner** (PROD-001 fix, 2026-11-26): see §11a. **Last confirmation:** none exists, so none is shown; the card shows "Invitation accepted {date}". No last
 login/active data exists either, and none is exposed. A periodic "are you still able to help?" confirmation is a
 possible future feature (needs a timestamp, reminder policy and threshold; not approved).
 
@@ -270,6 +270,31 @@ possible future feature (needs a timestamp, reminder policy and threshold; not a
 "Report / verify death" here means **reporting and confirming the claim**: the report opens (or joins) a case that then
 runs the same safety notice → safeguard → admin review. Only an admin's verification sets `VERIFIED`, `PASSED`,
 `verifiedDeathAt` and activates ON_DEATH / AFTER_DEATH releases ([death-verification.md](death-verification.md)).
+
+### 11a. A declined relationship authorizes nothing (PROD-001, 2026-11-26)
+
+`declinedRole()` (`trusted-contact-invitations.service.ts`) is the one rule: the relationship is declined when the
+**newest non-`CANCELLED` invitation sent to the contact's current email or mobile** is `DECLINED`. Such a row is
+dropped wherever `activeRelationship()` is used, re-read from PostgreSQL on every request:
+
+- OTP request (no code sent, same generic `202`), OTP verify (email and SMS: `401`, so a code issued before the
+  decline is dead), account list, every `/trusted-contact/accounts/:id/*` route (`404 Account not found.`, identical
+  to a foreign id), and inside the report transaction under the Customer row lock (a decline that commits after the
+  portal check still refuses the report: no case, report, audit row or job).
+- Confirmation sizing (`requiredConfirmationsFor`) uses the same rule, so a decliner never makes a new case need a
+  confirmation they cannot give.
+- Per relationship, not per person: someone listed by two Customers who declines one keeps the other, in the same
+  session. A session holds only the proven email/mobile, never a relationship, so nothing needs revoking.
+- Still eligible (documented V1 rule, unchanged): never invited (legacy, mobile-only), pending, expired, accepted.
+  The Customer's resend creates a new `PENDING` invitation and so asks again; a failed resend (`CANCELLED`) does not.
+  A changed email/mobile is a new nominee who has not declined.
+- Accept/decline (`respond`) now takes the same `User … FOR UPDATE` as send and death reports, so a decline is
+  ordered wholly before or after a report's eligibility check and sizing.
+
+**Open product questions (not changed):** (1) a report filed *before* the contact declined stays in the case and
+counts toward `receivedConfirmations`; (2) an open case's `requiredConfirmations` is not re-sized when a contact
+declines later (snapshot rule, [death-verification.md](death-verification.md)), so such a case may need an admin
+reject; (3) whether a resend alone (before the person answers) should restore access.
 
 ## 12. Deferred / not built
 

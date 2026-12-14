@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect } from 'react';
 import { toast } from 'sonner';
-import { StorageAmount, StorageBar, storageNotice } from '@/components/account/storage-usage';
+import { hasAllowance, StorageAmount, StorageBar, storageNotice } from '@/components/account/storage-usage';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { FilterChips } from '@/components/shared/form-field';
 import { Pager, SelectField, useFilterNav } from '@/components/shared/list-controls';
@@ -136,8 +136,12 @@ export function StorageManager({ filters }: { filters: StorageFilters }) {
                 </div>
                 <StorageBar usage={u} />
                 <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
-                  <Fact term="Used" value={`${u.percentage}%`} />
-                  <Fact term="Remaining" value={formatBytes(u.remainingBytes, decimalLimit(u.limitBytes))} />
+                  {hasAllowance(u) && (
+                    <>
+                      <Fact term="Used" value={`${u.percentage}%`} />
+                      <Fact term="Remaining" value={formatBytes(u.remainingBytes, decimalLimit(u.limitBytes))} />
+                    </>
+                  )}
                   {u.reservedBytes > 0 && <Fact term="Uploads in progress" value={formatBytes(u.reservedBytes, decimalLimit(u.limitBytes))} />}
                 </dl>
                 {notice && (

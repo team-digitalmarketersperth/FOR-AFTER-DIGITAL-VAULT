@@ -21,8 +21,10 @@ import {
   trustedContactSignInCode,
 } from '../email/email-templates.js';
 import { positiveInt } from '../media/media.service.js';
+import { transportSettings } from '../config/transport.js';
 import { maskMobile } from '../recipients/dto/create-recipient.dto.js';
 import type { RedisService } from '../redis/redis.service.js';
+import { refundInWindow, reserveInWindow } from '../redis/window-refund.js';
 import {
   SmsVerification,
   SmsVerificationError,
@@ -113,6 +115,13 @@ export const otpAuthSettings = (config: ConfigService, prefix: string) => ({
   ),
   ipRequestLimit: positiveInt(config, `${prefix}_OTP_IP_REQUEST_LIMIT`, 20),
   verifyIpLimit: positiveInt(config, `${prefix}_OTP_VERIFY_IP_LIMIT`, 30),
+  // PROD-005: wrong email codes per address across ALL its challenges. A code
+  // lives 10 minutes with 5 tries and an address may ask for 5 codes per 15
+  // minutes, so without these an attacker had about 2,400 guesses a day.
+  // Hourly: two challenges' worth of typos for a real person, so a lockout
+  // lasts an hour at most. Daily: a sustained attack gets 30 guesses a day.
+  verifyEmailHourlyLimit: positiveInt(config, `${prefix}_OTP_VERIFY_EMAIL_HOURLY_LIMIT`, 10),
+  verifyEmailDailyLimit: positiveInt(config, `${prefix}_OTP_VERIFY_EMAIL_DAILY_LIMIT`, 30),
   sessionTtl: positiveInt(config, `${prefix}_SESSION_TTL_SECONDS`, 604800),
 });
 
@@ -141,7 +150,7 @@ const ref = (challengeId: string) => challengeId.slice(0, 8);
 export abstract class OtpAuthService {
   protected readonly logger: Logger;
   private readonly pepper: string;
-  private readonly isProd: boolean;
+  private readonly secureCookies: boolean;
   private readonly keys: {
     challenge: (id: string) => string;
     session: (id: string) => string;
@@ -165,7 +174,7 @@ export abstract class OtpAuthService {
       );
     }
     this.pepper = pepper;
-    this.isProd = config.get<string>('NODE_ENV') === 'production';
+    this.secureCookies = transportSettings(config).secureCookies;
     this.settings = otpAuthSettings(config, prefix);
     this.keys = {
       challenge: (id) => `for_after:${kind}_otp:${id}`,
@@ -259,11 +268,22 @@ export abstract class OtpAuthService {
     // Expired/unknown: HINCRBY just created a stray key; remove it.
     if (!challenge.otpHash) throw await fail('unknown or expired', true);
     if (attempts > maxAttempts) throw await fail('attempts exhausted', true);
+    // PROD-005: reserve this comparison in the address's windows first, so
+    // concurrent verifies across challenges cannot exceed them. Same 429 for
+    // every address (codes are issued for unknown ones too). The challenge
+    // stays: it may still be used once the window ends, if not expired.
+    const budget = await this.reserveEmailVerify(challenge.email);
+    if (!budget.ok) {
+      this.logger.warn(`${kind}_otp_rate_limited verify-email ${maskEmail(challenge.email)}`);
+      throw new HttpException(TOO_MANY, HttpStatus.TOO_MANY_REQUESTS);
+    }
     const expected = Buffer.from(challenge.otpHash, 'hex');
     const actual = Buffer.from(this.hash(challengeId, code), 'hex');
     if (!timingSafeEqual(expected, actual)) {
       throw await fail('wrong code', attempts >= maxAttempts);
     }
+    // A right code is not a failure: give its reservation back.
+    await budget.release();
     // Single use: only the request that deletes the key may continue.
     if ((await this.redis.client.del(key)) !== 1) {
       throw await fail('already used', false);
@@ -392,11 +412,11 @@ export abstract class OtpAuthService {
     }
   }
 
-  /** Mirrors the Customer cookie: HttpOnly, Lax, Secure in production. */
+  /** Mirrors the Customer cookie: HttpOnly, Lax, Secure by the same rule (transportSettings). */
   cookieOptions(): CookieOptions {
     return {
       httpOnly: true,
-      secure: this.isProd,
+      secure: this.secureCookies,
       sameSite: 'lax',
       path: '/',
       // Unset on localhost (host-only cookie).
@@ -416,14 +436,52 @@ export abstract class OtpAuthService {
   }
 
   // Fixed window per key, shared by every API instance through Redis.
-  protected async overLimit(scope: string, id: string, limit: number) {
+  protected async overLimit(
+    scope: string,
+    id: string,
+    limit: number,
+    window = this.settings.requestWindow,
+  ) {
     const key = this.keys.rate(scope, id);
     const [count] = (await this.redis.client
       .multi()
       .incr(key)
-      .expire(key, this.settings.requestWindow, 'NX')
+      .expire(key, window, 'NX')
       .exec()) as unknown as [number];
     return count > limit;
+  }
+
+  /** PROD-005: one comparison in the address's hourly and daily windows; release() undoes it. */
+  private async reserveEmailVerify(email: string) {
+    const { verifyEmailHourlyLimit, verifyEmailDailyLimit } = this.settings;
+    const windows = [
+      ['verify-email-1h', 3600, verifyEmailHourlyLimit],
+      ['verify-email-24h', 86_400, verifyEmailDailyLimit],
+    ] as const;
+    const taken: { key: string; windowEndsAt: number }[] = [];
+    // Gives each reservation back, only to the window it was taken from (Readiness F: a window that ended and was
+    // re-created meanwhile is never decremented). A failed refund is logged and skipped: stricter, never looser.
+    const release = async () => {
+      for (const t of taken.splice(0)) {
+        await refundInWindow(this.redis.client, t.key, t.windowEndsAt).catch(() =>
+          this.logger.warn(`otp_refund_failed verify-email ${maskEmail(email)}`),
+        );
+      }
+    };
+    // Hourly first: a request it refuses compares nothing, so it never reaches
+    // the daily window, which therefore counts comparisons, not requests. A
+    // daily refusal gives its hourly reservation back for the same reason.
+    for (const [scope, seconds, limit] of windows) {
+      const key = this.keys.rate(scope, email);
+      const r = await reserveInWindow(this.redis.client, key, seconds);
+      if (r.count > limit) {
+        // This window's own over-limit count stays (as before); earlier windows get theirs back.
+        await release();
+        return { ok: false, release };
+      }
+      taken.push({ key, windowEndsAt: r.windowEndsAt });
+    }
+    return { ok: true, release };
   }
 }
 

@@ -40,7 +40,21 @@ export class StripeGateway {
     return this.client().customers.create({ metadata: { forAfterUserId: userId } }, { idempotencyKey: `customer-${userId}` });
   }
 
-  createCheckout(input: { customer: string; price: string; userId: string; successUrl: string; cancelUrl: string; idempotencyKey: string }) {
+  /**
+   * Readiness S2-001: one session per purchase attempt. The idempotency key is the attempt id and every parameter
+   * (expires_at included) comes from the stored attempt, so a replay after a timeout or restart returns the session
+   * Stripe already created (or creates it, if the first request never ran) instead of a second payable one.
+   */
+  createCheckout(input: {
+    customer: string;
+    price: string;
+    userId: string;
+    attemptId: string;
+    expiresAt: Date;
+    successUrl: string;
+    cancelUrl: string;
+    idempotencyKey: string;
+  }) {
     return this.client().checkout.sessions.create(
       {
         mode: 'subscription',
@@ -49,9 +63,22 @@ export class StripeGateway {
         line_items: [{ price: input.price, quantity: 1 }],
         success_url: input.successUrl,
         cancel_url: input.cancelUrl,
+        expires_at: Math.floor(input.expiresAt.getTime() / 1000),
+        metadata: { forAfterCheckoutAttemptId: input.attemptId },
+        // Approved 2026-12-14: AUD only. Session-scoped, so the account's Adaptive Pricing default is left alone.
+        adaptive_pricing: { enabled: false },
       },
       { idempotencyKey: input.idempotencyKey },
     );
+  }
+
+  retrieveCheckout(id: string) {
+    return this.client().checkout.sessions.retrieve(id);
+  }
+
+  /** Stripe refuses unless the session is open; afterwards it can no longer be completed. */
+  expireCheckout(id: string) {
+    return this.client().checkout.sessions.expire(id);
   }
 
   /** Updated Plans Step 6: Checkout only (never on an entitlement read). */
@@ -65,6 +92,11 @@ export class StripeGateway {
 
   retrieveSubscription(id: string) {
     return this.client().subscriptions.retrieve(id);
+  }
+
+  /** S2-002: the subscription's paid invoices, newest first. shortcut: newest 10, ample to reach the last renewal. */
+  async paidInvoices(subscription: string) {
+    return (await this.client().invoices.list({ subscription, status: 'paid', limit: 10 })).data;
   }
 
   /** Newest first, every status. shortcut: first 100 only, far more than one customer should ever hold. */

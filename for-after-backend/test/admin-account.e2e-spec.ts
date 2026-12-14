@@ -13,6 +13,7 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { RedisService } from '../src/redis/redis.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // Admin account settings (own profile, password, current-email verification,
 // security/session summary) over real HTTP, sessions, MFA and PostgreSQL. The
@@ -51,7 +52,7 @@ describe('Admin account settings (e2e)', () => {
     prisma = app.get(PrismaService);
     for (const [k, email] of Object.entries(people)) {
       await resetThrottle();
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
       ids[k] = (await prisma.user.findUniqueOrThrow({ where: { email } })).id;
     }
     await prisma.user.updateMany({ where: { id: { in: [ids.admin!, ids.root!, ids.other!, ids.cara!, ids.half!] } }, data: { emailVerifiedAt: new Date() } });

@@ -19,22 +19,26 @@ const contact = (id: string, firstName: string, invitations: unknown[], email: s
   id,
   firstName,
   email,
+  declinedAt: null,
   invitations,
 });
 
 const setup = ({
   drafts = 0,
+  noRecipients = 0,
   contacts = [] as ReturnType<typeof contact>[],
   birthdays = [] as { recipientId: string; recipient: { firstName: string } }[],
   level = 'NORMAL' as StorageUsage['level'],
   percentage = 10,
+  allowanceApplies = true,
 } = {}) => {
   const prisma = {
-    message: { count: vi.fn().mockResolvedValue(drafts) },
+    // First count: messages needing timing; second: scheduled messages with no live recipient (Readiness S2-005).
+    message: { count: vi.fn().mockResolvedValueOnce(drafts).mockResolvedValueOnce(noRecipients) },
     trustedContact: { findMany: vi.fn().mockResolvedValue(contacts) },
     messageRecipient: { findMany: vi.fn().mockResolvedValue(birthdays) },
   };
-  const quota = { usage: vi.fn().mockResolvedValue({ level, percentage }) };
+  const quota = { usage: vi.fn().mockResolvedValue({ level, percentage, allowanceApplies }) };
   const service = new AttentionService(
     prisma as unknown as PrismaService,
     quota as unknown as StorageQuota,
@@ -156,6 +160,11 @@ describe('AttentionService', () => {
     ]);
   });
 
+  it('no storage alert when no allowance applies (the level is against the enforcement fallback, not an entitlement)', async () => {
+    const t = setup({ level: 'FULL', percentage: 100, allowanceApplies: false });
+    expect((await t.service.getForUser('ada')).items).toEqual([]);
+  });
+
   it('sorted HIGH → MEDIUM → LOW, then contacts, messages, people, storage; every item returned', async () => {
     const order = async (level: StorageUsage['level']) =>
       (
@@ -177,6 +186,24 @@ describe('AttentionService', () => {
     const low = await order('WARNING');
     expect(low.at(-1)).toBe('STORAGE');
     expect(low).toHaveLength(5);
+  });
+
+  it('Readiness S2-005: scheduled messages left with no live recipient → one HIGH item, from an owner-scoped count', async () => {
+    const { prisma, service } = setup({ noRecipients: 2 });
+    expect((await service.getForUser('ada')).items).toEqual([
+      {
+        key: 'MESSAGES_NO_RECIPIENTS',
+        category: 'MESSAGES',
+        priority: 'HIGH',
+        title: '2 scheduled messages have no one to receive them',
+        description: 'Everyone it was for has been removed, so it won’t be shared. Open it and choose who should receive it; it stays scheduled.',
+        actionLabel: 'Review messages',
+        actionHref: '/messages',
+      },
+    ]);
+    expect(prisma.message.count).toHaveBeenCalledWith({
+      where: { ownerUserId: 'ada', deletedAt: null, status: 'SCHEDULED', recipients: { none: { recipient: { deletedAt: null } } } },
+    });
   });
 
   it('safe fields only: no content, emails, tokens, notes or verification state', async () => {

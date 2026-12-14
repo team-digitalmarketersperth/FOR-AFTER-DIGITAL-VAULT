@@ -1,6 +1,7 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  allowanceApplies,
   billingPolicy,
   type BillingPolicy,
   entitlements,
@@ -30,6 +31,11 @@ export type StorageUsage = {
   remainingBytes: number;
   percentage: number;
   level: StorageLevel;
+  /**
+   * False when no allowance applies to the account now (trial not started or ended, payment pending, plan
+   * unresolved, access ended): limitBytes is then only the enforcement fallback, never an entitlement to display.
+   */
+  allowanceApplies: boolean;
   /** READY bytes per source (Storage Manager); sums to usedBytes. */
   breakdown: { source: StorageSource; bytes: number }[];
 };
@@ -145,12 +151,14 @@ export class StorageQuota {
   }
 
   async usage(ownerUserId: string): Promise<StorageUsage> {
-    const [{ ready, pending, breakdown }, limit] = await Promise.all([
+    const [{ ready, pending, breakdown }, access] = await Promise.all([
       this.totals(this.prisma, ownerUserId),
-      this.allowance(this.prisma, ownerUserId),
+      resolveAccess(this.prisma, ownerUserId, this.policy),
     ]);
+    const limit = entitlements(access, this.limitBytes).storageBytes; // the same value allowance() enforces
     const counted = ready + pending;
     return {
+      allowanceApplies: allowanceApplies(access),
       breakdown,
       usedBytes: ready,
       reservedBytes: pending,

@@ -36,6 +36,12 @@ const AUTH_REJECTED = new Set([
   'invalid_resource',
 ]);
 const GRAPH_CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+// fetch failures that prove the request never reached Graph (no connection, no name, no trusted TLS). Anything else
+// (a reset or close mid-request) may follow an accepted send.
+const NEVER_SENT = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
 
 /**
  * Microsoft Graph `sendMail` as the signed-in app (client credentials, scope
@@ -93,8 +99,10 @@ export class MicrosoftGraphEmailProvider extends EmailProvider {
           signal: deadline,
           redirect: 'error',
         });
-      } catch {
-        throw new EmailSendError(deadline.aborted ? 'timeout' : 'network_error', true);
+      } catch (err) {
+        if (deadline.aborted) throw new EmailSendError('timeout', true);
+        const cause = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+        throw new EmailSendError('network_error', true, undefined, !(typeof cause === 'string' && NEVER_SENT.has(cause)));
       }
       const requestId = res.headers.get('request-id');
       if (res.ok) {

@@ -120,6 +120,7 @@ export class RecipientPhotoService {
           ownerUserId,
           recipientId,
           storageKey,
+          storageProvider: this.storage.uploadProvider,
           originalFileName: dto.originalFileName,
           mimeType: dto.mimeType,
           sizeBytes: dto.sizeBytes,

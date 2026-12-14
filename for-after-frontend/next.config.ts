@@ -25,6 +25,14 @@ const nextConfig: NextConfig = {
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         ],
       },
+      {
+        // HSTS only when the request reached the edge over HTTPS (Railway sets X-Forwarded-Proto), so plain-HTTP
+        // localhost never gets it. Same max-age as the API's Helmet default; no includeSubDomains/preload until
+        // the production domain scope is confirmed.
+        source: '/:path*',
+        has: [{ type: 'header', key: 'x-forwarded-proto', value: 'https' }],
+        headers: [{ key: 'Strict-Transport-Security', value: 'max-age=31536000' }],
+      },
     ];
   },
 };

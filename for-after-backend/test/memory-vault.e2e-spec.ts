@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import session from 'express-session';
 import request from 'supertest';
+import { revisionOf } from './revision.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
@@ -13,6 +14,7 @@ import { FakeMediaStorage, fileStart } from './fake-media-storage.js';
 import { MemoryVaultModule } from '../src/memory-vault/memory-vault.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // Real HTTP, validation, guards, sessions and PostgreSQL; object storage is a
 // deterministic mock, so no bucket or credential is ever used here.
@@ -90,7 +92,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -123,7 +125,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
     }
     const id = crypto.randomUUID();
     await lisa.get(`${root}/not-a-uuid`).expect(400);
-    await lisa.patch(`${root}/not-a-uuid`).send({ title: 'x' }).expect(400);
+    await lisa.patch(`${root}/not-a-uuid`).send({ baseRevision: await revisionOf(`${root}/not-a-uuid`), title: 'x' }).expect(400);
     await lisa.delete(`${root}/not-a-uuid`).expect(400);
     await lisa.get(`${root}/not-a-uuid/media`).expect(400);
     await lisa
@@ -172,6 +174,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
       'createdAt',
       'id',
       'privateNote',
+      'revision', // Readiness S2-004
       'tags',
       'textContent',
       'title',
@@ -204,7 +207,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
 
     const patched = await lisa
       .patch(item)
-      .send({ category: 'CHILDHOOD', textContent: 'Updated fictional memory.' })
+      .send({ baseRevision: await revisionOf(item), category: 'CHILDHOOD', textContent: 'Updated fictional memory.' })
       .expect(200);
     expect(patched.body).toMatchObject({
       title: 'Christmas With My Family',
@@ -212,15 +215,15 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
       textContent: 'Updated fictional memory.',
     });
     // Missing text is kept; null clears it.
-    await lisa.patch(`${root}/${trip.body.id}`).send({ textContent: 'x' });
+    await lisa.patch(`${root}/${trip.body.id}`).send({ baseRevision: await revisionOf(`${root}/${trip.body.id}`), textContent: 'x' });
     const kept = await lisa
       .patch(`${root}/${trip.body.id}`)
-      .send({ title: 'Perth, 1998' })
+      .send({ baseRevision: await revisionOf(`${root}/${trip.body.id}`), title: 'Perth, 1998' })
       .expect(200);
     expect(kept.body.textContent).toBe('x');
     const cleared = await lisa
       .patch(`${root}/${trip.body.id}`)
-      .send({ textContent: null })
+      .send({ baseRevision: await revisionOf(`${root}/${trip.body.id}`), textContent: null })
       .expect(200);
     expect(cleared.body.textContent).toBeNull();
     for (const body of [
@@ -230,7 +233,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
       { status: 'READY' },
       { title: null },
     ]) {
-      await lisa.patch(item).send(body).expect(400);
+      await lisa.patch(item).send({ baseRevision: await revisionOf(item), ...body }).expect(400); // refused for the field, not the revision
     }
   });
 
@@ -389,7 +392,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
   it('isolates users: John gets a plain 404 for Lisa’s memory and media', async () => {
     const responses = [
       await john.get(item).expect(404),
-      await john.patch(item).send({ title: 'Mine now' }).expect(404),
+      await john.patch(item).send({ baseRevision: await revisionOf(item), title: 'Mine now' }).expect(404),
       await john.delete(item).expect(404),
       await john.post(`${media}/upload-url`).send(photo).expect(404),
       await john
@@ -451,7 +454,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
     expect(asset.storageDeletedAt).toBeNull();
     expect(storage.deleteObject).toHaveBeenCalledTimes(1);
     await lisa.get(item).expect(404);
-    await lisa.patch(item).send({ title: 'x' }).expect(404);
+    await lisa.patch(item).send({ baseRevision: await revisionOf(item), title: 'x' }).expect(404);
     await lisa.delete(item).expect(404);
     await lisa.get(media).expect(404);
     await lisa.get(`${media}/${id}/access-url`).expect(404);
@@ -626,12 +629,12 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
       const item = `${root}/${ids.italy}`;
       const replaced = await ana
         .patch(item)
-        .send({ tags: ['Childhood', ' road TRIPS '] })
+        .send({ baseRevision: await revisionOf(item), tags: ['Childhood', ' road TRIPS '] })
         .expect(200);
       expect(names(replaced.body.tags)).toEqual(['Childhood', 'Road trips']);
       const kept = await ana
         .patch(item)
-        .send({ title: 'Italy, 2019' })
+        .send({ baseRevision: await revisionOf(item), title: 'Italy, 2019' })
         .expect(200);
       expect(kept.body.tags).toEqual(replaced.body.tags);
       const list = await ana.get(`${root}?tag=childhood`).expect(200);
@@ -644,10 +647,10 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
         'Recipes',
         'Road trips',
       ]);
-      const cleared = await ana.patch(item).send({ tags: [] }).expect(200);
+      const cleared = await ana.patch(item).send({ baseRevision: await revisionOf(item), tags: [] }).expect(200);
       expect(cleared.body.tags).toEqual([]);
       for (const bad of [null, 'Family', [''], ['x'.repeat(51)]])
-        await ana.patch(item).send({ tags: bad }).expect(400);
+        await ana.patch(item).send({ baseRevision: await revisionOf(item), tags: bad }).expect(400);
       await ana
         .post(root)
         .send({ title: 'x', category: 'OTHER', tagIds: [] })
@@ -657,7 +660,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
     it('another Customer can neither tag, read nor find Ana’s memories', async () => {
       await ben
         .patch(`${root}/${ids.perth}`)
-        .send({ tags: ['Ben was here'] })
+        .send({ baseRevision: await revisionOf(`${root}/${ids.perth}`), tags: ['Ben was here'] })
         .expect(404);
       // The 404 rolled back: no tag was created for Ben either.
       expect(

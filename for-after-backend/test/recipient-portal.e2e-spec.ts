@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
+import { revisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp, SESSION_COOKIE } from '../src/config/app.setup.js';
 import { MediaModule } from '../src/media/media.module.js';
@@ -32,6 +33,7 @@ import { RecipientPortalModule } from '../src/recipient-portal/recipient-portal.
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { UsersModule } from '../src/users/users.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Real HTTP, validation, guards, PostgreSQL and Redis (OTP challenges and
 // Recipient sessions). Customer sessions use MemoryStore; object storage is
@@ -226,7 +228,7 @@ describe('Recipient Portal (e2e, PostgreSQL + Redis)', () => {
           firstName: ['Lisa', 'John'][i],
           lastName: 'Test',
         })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(customers[0]);
     john = await signIn(customers[1]);
@@ -313,7 +315,7 @@ describe('Recipient Portal (e2e, PostgreSQL + Redis)', () => {
       const id = await released(lisa, [ids.nora]);
       await lisa
         .patch(api(`/recipients/${ids.nora}`))
-        .send({ email: at('someone-else') })
+        .send({ baseRevision: await revisionOf(`/recipients/${ids.nora}`), email: at('someone-else') })
         .expect(200);
       await lisa.delete(api(`/recipients/${ids.nora}`)).expect(204);
       const grant = await prisma.recipientMessageAccessGrant.findFirstOrThrow({

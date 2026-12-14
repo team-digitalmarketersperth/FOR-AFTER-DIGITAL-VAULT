@@ -3,12 +3,14 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import session from 'express-session';
 import request from 'supertest';
+import { revisionOf } from './revision.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Real HTTP, validation, guards and PostgreSQL (DATABASE_URL from .env).
 // Sessions use MemoryStore so Redis is not needed. Fictional data only; the
@@ -53,7 +55,7 @@ describe('Trusted contacts (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -108,7 +110,7 @@ describe('Trusted contacts (e2e, PostgreSQL)', () => {
     await lisa.get(`${base}/${davidId}`).expect(200);
     const updated = await lisa
       .patch(`${base}/${davidId}`)
-      .send({ relationship: 'Husband' })
+      .send({ baseRevision: await revisionOf(`${base}/${davidId}`), relationship: 'Husband' })
       .expect(200);
     expect(updated.body.relationship).toBe('Husband');
 
@@ -129,22 +131,22 @@ describe('Trusted contacts (e2e, PostgreSQL)', () => {
       .expect(201);
     const url = `${base}/${res.body.id}`;
 
-    await lisa.patch(url).send({ email: null }).expect(400);
-    await lisa.patch(url).send({ email: null, mobile: null }).expect(400);
-    await lisa.patch(url).send({ mobile: '+61400000001' }).expect(200);
+    await lisa.patch(url).send({ baseRevision: await revisionOf(url), email: null }).expect(400);
+    await lisa.patch(url).send({ baseRevision: await revisionOf(url), email: null, mobile: null }).expect(400);
+    await lisa.patch(url).send({ baseRevision: await revisionOf(url), mobile: '+61400000001' }).expect(200);
     const emailCleared = await lisa
       .patch(url)
-      .send({ email: null })
+      .send({ baseRevision: await revisionOf(url), email: null })
       .expect(200);
     expect(emailCleared.body).toMatchObject({
       email: null,
       mobile: '+61400000001',
     });
-    await lisa.patch(url).send({ mobile: null }).expect(400);
-    await lisa.patch(url).send({ email: 'emma@example.com' }).expect(200);
+    await lisa.patch(url).send({ baseRevision: await revisionOf(url), mobile: null }).expect(400);
+    await lisa.patch(url).send({ baseRevision: await revisionOf(url), email: 'emma@example.com' }).expect(200);
     const mobileCleared = await lisa
       .patch(url)
-      .send({ mobile: null })
+      .send({ baseRevision: await revisionOf(url), mobile: null })
       .expect(200);
     expect(mobileCleared.body).toMatchObject({
       email: 'emma@example.com',
@@ -156,8 +158,8 @@ describe('Trusted contacts (e2e, PostgreSQL)', () => {
     const url = `${base}/${davidId}`;
     const responses = [
       await john.get(url).expect(404),
-      await john.patch(url).send({ firstName: 'Hacked' }).expect(404),
-      await john.patch(url).send({ email: null }).expect(404),
+      await john.patch(url).send({ baseRevision: await revisionOf(url), firstName: 'Hacked' }).expect(404),
+      await john.patch(url).send({ baseRevision: await revisionOf(url), email: null }).expect(404),
       await john.delete(url).expect(404),
     ];
     for (const res of responses) {

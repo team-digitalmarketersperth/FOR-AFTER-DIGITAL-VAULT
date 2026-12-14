@@ -40,6 +40,7 @@ import { TrustedContactOtpDelivery } from '../src/trusted-contact-auth/trusted-c
 import { TrustedContactPortalModule } from '../src/trusted-contact-portal/trusted-contact-portal.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Step 16 end to end: real HTTP, guards, PostgreSQL, Redis (MFA challenges,
 // sessions via connect-redis, rate limits) and both BullMQ queues. TOTP codes
@@ -214,7 +215,7 @@ describe('Admin backend (e2e)', () => {
       await http()
         .post(api('/auth/register'))
         .send({ email, password, firstName: key, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     // No admin sign-up exists: an operator sets the role.
     await prisma.user.updateMany({
@@ -617,6 +618,13 @@ describe('Admin backend (e2e)', () => {
 
   describe('users', () => {
     it('lists with search, filters and bounded pagination; safe fields only', async () => {
+      // PROD-006: registration needs a verified address before sign-in, so setup verified
+      // everyone. The verification filters below test the population they were
+      // written for: only Lisa verified (later logins here are Lisa's or admins').
+      await prisma.user.updateMany({
+        where: { email: { in: Object.values(users).filter((e) => e !== users.lisa) } },
+        data: { emailVerifiedAt: null },
+      });
       const res = await agents.admin
         .get(api('/admin/users'))
         .query({ search: `adm.lisa.${tag}`, limit: 5 })
@@ -634,7 +642,7 @@ describe('Admin backend (e2e)', () => {
         lastName: 'Test',
         role: 'CUSTOMER',
         status: 'ACTIVE',
-        emailVerifiedAt: null,
+        emailVerifiedAt: expect.any(String),
         createdAt: expect.any(String),
         updatedAt: expect.any(String),
       });
@@ -712,8 +720,7 @@ describe('Admin backend (e2e)', () => {
           /passwordHash|twoFactorSecret|recoveryCode|token|sessionId|privateNote|textContent|Fictional private note|cus_/i,
         );
       } finally {
-        await prisma.user.update({ where: { id: ids.lisa }, data: { emailVerifiedAt: null } });
-        await prisma.customerTrial.deleteMany({ where: { userId: noah } });
+        await prisma.customerTrial.deleteMany({ where: { userId: noah } }); // Lisa stays verified (as set up)
       }
     });
 

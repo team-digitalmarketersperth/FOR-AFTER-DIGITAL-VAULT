@@ -7,6 +7,7 @@ import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { CompanionProvider } from '@/components/companion/companion';
 import { BrandLogo } from '@/components/layout/brand-logo';
 import { HELP_SUPPORT, NAV_GROUPS, type NavItem } from '@/components/layout/nav';
+import { OfflineNotice } from '@/components/layout/offline-notice';
 import { SafetyBanner } from '@/components/layout/safety-banner';
 import { UpgradeDialog, usePlanLock } from '@/components/shared/plan-lock';
 import { Spinner } from '@/components/shared/states';
@@ -80,6 +81,7 @@ export function DashboardShell({ user, children }: { user: CurrentUser; children
             id="main"
             className="mx-auto w-full max-w-[1200px] flex-1 px-4 pt-10 pb-20 sm:px-6 lg:px-12 lg:pt-14"
           >
+            <OfflineNotice />
             <SafetyBanner />
             <PlanAccess>{children}</PlanAccess>
           </main>
@@ -197,7 +199,8 @@ function PlanAccess({ children }: { children: ReactNode }) {
 }
 
 const initials = ({ firstName, lastName }: CurrentUser) =>
-  `${firstName.charAt(0)}${lastName.charAt(0)}`.toUpperCase();
+  // Names are nullable in the database (rows made outside registration); a missing one crashed the whole shell.
+  `${firstName?.charAt(0) ?? ''}${lastName?.charAt(0) ?? ''}`.toUpperCase();
 
 function SideNav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
@@ -253,7 +256,7 @@ function NavLink({
       aria-current={active ? 'page' : undefined}
       className={cn(
         base,
-        'text-foreground-secondary outline-none transition-colors hover:bg-surface-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+        'text-foreground-secondary outline-none transition-colors hover:bg-surface-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
         active && 'bg-sidebar-active font-medium text-primary hover:bg-sidebar-active hover:text-primary',
       )}
     >
@@ -306,7 +309,7 @@ function AccountMenu({ user }: { user: CurrentUser }) {
         <DropdownMenuTrigger
           aria-label={`Account: ${fullName}`}
           disabled={logout.isPending}
-          className="group flex items-center gap-3 rounded-full border border-border bg-surface py-1.5 pr-1.5 pl-1.5 outline-none transition-all hover:border-border-strong hover:shadow-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[state=open]:border-border-strong sm:pr-4"
+          className="group flex items-center gap-3 rounded-full border border-border bg-surface py-1.5 pr-1.5 pl-1.5 outline-none transition-all hover:border-border-strong hover:shadow-soft focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring data-[state=open]:border-border-strong sm:pr-4"
         >
           <Avatar user={user} className="size-9 text-base" />
           <span className="hidden max-w-48 text-left leading-tight sm:block">

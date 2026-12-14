@@ -47,6 +47,23 @@ describe('TwilioSmsSender', () => {
     });
   });
 
+  it('returns the message sid; asks for a status callback (with the caller ref) only when a callback URL is set', async () => {
+    const plain = await new TwilioSmsSender(messages as never, MESSAGING).send({ to: MOBILE, body: 'x', ref: 'inv-1' });
+    expect(plain).toEqual({ sid: 'SM_fake' });
+    expect(messages.create.mock.calls[0][0]).not.toHaveProperty('statusCallback');
+    await new TwilioSmsSender(messages as never, MESSAGING, 'https://api.example.test/api/v1/webhooks/twilio/sms-status').send({ to: MOBILE, body: 'x', ref: 'inv-1' });
+    expect(messages.create.mock.calls[1][0]).toMatchObject({
+      statusCallback: 'https://api.example.test/api/v1/webhooks/twilio/sms-status?ref=inv-1',
+    });
+  });
+
+  it('the callback URL must be https without a query string', () => {
+    for (const bad of ['http://api.example.test/cb', 'https://api.example.test/cb?x=1']) {
+      expect(() => create({ ...ENV, TWILIO_SMS_STATUS_CALLBACK_URL: bad })).toThrow(/https URL without a query/);
+    }
+    expect(() => create({ ...ENV, TWILIO_SMS_STATUS_CALLBACK_URL: 'https://api.example.test/cb' })).not.toThrow();
+  });
+
   it('provider errors become a safe code only', async () => {
     messages.create.mockRejectedValueOnce(
       Object.assign(new Error('provider says no'), {

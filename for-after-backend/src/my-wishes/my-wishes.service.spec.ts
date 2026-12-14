@@ -97,9 +97,12 @@ const setup = () => {
   };
 };
 
+const withRevision = (cls: { name: string }, body: object) =>
+  /^(Update|Save)/.test(cls.name) && !('baseRevision' in body) ? { baseRevision: cls.name.startsWith('Save') ? 0 : 1, ...body } : body;
 const errorsFor = async (cls: new () => object, body: object) =>
   (
-    await validate(plainToInstance(cls, body), {
+    // Readiness S2-004: saves need baseRevision; supplied here unless a test sets or omits it on purpose.
+    await validate(plainToInstance(cls, withRevision(cls, body)), {
       whitelist: true,
       forbidNonWhitelisted: true,
     })
@@ -231,7 +234,7 @@ describe('MyWishesService: the notice is informational (2026-10-14)', () => {
     // setup()'s prisma proxy throws on any model it does not stub, so a read
     // of myWishesDisclaimerAcknowledgement here would fail the test.
     const { myWishResponse, service } = setup();
-    await service.save('lisa', prompt, { textContent: 'A wish.' });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: 'A wish.' });
     expect(myWishResponse.upsert).toHaveBeenCalledTimes(1);
     await service.listPrompts('lisa');
     await service.getResponse('lisa', prompt).catch(() => undefined);
@@ -295,7 +298,7 @@ describe('MyWishesService', () => {
 
   it('PUT: one owner-scoped upsert with the trusted snapshot; restores deleted', async () => {
     const { myWishResponse, service } = setup();
-    expect(await service.save('lisa', prompt, { textContent: text })).toEqual(answer);
+    expect(await service.save('lisa', prompt, { baseRevision: 0, textContent: text })).toEqual(answer);
     const args = myWishResponse.upsert.mock.calls[0][0];
     expect(args.where).toEqual({ ownerUserId_promptKey: unique });
     const saved = {
@@ -304,15 +307,15 @@ describe('MyWishesService', () => {
       promptVersion: 1,
       textContent: text,
     };
-    expect(args.create).toEqual({ ...unique, ...saved, privateNote: null });
+    expect(args.create).toEqual({ ...unique, ...saved, privateNote: null, revision: 1 });
     // A restored wish starts without its old note.
-    expect(args.update).toEqual({ ...saved, privateNote: null, deletedAt: null });
+    expect(args.update).toEqual({ revision: { increment: 1 }, ...saved, privateNote: null, deletedAt: null });
     expect(args.select).not.toHaveProperty('ownerUserId');
   });
 
   it("an explicit save clears only this Customer's autosave of this wish", async () => {
     const { draftRecovery, service } = setup();
-    await service.save('lisa', prompt, { textContent: text });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: text });
     expect(draftRecovery.deleteMany).toHaveBeenCalledWith({
       where: { userId: 'lisa', type: 'MY_WISHES', key: prompt.key },
     });
@@ -320,8 +323,8 @@ describe('MyWishesService', () => {
 
   it('Lisa and John get separate rows for the same prompt', async () => {
     const { myWishResponse, service } = setup();
-    await service.save('lisa', prompt, { textContent: 'Lisa text' });
-    await service.save('john', prompt, { textContent: 'John text' });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: 'Lisa text' });
+    await service.save('john', prompt, { baseRevision: 0, textContent: 'John text' });
     const [lisa, john] = myWishResponse.upsert.mock.calls.map((c) => c[0]);
     expect(lisa.where.ownerUserId_promptKey.ownerUserId).toBe('lisa');
     expect(lisa.create.ownerUserId).toBe('lisa');
@@ -362,18 +365,18 @@ describe('MyWishesService', () => {
       _count: { mediaAssets: 2 },
     };
     myWishResponse.upsert.mockResolvedValue(mediaOnly);
-    expect(await service.save('lisa', prompt, { textContent: null })).toMatchObject({
+    expect(await service.save('lisa', prompt, { baseRevision: 0, textContent: null })).toMatchObject({
       textContent: null,
       mediaCount: 2,
     });
     // Omitted text = unchanged on update of a live wish...
     myWishResponse.findUnique.mockResolvedValueOnce({ textContent: 'x', deletedAt: null });
-    await service.save('lisa', prompt, { textContent: undefined });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: undefined });
     expect(myWishResponse.upsert.mock.calls[1][0].update.textContent).toBe(
       undefined,
     );
     // ...but a restored (deleted) wish never brings its old text back.
-    await service.save('lisa', prompt, { textContent: undefined });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: undefined });
     expect(myWishResponse.upsert.mock.calls[2][0].update.textContent).toBe(
       null,
     );
@@ -381,7 +384,7 @@ describe('MyWishesService', () => {
       ...mediaOnly,
       _count: { mediaAssets: 0 },
     });
-    await expect(service.save('lisa', prompt, { textContent: null })).rejects.toThrow(
+    await expect(service.save('lisa', prompt, { baseRevision: 0, textContent: null })).rejects.toThrow(
       new BadRequestException(EMPTY_WISH),
     );
   });
@@ -409,13 +412,13 @@ describe('MyWishesService', () => {
     myWishResponse.upsert.mockRejectedValue(boom);
     await expect(service.remove('lisa', prompt)).rejects.toBe(boom);
     await expect(service.getResponse('lisa', prompt)).rejects.toBe(boom);
-    await expect(service.save('lisa', prompt, { textContent: text })).rejects.toBe(boom);
+    await expect(service.save('lisa', prompt, { baseRevision: 0, textContent: text })).rejects.toBe(boom);
   });
 
   it('never creates Messages, schedules or other records (only MyWishResponse)', async () => {
     // setup() throws on any other Prisma delegate.
     const { service } = setup();
-    await service.save('lisa', prompt, { textContent: text });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: text });
     await service.listPrompts('lisa');
     await service.getPrompt('lisa', prompt);
     await service.getResponse('lisa', prompt);
@@ -433,9 +436,9 @@ describe('MyWishesService', () => {
     ];
     const { myWishResponse, service } = setup();
     const secret = 'A deeply personal fictional wish.';
-    await service.save('lisa', prompt, { textContent: secret });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: secret });
     myWishResponse.upsert.mockRejectedValue(new Error('boom'));
-    await service.save('lisa', prompt, { textContent: secret }).catch(() => undefined);
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: secret }).catch(() => undefined);
     for (const spy of spies) {
       expect(JSON.stringify(spy.mock.calls)).not.toContain(secret);
       spy.mockRestore();

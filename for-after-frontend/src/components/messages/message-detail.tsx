@@ -7,9 +7,11 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { MediaManager } from '@/components/media/media-manager';
 import { CONTENT_TYPE_INFO, StatusBadge, recipientSummary } from '@/components/messages/message-bits';
+import { RecipientChecklist } from '@/components/messages/message-form';
 import { SchedulePanel } from '@/components/messages/schedule-panel';
 import { VersionHistory } from '@/components/messages/version-history';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { FormError } from '@/components/shared/form-field';
 import { UpgradeDialog, usePlanLock } from '@/components/shared/plan-lock';
 import { KeptDraft, messageDraftText } from '@/components/shared/draft-recovery';
 import { PageHeader } from '@/components/shared/page-header';
@@ -17,7 +19,7 @@ import { QueryView } from '@/components/shared/states';
 import { PrivateNoteView } from '@/components/shared/private-note';
 import { Button } from '@/components/ui/button';
 import { useMediaList } from '@/hooks/use-media';
-import { messages, useSchedule } from '@/hooks/use-vault';
+import { messages, useCorrectRecipients, useSchedule } from '@/hooks/use-vault';
 import type { MediaKind } from '@/lib/api/media';
 import type { ContentType, Message } from '@/lib/api/messages';
 import { compositionIssues } from '@/lib/composition';
@@ -151,13 +153,15 @@ function MessageView({ message: m }: { message: Message }) {
               <ul className="grid gap-2">
                 {m.recipients.map((r) => (
                   <li key={r.id}>
-                    <Link href={`/people/${r.id}`} className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+                    <Link href={`/people/${r.id}`} className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring">
                       {fullName(r)}
                     </Link>
                     {r.relationship && <span className="text-foreground-muted"> · {r.relationship}</span>}
                   </li>
                 ))}
               </ul>
+            ) : m.status === 'SCHEDULED' ? (
+              <ChooseRecipients message={m} />
             ) : (
               <p className="text-foreground-muted">No one is chosen. Edit the draft to choose who it is for.</p>
             )}
@@ -165,5 +169,34 @@ function MessageView({ message: m }: { message: Message }) {
         </div>
       </div>
     </>
+  );
+}
+
+/**
+ * Readiness S2-005: everyone a scheduled message was for has been removed, so it can't be shared. Choosing people here
+ * keeps the schedule (a held release resumes) and is open even when the plan has ended.
+ */
+function ChooseRecipients({ message }: { message: Message }) {
+  const [chosen, setChosen] = useState<string[]>([]);
+  const save = useCorrectRecipients(message.id);
+  return (
+    <form
+      className="grid gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate({ recipientIds: chosen, baseRevision: message.revision }, { onSuccess: () => toast.success('Saved. It will be shared with them as scheduled.') });
+      }}
+    >
+      <p className="text-foreground-secondary">
+        Everyone this message was for has been removed, so it won’t be shared. Choose who should receive it; it stays scheduled.
+      </p>
+      <RecipientChecklist selected={chosen} onToggle={(id) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))} />
+      <FormError error={save.error} />
+      <div>
+        <Button type="submit" disabled={!chosen.length || save.isPending}>
+          {save.isPending ? 'Saving…' : 'Save who receives it'}
+        </Button>
+      </div>
+    </form>
   );
 }

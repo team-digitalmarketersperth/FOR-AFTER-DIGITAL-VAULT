@@ -8,6 +8,7 @@ import {
 } from '../audit/audit-log.service.js';
 import { EmailProvider } from '../email/email-provider.js';
 import {
+  accountExists,
   adminInvitation,
   changeEmail,
   emailChanged,
@@ -130,22 +131,41 @@ export class AuthTokensService {
     await this.send(user, AuthTokenPurpose.PASSWORD_RESET);
   }
 
-  private async send(user: Recipient, purpose: AuthTokenPurpose) {
+  /**
+   * PROD-006: the "you already have an account" email, with a reset link (a
+   * PASSWORD_RESET token, so the same per-account cap applies). The caller
+   * deduplicates it per day. Never throws.
+   */
+  async sendAccountExistsNotice(user: Recipient): Promise<void> {
+    await this.send(user, AuthTokenPurpose.PASSWORD_RESET, 'account-exists');
+  }
+
+  private async send(
+    user: Recipient,
+    purpose: AuthTokenPurpose,
+    as?: 'account-exists',
+  ) {
     const kind =
-      purpose === AuthTokenPurpose.PASSWORD_RESET
+      as ??
+      (purpose === AuthTokenPurpose.PASSWORD_RESET
         ? 'reset-password'
-        : 'verify-email';
+        : 'verify-email');
     try {
       const token = await this.issue(user.id, purpose);
       if (!token) {
         this.logger.warn(`${kind}_capped user ${user.id}`);
         return;
       }
-      const render = kind === 'reset-password' ? resetPassword : verifyEmail;
+      const render =
+        kind === 'account-exists'
+          ? accountExists
+          : kind === 'reset-password'
+            ? resetPassword
+            : verifyEmail;
       const ttl =
-        kind === 'reset-password'
-          ? this.settings.resetTtl
-          : this.settings.verifyTtl;
+        kind === 'verify-email'
+          ? this.settings.verifyTtl
+          : this.settings.resetTtl;
       await this.email.send({
         kind,
         to: user.email,
@@ -220,18 +240,19 @@ export class AuthTokensService {
    * existing session ends, SessionAuthGuard) + audit, with the token used and
    * any other reset link superseded: all or nothing. No session is created.
    */
+  /** The account's email when the reset happened (the caller clears its sign-in limit), else null. */
   async resetPassword(
     token: string,
     passwordHash: string,
     meta: RequestMeta,
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     const now = new Date();
-    const userId = await this.prisma.$transaction(async (tx) => {
+    const reset = await this.prisma.$transaction(async (tx) => {
       const id = (
         await this.consume(tx, token, AuthTokenPurpose.PASSWORD_RESET, now)
       )?.userId;
       if (!id) return null;
-      const { count } = await tx.user.updateMany({
+      const [changed] = await tx.user.updateManyAndReturn({
         where: {
           id,
           role: UserRole.CUSTOMER,
@@ -239,12 +260,25 @@ export class AuthTokensService {
           deletedAt: null,
         },
         data: { passwordHash, passwordChangedAt: now },
+        select: { email: true },
       });
-      if (!count) return null;
+      if (!changed) return null;
+      // PROD-006: the link proved the inbox, so the address is verified. Any
+      // other reset or verification link dies with it: a verification link for
+      // a password someone else registered can no longer activate it.
+      await tx.user.updateMany({
+        where: { id, emailVerifiedAt: null },
+        data: { emailVerifiedAt: now },
+      });
       await tx.authToken.updateMany({
         where: {
           userId: id,
-          purpose: AuthTokenPurpose.PASSWORD_RESET,
+          purpose: {
+            in: [
+              AuthTokenPurpose.PASSWORD_RESET,
+              AuthTokenPurpose.EMAIL_VERIFICATION,
+            ],
+          },
           consumedAt: null,
         },
         data: { consumedAt: now },
@@ -255,14 +289,14 @@ export class AuthTokensService {
         subjectType: 'User',
         subjectId: id,
       });
-      return id;
+      return { id, email: changed.email };
     });
     this.logger.log(
-      userId
-        ? `password_reset_completed user ${userId}`
+      reset
+        ? `password_reset_completed user ${reset.id}`
         : 'password_reset_invalid_token',
     );
-    return !!userId;
+    return reset?.email ?? null;
   }
 
   /**

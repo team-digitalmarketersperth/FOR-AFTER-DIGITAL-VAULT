@@ -25,6 +25,7 @@ import { UsersModule } from '../src/users/users.module.js';
 import { FakeEmailProvider } from './fake-email.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { revisionOf } from './revision.js';
 
 // Updated Plans Step 3: storage and live-recipient limits for an entitled, explicitly mapped PREMIUM or COMPLETE tier.
 // Real PostgreSQL; fake storage, scanner, email and SMS; Stripe unconfigured. Tiers are set directly on the synthetic
@@ -134,7 +135,7 @@ describe('Paid plan storage and recipient limits (e2e, PostgreSQL)', () => {
     const tenth = (await create('prem', 'Tenth').expect(201)).body.id;
     expectPlanLimit(await create('prem', 'Eleventh'), 10);
     expect(await live('prem')).toBe(10);
-    await agents.prem.patch(api(`/recipients/${tenth}`)).send({ firstName: 'Tenth, renamed' }).expect(200);
+    await agents.prem.patch(api(`/recipients/${tenth}`)).send({ baseRevision: await revisionOf(`/recipients/${tenth}`), firstName: 'Tenth, renamed' }).expect(200);
     expect(await live('prem')).toBe(10);
     await agents.prem.delete(api(`/recipients/${tenth}`)).expect(204);
     await create('prem', 'Replacement').expect(201);
@@ -199,7 +200,7 @@ describe('Paid plan storage and recipient limits (e2e, PostgreSQL)', () => {
     // comp is now PREMIUM with 50 people and ~5 GB.
     expect((await agents.comp.get(api('/recipients?limit=100')).expect(200)).body.pagination.total).toBe(50);
     const someone = await anyRecipient('comp');
-    await agents.comp.patch(api(`/recipients/${someone}`)).send({ firstName: 'Still editable' }).expect(200);
+    await agents.comp.patch(api(`/recipients/${someone}`)).send({ baseRevision: await revisionOf(`/recipients/${someone}`), firstName: 'Still editable' }).expect(200);
     expectPlanLimit(await create('comp', 'Over Premium'), 10);
     expect((await photoUpload('comp', someone, 1).expect(409)).body.message).toBe(STORAGE_FULL);
     const withPhoto = await prisma.recipientPhoto.findFirstOrThrow({ where: { ownerUserId: ids.comp, status: 'READY', deletedAt: null }, select: { id: true, recipientId: true } });

@@ -94,9 +94,12 @@ const setup = (env: Record<string, string> = {}, user: object = inTrial()) => {
   };
 };
 
+const withRevision = (cls: { name: string }, body: object) =>
+  /^(Update|Save)/.test(cls.name) && !('baseRevision' in body) ? { baseRevision: cls.name.startsWith('Save') ? 0 : 1, ...body } : body;
 const errorsFor = async (cls: new () => object, body: object) =>
   (
-    await validate(plainToInstance(cls, body), {
+    // Readiness S2-004: saves need baseRevision; supplied here unless a test sets or omits it on purpose.
+    await validate(plainToInstance(cls, withRevision(cls, body)), {
       whitelist: true,
       forbidNonWhitelisted: true,
     })
@@ -326,7 +329,7 @@ describe('MemoryVaultService', () => {
     it('editing an existing memory takes no lock and no slot (excess stays editable)', async () => {
       const { $queryRaw, memoryVaultItem, service } = setup(BILLING_ON);
       memoryVaultItem.count.mockResolvedValue(4);
-      await service.update('owner-a', 'v1', { textContent: 'Edited.' } as never);
+      await service.update('owner-a', 'v1', { baseRevision: 1, textContent: 'Edited.' } as never);
       expect($queryRaw).not.toHaveBeenCalled();
       expect(memoryVaultItem.update).toHaveBeenCalled();
     });
@@ -464,11 +467,13 @@ describe('MemoryVaultService', () => {
 
   it('PATCH: missing fields (tags included) stay unchanged, null clears text', async () => {
     const { memoryVaultItem, memoryVaultTag, service } = setup();
-    await service.update('owner-a', 'v1', { category: 'CHILDHOOD' });
-    await service.update('owner-a', 'v1', { textContent: null });
+    await service.update('owner-a', 'v1', { baseRevision: 1, category: 'CHILDHOOD' });
+    await service.update('owner-a', 'v1', { baseRevision: 1, textContent: null });
     const [first, second] = memoryVaultItem.update.mock.calls.map((c) => c[0]);
-    expect(first.where).toEqual(owned);
+    // Readiness S2-004: the base revision is part of the conditional UPDATE, and every save increments it.
+    expect(first.where).toEqual({ ...owned, revision: 1 });
     expect(first.data).toEqual({
+      revision: { increment: 1 },
       title: undefined,
       category: 'CHILDHOOD',
       textContent: undefined,
@@ -480,9 +485,9 @@ describe('MemoryVaultService', () => {
 
   it('PATCH tags: replaces the whole set in the same transaction; [] removes all', async () => {
     const { memoryVaultItem, memoryVaultTag, $transaction, service } = setup();
-    await service.update('owner-a', 'v1', { tags: ['Family', 'Childhood'] });
+    await service.update('owner-a', 'v1', { baseRevision: 1, tags: ['Family', 'Childhood'] });
     memoryVaultTag.findMany.mockResolvedValue([]);
-    await service.update('owner-a', 'v1', { tags: [] });
+    await service.update('owner-a', 'v1', { baseRevision: 1, tags: [] });
     const [replace, clear] = memoryVaultItem.update.mock.calls.map((c) => c[0]);
     expect(replace.data.tags).toEqual({
       deleteMany: {},
@@ -513,9 +518,10 @@ describe('MemoryVaultService', () => {
     async (method) => {
       const { memoryVaultItem, service } = setup();
       memoryVaultItem.update.mockRejectedValue(noMatch());
+      memoryVaultItem.count.mockResolvedValue(0); // not theirs: 404, never a stale-edit 409
       await expect(
         method === 'update'
-          ? service.update('owner-b', 'v1', { title: 'x', tags: ['Family'] })
+          ? service.update('owner-b', 'v1', { baseRevision: 1, title: 'x', tags: ['Family'] })
           : service.remove('owner-b', 'v1'),
       ).rejects.toThrow(NotFoundException);
       expect(memoryVaultItem.update.mock.calls[0][0].where.ownerUserId).toBe(
@@ -529,7 +535,7 @@ describe('MemoryVaultService', () => {
     const boom = new Error('connection lost');
     memoryVaultItem.update.mockRejectedValue(boom);
     await expect(service.remove('owner-a', 'v1')).rejects.toBe(boom);
-    await expect(service.update('owner-a', 'v1', {})).rejects.toBe(boom);
+    await expect(service.update('owner-a', 'v1', { baseRevision: 1 })).rejects.toBe(boom);
     memoryVaultItem.findFirst.mockRejectedValue(boom);
     await expect(service.findOwnedById('owner-a', 'v1')).rejects.toBe(boom);
   });

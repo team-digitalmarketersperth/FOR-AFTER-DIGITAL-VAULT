@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -583,6 +583,8 @@ const deathCase = (over: Partial<DeathCaseDetail> = {}): DeathCaseDetail => ({
       reportedDateOfDeath: '2026-09-08',
       note: 'She passed peacefully.',
       createdAt: '2026-09-10T00:00:00.000Z',
+      reporterNowDeclined: false,
+      reporterDeclineTiming: null,
     },
   ],
   auditEvents: [
@@ -594,6 +596,8 @@ const deathCase = (over: Partial<DeathCaseDetail> = {}): DeathCaseDetail => ({
   requiredConfirmations: 1,
   receivedConfirmations: 1,
   confirmationRequirementMet: true,
+  remainingEligibleReporters: 0,
+  confirmationRequirementReachable: true,
   ...over,
 });
 
@@ -613,6 +617,39 @@ describe('Death verification confirmations (Phase 19B)', () => {
     expect(screen.getByText(new RegExp(PENDING))).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Verify death…' })).toBeDisabled();
     expect(screen.getByRole('button', { name: /Reject/ })).toBeEnabled();
+  });
+
+  // Step 1, policy 10: surfaced to the reviewer only; nothing is decided for them.
+  it('an unreachable requirement and a reporter who declined later are shown; both decisions stay manual', async () => {
+    const base = deathCase();
+    show({
+      requiredConfirmations: 2,
+      receivedConfirmations: 1,
+      confirmationRequirementMet: false,
+      remainingEligibleReporters: 0,
+      confirmationRequirementReachable: false,
+      reports: base.reports.map((r) => ({ ...r, reporterNowDeclined: true, reporterDeclineTiming: 'AFTER_REPORT' as const })),
+    });
+    expect(await screen.findByText(/Can’t be met with the current Trusted Contacts/)).toBeInTheDocument();
+    expect(screen.getByText(/has since declined to be a Trusted Contact. Their report is kept and still counts./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Verify death…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Reject/ })).toBeEnabled();
+  });
+
+  it('Readiness F: a decline before the report, or one whose time was never recorded, is said so (the report still counts)', async () => {
+    show({ reports: deathCase({}).reports.map((r) => ({ ...r, reporterNowDeclined: true, reporterDeclineTiming: 'UNKNOWN' as const })) });
+    expect(await screen.findByText(/isn’t known whether that was before or after this report/)).toBeInTheDocument();
+    expect(screen.queryByText(/has since declined/)).not.toBeInTheDocument();
+    cleanup();
+    show({ reports: deathCase({}).reports.map((r) => ({ ...r, reporterNowDeclined: true, reporterDeclineTiming: 'BEFORE_REPORT' as const })) });
+    expect(await screen.findByText(/had declined to be a Trusted Contact before this report/)).toBeInTheDocument();
+  });
+
+  it('a reachable requirement and a current reporter show neither notice', async () => {
+    show({ requiredConfirmations: 2, receivedConfirmations: 1, confirmationRequirementMet: false, remainingEligibleReporters: 1 });
+    expect(await screen.findByText('1 of 2')).toBeInTheDocument();
+    expect(screen.queryByText(/Can’t be met/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/has since declined/)).not.toBeInTheDocument();
   });
 
   it('2 of 2: satisfied, Verify available (the API still decides)', async () => {

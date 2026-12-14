@@ -18,6 +18,7 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { RedisService } from '../src/redis/redis.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // Notification centre Step 2 on real HTTP, sessions, PostgreSQL, Redis and BullMQ.
 // The email provider is the fake inbox: nothing reaches Microsoft Graph. The
@@ -74,7 +75,7 @@ describe('Announcement test emails (e2e, PostgreSQL, provider mocked)', () => {
     // Drive the worker by hand from here on.
     await (processor as unknown as { worker: { close: () => Promise<void> } }).worker.close();
     for (const [k, email] of Object.entries(emails)) {
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
       ids[k] = (await prisma.user.findUniqueOrThrow({ where: { email } })).id;
     }
     await prisma.user.updateMany({ where: { email: { in: Object.values(emails) } }, data: { emailVerifiedAt: new Date() } });

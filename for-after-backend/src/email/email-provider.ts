@@ -12,6 +12,8 @@ export type EmailKind =
   | 'death-safety'
   | 'verify-email'
   | 'reset-password'
+  // PROD-006: a registration used an address that already has an account.
+  | 'account-exists'
   | 'admin-invitation'
   | 'change-email'
   | 'email-changed'
@@ -48,6 +50,8 @@ export class EmailSendError extends Error {
     readonly retryable: boolean,
     /** The provider's Retry-After (throttling), when it sent one. */
     readonly retryAfterMs?: number,
+    /** The connection failed after the request may have reached the provider: it may have been accepted (a retry can duplicate). */
+    readonly mayHaveBeenAccepted = false,
   ) {
     super(`email_send_failed: ${code}`);
     this.name = 'EmailSendError';

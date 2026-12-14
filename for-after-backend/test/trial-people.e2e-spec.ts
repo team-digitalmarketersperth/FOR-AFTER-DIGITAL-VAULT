@@ -19,6 +19,7 @@ import { SmsVerification } from '../src/sms/sms-verification.js';
 import { MAX_REACHED } from '../src/trusted-contacts/trusted-contacts.service.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
 import { FakeEmailProvider } from './fake-email.js';
+import { revisionOf } from './revision.js';
 
 // Trial restrictions Step 3: one Recipient and one Trusted Contact during an enforced active trial. Real PostgreSQL
 // (row locks); fake email inbox and SMS (nothing is ever sent); Stripe unconfigured (never called).
@@ -114,7 +115,7 @@ describe('Trial people caps (e2e, PostgreSQL)', () => {
     const first = (await addPerson('tia', 'Sofia').expect(201)).body;
     expectTrialLimit(await addPerson('tia', 'Second'), TRIAL_RECIPIENT_LIMIT);
     expect((await live('tia').recipients)).toBe(1);
-    await agents.tia.patch(api(`/recipients/${first.id}`)).send({ relationship: 'Daughter' }).expect(200);
+    await agents.tia.patch(api(`/recipients/${first.id}`)).send({ baseRevision: await revisionOf(`/recipients/${first.id}`), relationship: 'Daughter' }).expect(200);
     expect(await live('tia').recipients).toBe(1);
     await agents.tia.delete(api(`/recipients/${first.id}`)).expect(204);
     const again = (await addPerson('tia', 'Mia').expect(201)).body;
@@ -132,7 +133,7 @@ describe('Trial people caps (e2e, PostgreSQL)', () => {
     expect(inbox.sent.length).toBe(sentBefore + 1); // no invitation for a refused contact
     // Resend through the existing route (its own per-contact limit applies): no new contact.
     await agents.tia.post(api(`/trusted-contacts/${first.id}/invitation`)).send({ channel: 'EMAIL' }).expect(200);
-    await agents.tia.patch(api(`/trusted-contacts/${first.id}`)).send({ relationship: 'Brother' }).expect(200);
+    await agents.tia.patch(api(`/trusted-contacts/${first.id}`)).send({ baseRevision: await revisionOf(`/trusted-contacts/${first.id}`), relationship: 'Brother' }).expect(200);
     expect(await live('tia').contacts).toBe(1);
     await agents.tia.delete(api(`/trusted-contacts/${first.id}`)).expect(204);
     await addContact('tia', mobile(2)).expect(201);
@@ -168,7 +169,7 @@ describe('Trial people caps (e2e, PostgreSQL)', () => {
   it('ownership: another Customer cannot edit or delete these records, and their attempts change no count', async () => {
     const [mine] = (await agents.tia.get(api('/recipients')).expect(200)).body.items;
     const [contact] = (await agents.tia.get(api('/trusted-contacts')).expect(200)).body;
-    await agents.con.patch(api(`/recipients/${mine.id}`)).send({ firstName: 'Taken' }).expect(404);
+    await agents.con.patch(api(`/recipients/${mine.id}`)).send({ baseRevision: await revisionOf(`/recipients/${mine.id}`), firstName: 'Taken' }).expect(404);
     await agents.con.delete(api(`/recipients/${mine.id}`)).expect(404);
     await agents.con.delete(api(`/trusted-contacts/${contact.id}`)).expect(404);
     expect(await live('tia').recipients).toBe(1);
@@ -184,7 +185,7 @@ describe('Trial people caps (e2e, PostgreSQL)', () => {
     const people = (await agents.con.get(api('/recipients')).expect(200)).body;
     expect(people.pagination.total).toBe(3);
     expect((await agents.con.get(api('/trusted-contacts')).expect(200)).body).toHaveLength(2);
-    await agents.con.patch(api(`/recipients/${people.items[0].id}`)).send({ relationship: 'Friend' }).expect(200);
+    await agents.con.patch(api(`/recipients/${people.items[0].id}`)).send({ baseRevision: await revisionOf(`/recipients/${people.items[0].id}`), relationship: 'Friend' }).expect(200);
     expectTrialLimit(await addPerson('con'), TRIAL_RECIPIENT_LIMIT);
     // Two contacts is the product maximum for everyone: the existing refusal, without the plan offer.
     const tc = await addContact('con', mobile(30)).expect(409);

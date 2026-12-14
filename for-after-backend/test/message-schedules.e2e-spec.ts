@@ -11,6 +11,8 @@ import { MessagesModule } from '../src/messages/messages.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
+import { verifyEmail } from './verify-email.js';
+import { revisionOf } from './revision.js';
 
 // Real HTTP, validation, guards and PostgreSQL (DATABASE_URL from .env).
 // Sessions use MemoryStore; the Step 12 release queue uses the local Redis
@@ -88,7 +90,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -179,11 +181,11 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
     // A scheduled message is locked for Step 5 edits; status stays server-only.
     await lisa
       .patch(`/api/v1/messages/${messageA}`)
-      .send({ title: 'Changed' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${messageA}`), title: 'Changed' })
       .expect(409);
     await lisa
       .patch(`/api/v1/messages/${messageA}`)
-      .send({ status: 'RELEASED' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${messageA}`), status: 'RELEASED' })
       .expect(400);
   });
 
@@ -247,7 +249,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
     // Editable again through Step 5.
     await lisa
       .patch(`/api/v1/messages/${messageA}`)
-      .send({ title: 'Edited after unscheduling' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${messageA}`), title: 'Edited after unscheduling' })
       .expect(200);
   });
 

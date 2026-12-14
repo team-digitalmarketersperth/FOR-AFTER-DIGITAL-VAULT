@@ -24,6 +24,7 @@ import {
 import type { RedisService } from '../redis/redis.service.js';
 import {
   activeRelationship,
+  relationshipAuthority,
   TRUSTED_CONTACT_OTP_REQUESTED,
   TRUSTED_CONTACT_SMS_OTP_REQUESTED,
   TRUSTED_CONTACT_SESSION_COOKIE,
@@ -51,7 +52,16 @@ const setup = (
       sent.push(input);
     }),
   };
+  // count: how many candidate rows match; declined: the relationship's decline stands (PROD-001, persisted).
   const count = vi.fn().mockResolvedValue(contacts);
+  const declined = { value: false };
+  const findMany = vi.fn(async (args: unknown) =>
+    Array.from({ length: (await count(args)) as number }, () => ({
+      email: DAVID,
+      mobile: MAYA,
+      declinedAt: declined.value ? new Date('2026-11-01T00:00:00Z') : null,
+    })),
+  );
   // Twilio Verify stand-in: approves SMS_CODE only.
   const sms = {
     name: 'fake',
@@ -59,7 +69,7 @@ const setup = (
     check: vi.fn(async (_to: string, code: string) => code === SMS_CODE),
   };
   const service = new TrustedContactAuthService(
-    { trustedContact: { count } } as unknown as PrismaService,
+    { trustedContact: { findMany } } as unknown as PrismaService,
     { client: redis.client } as unknown as RedisService,
     delivery,
     new ConfigService({
@@ -74,7 +84,7 @@ const setup = (
     await new Promise((r) => setImmediate(r));
     return { ...res, code: sent.at(-1)?.code };
   };
-  return { service, redis, sent, count, request, sms };
+  return { service, redis, sent, count, declined, request, sms };
 };
 const wrongCode = (code: string) => (code === '000000' ? '111111' : '000000');
 
@@ -101,7 +111,7 @@ describe('TrustedContactAuthService: request OTP', () => {
         deletedAt: null,
         owner: { deletedAt: null },
       },
-      take: 1,
+      select: relationshipAuthority,
     });
     expect(activeRelationship({ emailNormalized: DAVID })).toMatchObject({
       deletedAt: null,
@@ -220,6 +230,17 @@ describe('TrustedContactAuthService: verify OTP', () => {
     );
   });
 
+  it('PROD-001: a declined relationship gets no code; a code sent before the decline no longer verifies', async () => {
+    const before = setup();
+    before.declined.value = true;
+    expect((await before.request()).code).toBeUndefined();
+
+    const { service, declined, request } = setup();
+    const { challengeId, code } = await request();
+    declined.value = true;
+    await expect(service.verifyOtp(challengeId, code!)).rejects.toThrow(INVALID_CODE);
+  });
+
   it('Recipient and Trusted Contact challenges are not interchangeable (shared Redis)', async () => {
     const redis = fakeRedis();
     const tc = setup({}, { redis });
@@ -268,7 +289,7 @@ describe('TrustedContactAuthService: SMS sign-in (shared Twilio Verify service)'
     await service.requestSmsOtp(MAYA, 'ip');
     expect(count).toHaveBeenCalledWith({
       where: { mobile: MAYA, deletedAt: null, owner: { deletedAt: null } },
-      take: 1,
+      select: relationshipAuthority,
     });
   });
 
@@ -300,6 +321,16 @@ describe('TrustedContactAuthService: SMS sign-in (shared Twilio Verify service)'
     removed.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
     await expect(removed.service.verifySmsOtp(MAYA, SMS_CODE)).rejects.toThrow(INVALID_CODE);
     expect(sessionKeys(removed.redis)).toHaveLength(0);
+  });
+
+  it('PROD-001: a declined mobile is never texted, and verify refuses it before Twilio is asked', async () => {
+    const { service, declined, sms, redis } = setup();
+    declined.value = true;
+    expect((await service.requestSmsOtp(MAYA, 'ip')).message).toBe(TRUSTED_CONTACT_SMS_OTP_REQUESTED);
+    expect(sms.send).not.toHaveBeenCalled();
+    await expect(service.verifySmsOtp(MAYA, SMS_CODE)).rejects.toThrow(INVALID_CODE);
+    expect(sms.check).not.toHaveBeenCalled();
+    expect(sessionKeys(redis)).toHaveLength(0);
   });
 
   it('provider error -> 503 with a safe message; rate limits per mobile and IP (429)', async () => {
@@ -375,6 +406,7 @@ describe('TrustedContactAuthService: sessions, cookie and config', () => {
     expect(
       setup({
         NODE_ENV: 'production',
+        TRUST_PROXY_HOPS: '1',
         TRUSTED_CONTACT_COOKIE_DOMAIN: '.x.test',
       }).service.cookieOptions(),
     ).toMatchObject({ secure: true, domain: '.x.test' });

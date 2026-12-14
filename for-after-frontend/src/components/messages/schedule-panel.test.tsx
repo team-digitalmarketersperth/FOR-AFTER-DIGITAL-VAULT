@@ -22,6 +22,7 @@ const message = (over: Partial<Message> = {}): Message => ({
     { id: 'r2', firstName: 'Tom', lastName: 'Lee', relationship: 'Son' },
   ],
   version: 1,
+  revision: 1,
   ...over,
 });
 const person = (id: string, firstName: string, birthday: string | null) => ({

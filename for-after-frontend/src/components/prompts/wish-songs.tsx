@@ -183,7 +183,7 @@ function SongItem({ song, controls, onRemoved }: { song: WishSong; controls: Rea
             href={link}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex w-fit items-center gap-1.5 rounded-sm text-sm font-semibold text-primary outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex w-fit items-center gap-1.5 rounded-sm text-sm font-semibold text-primary outline-none hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           >
             Open song
             <ExternalLink aria-hidden className="size-3.5" />

@@ -11,6 +11,10 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  hasAllowance,
+  NO_ALLOWANCE_TEXT,
+} from "@/components/account/storage-usage";
 import { Badge } from "@/components/admin/admin-ui";
 import { FormError } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
@@ -301,6 +305,12 @@ function Current({ b }: { b: BillingStatus }) {
             </dd>
           </div>
         )}
+        {b.state === "payment_issue" && b.subscription?.graceEndsAt && (
+          <div className="grid gap-0.5">
+            <dt className="text-sm text-foreground-muted">Full access until</dt>
+            <dd className="text-[15px]">{when(b.subscription.graceEndsAt)}</dd>
+          </div>
+        )}
       </dl>
       {!b.enabled ? (
         <p className="text-[15px] text-foreground-secondary">
@@ -330,14 +340,27 @@ function Current({ b }: { b: BillingStatus }) {
           </Button>
         </div>
       ) : null}
-      {b.state === "payment_issue" && (
-        <Note tone="warning">
-          Your last payment didn’t go through. Update your payment details to
-          keep your plan.
-        </Note>
-      )}
+      {b.state === "payment_issue" &&
+        (b.subscription?.status === "canceled" ? (
+          <Note tone="warning">
+            Your payment didn’t go through, so your subscription was cancelled.
+            You keep full access until the date above. After that you can still
+            view, download and delete what you’ve saved. Choose a plan below to
+            continue.
+          </Note>
+        ) : (
+          <Note tone="warning">
+            Your last payment didn’t go through. Update your payment details
+            with Manage billing to keep your plan. After the date above you can
+            still view, download and delete what you’ve saved, but not add or
+            change anything.
+          </Note>
+        ))}
       {b.state === "payment_pending" && (
-        <Note tone="warning">Your payment hasn’t been confirmed yet.</Note>
+        <Note tone="warning">
+          Your payment hasn’t been confirmed yet. Adding and changing unlock as
+          soon as it is. You can still read everything you’ve saved.
+        </Note>
       )}
       {b.state === "plan_unresolved" && (
         <Note tone="warning">
@@ -355,7 +378,10 @@ function Current({ b }: { b: BillingStatus }) {
           Your plan won’t renew. You keep full access until the date above.
         </Note>
       )}
-      {b.enforced && !b.hasAccess && b.state !== "plan_unresolved" && (
+      {b.enforced &&
+        !b.hasAccess &&
+        b.state !== "plan_unresolved" &&
+        b.state !== "payment_pending" && (
         <Note tone="warning">
           Choose a plan to keep adding and changing your messages, memories,
           story and wishes. You can still read everything you’ve saved, and
@@ -520,9 +546,12 @@ function Usage({ b }: { b: BillingStatus }) {
         {(() => {
           const u = storage.data;
           const used = u ? u.usedBytes + u.reservedBytes : undefined;
-          const text = u
-            ? `${formatBytes(used!, decimalLimit(u.limitBytes))} of ${formatBytes(u.limitBytes, decimalLimit(u.limitBytes))} used`
-            : "";
+          const applies = !!u && hasAllowance(u);
+          const text = !u
+            ? ""
+            : applies
+              ? `${formatBytes(used!, decimalLimit(u.limitBytes))} of ${formatBytes(u.limitBytes, decimalLimit(u.limitBytes))} used`
+              : `${formatBytes(used!, decimalLimit(u.limitBytes))} used`;
           return (
             <Meter
               label="Storage"
@@ -531,8 +560,12 @@ function Usage({ b }: { b: BillingStatus }) {
               value={text}
               valueText={text}
               used={used}
-              max={u?.limitBytes}
-              note="Shared across your whole account. Storage doesn’t reset each month."
+              max={applies ? u?.limitBytes : undefined}
+              note={
+                u && !applies
+                  ? NO_ALLOWANCE_TEXT
+                  : "Shared across your whole account. Storage doesn’t reset each month."
+              }
             />
           );
         })()}
@@ -650,7 +683,10 @@ const INTERVAL_LABEL: Record<PlanKey, string> = {
 function purchase(b: BillingStatus) {
   const options = b.checkoutOptions ?? [];
   // No second subscription and no tier switching (not built); the API also refuses a second Checkout.
-  const holds = HOLDS_SUBSCRIPTION.includes(b.state);
+  // Grace after Stripe cancelled the subscription: nothing is held, so a new plan can be chosen.
+  const holds =
+    HOLDS_SUBSCRIPTION.includes(b.state) &&
+    !(b.state === "payment_issue" && b.subscription?.status === "canceled");
   const tiers =
     b.enabled && !holds
       ? PAID_TIERS.filter((t) => options.some((o) => o.tier === t))

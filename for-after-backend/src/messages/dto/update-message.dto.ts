@@ -1,3 +1,4 @@
+import { BaseRevision } from '../../common/edit-revision.js';
 import {
   ContentType,
   IfDefined,
@@ -12,6 +13,10 @@ import {
 // are not editable. Changing contentType never touches attached media.
 // recipientIds, when present, replaces the whole assignment list.
 export class UpdateMessageDto {
+  /** Readiness S2-004: the `revision` this save was based on (from the last read). Stale → 409 STALE_EDIT. */
+  @BaseRevision()
+  baseRevision!: number;
+
   @IfDefined()
   @Title()
   title?: string;

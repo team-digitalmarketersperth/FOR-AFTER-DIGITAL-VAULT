@@ -30,6 +30,7 @@ import { RedisService } from '../src/redis/redis.service.js';
 import { TrustedContactAuthModule } from '../src/trusted-contact-auth/trusted-contact-auth.module.js';
 import { TrustedContactOtpDelivery } from '../src/trusted-contact-auth/trusted-contact-auth.service.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Notification centre Step 5: the whole workflow over real HTTP, sessions,
 // guards, PostgreSQL, Redis, BullMQ and both workers (driven by hand), with
@@ -137,7 +138,7 @@ describe('Notification centre workflow (e2e, Step 5, provider mocked)', () => {
 
     for (const [k, email] of Object.entries(people)) {
       await resetThrottle(); // registration is rate-limited per IP
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
     }
     ids.push(...(await prisma.user.findMany({ where: { email: { in: Object.values(people) } }, select: { id: true } })).map((u) => u.id));
     await prisma.user.updateMany({ where: { email: { in: Object.values(people) } }, data: { emailVerifiedAt: new Date() } });

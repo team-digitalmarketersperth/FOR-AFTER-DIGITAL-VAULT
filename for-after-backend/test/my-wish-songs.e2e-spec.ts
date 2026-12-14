@@ -10,6 +10,7 @@ import { SONGS_MAX } from '../src/my-wishes/dto/save-my-wish-song.dto.js';
 import { MyWishesModule } from '../src/my-wishes/my-wishes.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // Funeral songs in My Wishes: real HTTP, validation, guards, sessions and
 // PostgreSQL. Fictional data and link ids only; nothing is ever fetched.
@@ -79,7 +80,7 @@ describe('My Wishes songs (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);

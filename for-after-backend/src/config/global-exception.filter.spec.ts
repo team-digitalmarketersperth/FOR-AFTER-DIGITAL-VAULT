@@ -10,6 +10,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
+import { ClientOfflineError, ErrorReply, SocketTimeoutError } from 'redis';
 import { Prisma } from '../generated/prisma/client.js';
 import { GlobalExceptionFilter } from './global-exception.filter.js';
 
@@ -41,6 +42,20 @@ const run = (exception: unknown, traceId: string | null = null) => {
 
 describe('GlobalExceptionFilter', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['in-flight command dropped (socket timeout)', new SocketTimeoutError(5000)],
+    ['reconnecting (offline)', new ClientOfflineError()],
+  ])('Redis unreachable (%s) → generic 503, nothing leaked, still logged', (_, err) => {
+    const out = run(err, 'trace-1');
+    expect(out.status).toBe(503);
+    expect(out.body).toEqual({ statusCode: 503, message: 'Service temporarily unavailable. Please try again shortly.', traceId: 'trace-1' });
+    expect(out.logged).toContain('unhandled_exception');
+  });
+
+  it('a Redis error reply (a bug, not an outage) stays a 500', () => {
+    expect(run(new ErrorReply('WRONGTYPE Operation against a key')).status).toBe(500);
+  });
 
   it.each([
     [new BadRequestException(['email must be an email']), 400],

@@ -20,6 +20,7 @@ const asset = (over: Partial<StorageAsset> = {}): StorageAsset => ({
   uploadState: 'ready',
   deletion: 'active',
   legacyStorage: false,
+  storageProvider: 'RAILWAY',
   createdAt: T,
   updatedAt: T,
   verifiedAt: T,

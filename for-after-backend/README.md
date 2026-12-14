@@ -78,7 +78,7 @@
 - Redis 7 on `localhost:6379`. With Docker Desktop:
 
   ```bash
-  docker run -d --name for-after-redis --restart unless-stopped -p 6379:6379 redis:7-alpine
+  docker run -d --name for-after-redis --restart unless-stopped -p 127.0.0.1:6379:6379 redis:7-alpine
   ```
 
 ### Setup

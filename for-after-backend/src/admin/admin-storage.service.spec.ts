@@ -65,6 +65,7 @@ describe('AdminStorageService', () => {
       uploadState: 'ready',
       deletion: 'active',
       legacyStorage: false,
+      storageProvider: 'IMAGEKIT',
       createdAt: NOW.toISOString(),
       updatedAt: NOW.toISOString(),
       verifiedAt: NOW.toISOString(),

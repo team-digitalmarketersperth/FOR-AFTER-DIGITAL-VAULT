@@ -14,6 +14,7 @@ import { MicrosoftGraphEmailProvider } from '../src/email/microsoft-email-provid
 import { MediaStorage } from '../src/media/storage/media-storage.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { WorkerModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // EMAIL_PROVIDER=microsoft through the production composition roots (API:
 // AppModule, worker: WorkerModule), with NO real Microsoft access: fictional
@@ -107,7 +108,7 @@ describe('Microsoft Graph email in the API and the worker (e2e)', () => {
   });
 
   it('API-originated: registration sends the verification email through Graph, with the app-only token', async () => {
-    await request(api.getHttpServer()).post('/api/v1/auth/register').send({ email: owner, password, firstName: 'Lisa', lastName: 'Test' }).expect(201);
+    await request(api.getHttpServer()).post('/api/v1/auth/register').send({ email: owner, password, firstName: 'Lisa', lastName: 'Test' }).expect(202).then(() => verifyEmail(owner));
     await until(() => graph.some((g) => g.to === owner));
     expect(graph.find((g) => g.to === owner)).toMatchObject({ auth: 'Bearer fake-graph-token' });
   });

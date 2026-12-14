@@ -14,7 +14,7 @@ export default function RegisterPage() {
       <RegisterForm />
       <p className="mt-8 text-sm text-foreground-muted">
         Already have an account?{' '}
-        <Link href="/login" className="rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-ring">
+        <Link href="/login" className="rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring">
           Sign in
         </Link>
       </p>

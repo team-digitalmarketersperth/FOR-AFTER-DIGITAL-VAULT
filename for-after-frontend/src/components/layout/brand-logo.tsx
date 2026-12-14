@@ -19,7 +19,7 @@ export function BrandLogo({
     <Link
       href={href}
       className={cn(
-        'inline-block rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring',
+        'inline-block rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-4 focus-visible:outline-ring',
         className,
       )}
     >

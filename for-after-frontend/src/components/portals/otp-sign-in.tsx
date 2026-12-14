@@ -350,7 +350,7 @@ function CodeStep({
         <button
           type="button"
           onClick={onChange}
-          className="rounded-sm text-foreground-muted underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+          className="rounded-sm text-foreground-muted underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
         >
           {isSms ? 'Use a different mobile number' : 'Use a different email'}
         </button>
@@ -374,7 +374,7 @@ export function WrongPlaceNote() {
   return (
     <p className="text-sm text-foreground-muted">
       Have your own For After account?{' '}
-      <Link href="/login" className="rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-ring">
+      <Link href="/login" className="rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring">
         Sign in here instead
       </Link>
     </p>

@@ -247,6 +247,19 @@ describe('AI companion allowances (e2e, PostgreSQL, Groq faked)', () => {
     });
   });
 
+  it('Readiness G: a reservation taken in the last second of a month and settled after it is charged to that month, never the new one', async () => {
+    const d = new Date();
+    const end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+    const before = await usage.status(ids.comp, new Date(end.getTime() - 1));
+    const id = await usage.reserve(ids.comp, randomUUID(), 55_000, new Date(end.getTime() - 1000));
+    // In flight across the boundary: it holds a slot in the old month only.
+    expect(await usage.status(ids.comp, new Date(end.getTime() - 1))).toMatchObject({ inProgress: 1 });
+    expect(await usage.status(ids.comp, end)).toMatchObject({ used: 0, inProgress: 0, remaining: 200 });
+    await usage.settle(id!, new Date(end.getTime() + 2000)); // the reply completes after midnight UTC
+    expect(await usage.status(ids.comp, new Date(end.getTime() - 1))).toMatchObject({ used: (before as { used: number }).used + 1, inProgress: 0 });
+    expect(await usage.status(ids.comp, new Date(end.getTime() + 3000))).toMatchObject({ used: 0, remaining: 200 });
+  });
+
   it('usage rows hold metadata only: no prompt or reply text anywhere in them', async () => {
     const rows = await prisma.aiUsage.findMany({ where: { userId: { in: Object.values(ids) } } });
     expect(rows.length).toBeGreaterThan(0);

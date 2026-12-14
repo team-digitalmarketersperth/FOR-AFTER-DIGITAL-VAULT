@@ -14,6 +14,7 @@ const routeFetch = (routes: Parameters<typeof stubFetch>[0]) => stubFetch({ 'GET
 const response = (key: string, textContent: string) => ({
   id: `r-${key}`,
   promptKey: key,
+  revision: 1,
   textContent,
   privateNote: 'kept private',
   createdAt: '2026-09-01T00:00:00Z',
@@ -148,6 +149,7 @@ describe('My Story workspace (approved design)', () => {
     expect(api.called('PUT', '/my-story/prompts/childhood.home/response')[0].body).toEqual({
       textContent: 'A small house. By the sea.',
       privateNote: 'kept private',
+      baseRevision: 1,
     });
     // Still on the same question after the list refreshes.
     expect(question()).toHaveTextContent('What was the place you grew up in like?');
@@ -220,7 +222,7 @@ describe('My Story workspace (approved design)', () => {
     await next();
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save and continue' }));
     await waitFor(() => expect(question()).toHaveTextContent('Is there a family tradition you love?'));
-    expect(api.called('PUT', '/my-story/prompts/childhood.school/response')[0].body).toEqual({ textContent: 'Unsaved words.', privateNote: null });
+    expect(api.called('PUT', '/my-story/prompts/childhood.school/response')[0].body).toEqual({ textContent: 'Unsaved words.', privateNote: null, baseRevision: 0 });
 
     await userEvent.type(answer(), 'Thrown away.');
     await userEvent.click(screen.getByRole('button', { name: /Previous question/ }));

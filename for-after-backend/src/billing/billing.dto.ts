@@ -34,6 +34,11 @@ export class BillingAdminQueryDto extends PageQueryDto {
   @Matches(/^sub_[A-Za-z0-9]{1,100}$/, { message: 'subscriptionReference is invalid' })
   subscriptionReference?: string;
 
+  /** S2-001: only accounts holding more than one live subscription. */
+  @IsOptional()
+  @IsIn(['multiple_subscriptions'], { message: 'alert must be: multiple_subscriptions' })
+  alert?: 'multiple_subscriptions';
+
   /** Account-created range; at most 366 days. */
   @IsOptional()
   @IsISO8601({ strict: true })

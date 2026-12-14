@@ -1,3 +1,4 @@
+import { BaseRevision } from '../../common/edit-revision.js';
 import { applyDecorators } from '@nestjs/common';
 import {
   ArrayMaxSize,
@@ -43,6 +44,10 @@ export const MEMORY_LINKS_MAX = 100;
 // (an answer may be files or memories only); memoryVaultItemIds present =
 // the whole set of linked memories is replaced ([] unlinks all).
 export class SaveMyStoryResponseDto {
+  /** Readiness S2-004: the answer's `revision` when loaded (0 = no saved answer). Stale → 409 STALE_EDIT. */
+  @BaseRevision(0)
+  baseRevision!: number;
+
   @ValidateIf((_, v) => v !== undefined && v !== null)
   @AnswerText(MY_STORY_ANSWER_MAX)
   textContent?: string | null;

@@ -4,8 +4,8 @@ import { ApiError } from './errors';
 
 // Message media and Memory Vault media share one contract under different
 // owners. File bytes never pass through the API: the browser uploads them
-// straight to the private media provider (ImageKit) with a short-lived,
-// server-signed upload token, and views them through short-lived signed URLs.
+// straight to the private media provider (a Railway Storage Bucket, or
+// ImageKit before it) with a short-lived, server-signed upload policy, and views them through short-lived signed URLs.
 export type MediaScope =
   | { kind: 'messages'; id: string }
   | { kind: 'memory-vault'; id: string }
@@ -34,7 +34,8 @@ export type MediaAsset = {
 
 // Multipart POST of `fields` plus the file (as `file`) to `url`. Every field
 // is part of the server's signature: the browser cannot change any of them.
-export type UploadTarget = { url: string; fields: Record<string, string> };
+// fileId: what to report on completion when the provider's own reply has none (a bucket POST).
+export type UploadTarget = { url: string; fields: Record<string, string>; fileId?: string };
 type UploadUrl = {
   mediaAssetId: string;
   upload: UploadTarget;
@@ -100,6 +101,12 @@ export type StorageUsage = {
   remainingBytes: number;
   percentage: number;
   level: StorageLevel;
+  /**
+   * False when no allowance applies now (trial not started or ended, payment pending, plan unresolved, access ended):
+   * limitBytes, remainingBytes, percentage and level are then only the server's enforcement fallback, never shown.
+   * Absent (an older API) means true.
+   */
+  allowanceApplies?: boolean;
   /** READY bytes per source; sums to usedBytes. */
   breakdown: { source: StorageSource; bytes: number }[];
 };
@@ -217,7 +224,7 @@ export function uploadToProvider(
     };
     const refused = () => new ApiError('server', xhr.status, 'The upload was not accepted. Please try again.');
     xhr.onload = () => {
-      const fileId = (xhr.response as { fileId?: unknown } | null)?.fileId;
+      const fileId = (xhr.response as { fileId?: unknown } | null)?.fileId ?? upload.fileId;
       if (xhr.status >= 200 && xhr.status < 300 && typeof fileId === 'string') resolve(fileId);
       else reject(refused());
     };

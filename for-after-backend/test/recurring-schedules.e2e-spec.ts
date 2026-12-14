@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
+import { revisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MediaModule } from '../src/media/media.module.js';
@@ -23,6 +24,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { eligibleGrant } from '../src/recipient-auth/recipient-auth.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 16 end to end: NOW, BIRTHDAY, ANNIVERSARY, CUSTOM_EVENT and the
 // per-Recipient release records, with real HTTP, PostgreSQL, local Redis and
@@ -141,7 +143,7 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
       const agent = request.agent(app.getHttpServer());
       await agent
         .post('/api/v1/auth/login')
@@ -341,7 +343,7 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
       expect(body.releasedRecipientCount).toBe(1);
       await ana
         .patch(`/api/v1/messages/${id}`)
-        .send({ title: 'x' })
+        .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), title: 'x' })
         .expect(409);
       expect(await statusOf(id)).toBe('SCHEDULED');
     });

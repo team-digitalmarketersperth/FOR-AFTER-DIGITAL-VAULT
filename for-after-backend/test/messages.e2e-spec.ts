@@ -10,6 +10,8 @@ import { MessagesModule } from '../src/messages/messages.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
+import { verifyEmail } from './verify-email.js';
+import { revisionOf } from './revision.js';
 
 // Real HTTP, validation, guards and PostgreSQL (DATABASE_URL from .env).
 // Sessions use MemoryStore so Redis is not needed. Fictional data only; the
@@ -76,7 +78,7 @@ describe('Messages (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -167,16 +169,16 @@ describe('Messages (e2e, PostgreSQL)', () => {
     const url = `${base}/${messageId}`;
     await lisa.get(url).expect(200);
     expect(
-      (await lisa.patch(url).send({ title: 'For Sofia, always' }).expect(200))
+      (await lisa.patch(url).send({ baseRevision: await revisionOf(url), title: 'For Sofia, always' }).expect(200))
         .body.title,
     ).toBe('For Sofia, always');
     expect(
-      (await lisa.patch(url).send({ textContent: 'Still proud.' }).expect(200))
+      (await lisa.patch(url).send({ baseRevision: await revisionOf(url), textContent: 'Still proud.' }).expect(200))
         .body.textContent,
     ).toBe('Still proud.');
     const reassigned = await lisa
       .patch(url)
-      .send({ recipientIds: [sofiaId, davidId] })
+      .send({ baseRevision: await revisionOf(url), recipientIds: [sofiaId, davidId] })
       .expect(200);
     expect(recipientIds(reassigned)).toEqual([sofiaId, davidId].sort());
 
@@ -188,7 +190,7 @@ describe('Messages (e2e, PostgreSQL)', () => {
       { ownerUserId: crypto.randomUUID() },
       { contentType: 'DOCUMENT' },
     ]) {
-      await lisa.patch(url).send(body).expect(400);
+      await lisa.patch(url).send({ baseRevision: await revisionOf(url), ...body }).expect(400);
     }
   });
 
@@ -208,7 +210,7 @@ describe('Messages (e2e, PostgreSQL)', () => {
     const url = `${base}/${messageId}`;
     await lisa
       .patch(url)
-      .send({ title: 'Should not apply', recipientIds: [sofiaId, michaelId] })
+      .send({ baseRevision: await revisionOf(url), title: 'Should not apply', recipientIds: [sofiaId, michaelId] })
       .expect(400);
     const after = await lisa.get(url).expect(200);
     expect(recipientIds(after)).toEqual([sofiaId, davidId].sort());
@@ -228,7 +230,7 @@ describe('Messages (e2e, PostgreSQL)', () => {
     const url = `${base}/${messageId}`;
     const responses = [
       await john.get(url).expect(404),
-      await john.patch(url).send({ title: 'Hacked' }).expect(404),
+      await john.patch(url).send({ baseRevision: await revisionOf(url), title: 'Hacked' }).expect(404),
       await john.delete(url).expect(404),
     ];
     for (const res of responses) {
@@ -258,7 +260,7 @@ describe('Messages (e2e, PostgreSQL)', () => {
       data: { status: 'SCHEDULED' },
     });
     const url = `${base}/${res.body.id}`;
-    await lisa.patch(url).send({ title: 'Changed' }).expect(409);
+    await lisa.patch(url).send({ baseRevision: await revisionOf(url), title: 'Changed' }).expect(409);
     await lisa.delete(url).expect(409);
   });
 
@@ -266,7 +268,7 @@ describe('Messages (e2e, PostgreSQL)', () => {
     const url = `${base}/${messageId}`;
     await lisa.delete(url).expect(204);
     await lisa.get(url).expect(404);
-    await lisa.patch(url).send({ title: 'X' }).expect(404);
+    await lisa.patch(url).send({ baseRevision: await revisionOf(url), title: 'X' }).expect(404);
     await lisa.delete(url).expect(404);
     expect(ids(await lisa.get(base).expect(200))).not.toContain(messageId);
 

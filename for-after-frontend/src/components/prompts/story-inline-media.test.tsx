@@ -26,6 +26,7 @@ const prompt = (key: string, text: string, response: Prompt['response'] = null):
 const answer = (over: Partial<NonNullable<Prompt['response']>> = {}) => ({
   id: 'r1',
   promptKey: A,
+  revision: 1,
   textContent: 'By train.',
   privateNote: null,
   memories: [],
@@ -210,7 +211,7 @@ describe('My Story focused editor: inline media and memories', () => {
     await userEvent.click(within(await within(dialog).findByRole('list', { name: 'Memories you can link' })).getByRole('button', { name: 'Choose' }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link 1 memory' }));
     await waitFor(() => expect(api.called('PUT', `${base(A)}/response`)).toHaveLength(1));
-    expect(api.called('PUT', `${base(A)}/response`)[0].body).toEqual({ memoryVaultItemIds: ['m2', 'm1'] });
+    expect(api.called('PUT', `${base(A)}/response`)[0].body).toEqual({ memoryVaultItemIds: ['m2', 'm1'], baseRevision: 1 });
     expect(screen.getByLabelText('Your answer')).toHaveValue('By train. And back.');
   });
 
@@ -241,7 +242,7 @@ describe('My Story focused editor: inline media and memories', () => {
     fail = false;
     await userEvent.click(screen.getByRole('button', { name: 'Save answer' }));
     expect(await screen.findByText('Your answer and private note are saved.')).toBeInTheDocument();
-    expect(api.called('PUT', `${base(A)}/response`)[1].body).toEqual({ textContent: 'By train.', privateNote: 'Ask Mum about the date. 1972?' });
+    expect(api.called('PUT', `${base(A)}/response`)[1].body).toEqual({ textContent: 'By train.', privateNote: 'Ask Mum about the date. 1972?', baseRevision: 1 });
   });
 
   it('not answered yet: sharing explains it needs a saved answer', async () => {

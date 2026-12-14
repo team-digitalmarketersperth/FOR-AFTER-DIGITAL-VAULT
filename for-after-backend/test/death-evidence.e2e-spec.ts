@@ -34,6 +34,7 @@ import { TrustedContactOtpDelivery } from '../src/trusted-contact-auth/trusted-c
 import { TrustedContactPortalModule } from '../src/trusted-contact-portal/trusted-contact-portal.module.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 19A end to end: real HTTP, guards, PostgreSQL, Redis and the safeguard
 // worker; the media provider and clamd are in-memory fakes (no ImageKit, no
@@ -208,7 +209,7 @@ describe('Death verification evidence (e2e)', () => {
       await http()
         .post(api('/auth/register'))
         .send({ email, password, firstName: key, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     await prisma.user.update({ where: { email: users.admin }, data: { role: 'ADMIN' } });
     for (const [key, email] of Object.entries(users)) {

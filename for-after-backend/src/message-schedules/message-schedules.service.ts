@@ -13,7 +13,9 @@ import { MessageReleaseQueue } from '../message-release/message-release-queue.se
 import { createFirstOccurrences } from '../message-release/recipient-occurrences.js';
 import { checkComposition } from '../messages/message-composition.js';
 import { recordActivity } from '../activity/customer-activity.js';
+import { staleEditError } from '../common/edit-revision.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CorrectRecipientsDto } from './dto/correct-recipients.dto.js';
 import { CreateMessageScheduleDto } from './dto/create-message-schedule.dto.js';
 import { UpdateMessageScheduleDto } from './dto/update-message-schedule.dto.js';
 import { isIanaZone, isValidMonthDay, localDateTime } from './recurrence.js';
@@ -30,6 +32,9 @@ const scheduleSelect = {
   annualDay: true,
   eventDate: true,
   eventLabel: true,
+  // Readiness S2-005: set when the release was refused for a reason only the Customer can fix.
+  releaseBlockedAt: true,
+  releaseBlockedReason: true,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.MessageScheduleSelect;
@@ -85,6 +90,8 @@ export const ALREADY_SCHEDULED = 'Message already has a schedule.';
 export const NOT_DRAFT = 'Only draft messages can be scheduled.';
 export const NOT_SCHEDULED = 'Message is not scheduled.';
 export const NO_RECIPIENTS = 'Assign at least one recipient before scheduling.';
+export const RECIPIENTS_NOT_YOURS = 'Choose people from your own list.';
+export const STILL_HAS_RECIPIENTS = 'This message still has someone to receive it. Edit it to change who receives it.';
 export const MISSING_BIRTHDAY =
   'Every recipient needs a birthday for a birthday release. Add it in People I Love, or remove that recipient.';
 export const ALREADY_RELEASED_TO_SOME =
@@ -227,7 +234,7 @@ const rebuildOccurrences = async (
   }
 };
 
-const pendingOccurrences = (tx: Prisma.TransactionClient, messageId: string) =>
+const pendingOccurrences = (tx: Prisma.TransactionClient | PrismaService, messageId: string) =>
   tx.messageRecipientRelease.findMany({
     where: { messageId, releasedAt: null },
     select: { id: true, dueAt: true },
@@ -402,7 +409,8 @@ export class MessageSchedulesService {
         await this.assertNothingReleased(tx, messageId);
         const schedule = await tx.messageSchedule.update({
           where: this.scheduledBy(ownerUserId, messageId),
-          data: toData(state),
+          // Readiness S2-005: a changed schedule is re-evaluated by the worker.
+          data: { ...toData(state), releaseBlockedAt: null, releaseBlockedReason: null },
           select: scheduleSelect,
         });
         await rebuildOccurrences(tx, messageId, state, now);
@@ -426,6 +434,53 @@ export class MessageSchedulesService {
     await this.releaseQueue.syncOccurrences(messageId, updated.occurrences);
     // Only reachable before any release (assertNothingReleased).
     return { ...updated.schedule, releasedRecipientCount: 0 };
+  }
+
+  /**
+   * Readiness S2-005: the supported correction for a scheduled message with no one left to receive it (everyone it was
+   * for was removed). Assigns existing, live People without unscheduling: the schedule stands, a held (blocked) release
+   * resumes, and recurring occurrences are rebuilt as on a schedule change. The route skips the plan gate (like
+   * unscheduling): the usual way (unschedule, edit, schedule again) needs plan access, while scheduled messages still
+   * release. Only for this state; any other recipient change goes through the editor.
+   */
+  async correctRecipients(ownerUserId: string, messageId: string, dto: CorrectRecipientsDto): Promise<ScheduleResponse> {
+    const stored = await this.prisma.messageSchedule.findFirst({ where: this.scheduledBy(ownerUserId, messageId), select: scheduleSelect });
+    if (!stored) throw await this.missing(ownerUserId, messageId);
+    const live = await this.prisma.recipient.count({ where: { id: { in: dto.recipientIds }, ownerUserId, deletedAt: null } });
+    if (live !== dto.recipientIds.length) throw new BadRequestException(RECIPIENTS_NOT_YOURS);
+    const now = new Date();
+    const schedule = await this.prisma.$transaction(async (tx) => {
+      // The Message row lock every schedule change takes (status unchanged).
+      const { count } = await tx.message.updateMany({
+        where: { ...this.ownedMessage(ownerUserId, messageId), status: MessageStatus.SCHEDULED },
+        data: { status: MessageStatus.SCHEDULED },
+      });
+      if (!count) return null;
+      const { revision } = await tx.message.findUniqueOrThrow({ where: { id: messageId }, select: { revision: true } });
+      if (revision !== dto.baseRevision) throw staleEditError();
+      if (await tx.messageRecipient.count({ where: { messageId, recipient: { deletedAt: null } } })) {
+        throw new ConflictException(STILL_HAS_RECIPIENTS);
+      }
+      await tx.message.update({
+        where: { id: messageId },
+        data: {
+          recipients: { deleteMany: {}, create: dto.recipientIds.map((recipientId) => ({ recipientId })) },
+          revision: { increment: 1 },
+        },
+      });
+      const row = await tx.messageSchedule.update({
+        where: { messageId },
+        data: { releaseBlockedAt: null, releaseBlockedReason: null },
+        select: scheduleSelect,
+      });
+      await rebuildOccurrences(tx, messageId, row, now);
+      await recordActivity(tx, { userId: ownerUserId, type: 'MESSAGE_RECIPIENTS_CHANGED', entityId: messageId });
+      return row;
+    });
+    if (!schedule) throw await this.missing(ownerUserId, messageId);
+    await this.releaseQueue.sync(messageId, schedule);
+    await this.releaseQueue.syncOccurrences(messageId, await pendingOccurrences(this.prisma, messageId));
+    return this.findForMessage(ownerUserId, messageId);
   }
 
   // A recurring Message that already released to someone can never go back

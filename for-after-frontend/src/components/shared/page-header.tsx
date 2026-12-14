@@ -21,7 +21,7 @@ export function PageHeader({
       {back && (
         <Link
           href={back.href}
-          className="inline-flex w-fit items-center gap-2 rounded-sm text-sm text-foreground-muted outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex w-fit items-center gap-2 rounded-sm text-sm text-foreground-muted outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
         >
           <ArrowLeft aria-hidden strokeWidth={1.5} className="size-4" />
           {back.label}

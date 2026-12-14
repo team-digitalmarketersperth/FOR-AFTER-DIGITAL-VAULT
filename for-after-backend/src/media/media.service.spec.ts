@@ -248,7 +248,7 @@ describe('MediaService.createUploadUrl', () => {
     );
     expect(data.storageKey).not.toContain('passwd');
     expect(data).not.toHaveProperty('status');
-    expect(data).not.toHaveProperty('storageProvider'); // DB default IMAGEKIT
+    expect(data.storageProvider).toBeUndefined(); // the fake names no provider: DB default IMAGEKIT
     expect(storage.createUpload).toHaveBeenCalledWith(
       data.storageKey,
       'image/jpeg',

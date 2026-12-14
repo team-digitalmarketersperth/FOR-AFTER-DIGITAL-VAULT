@@ -27,6 +27,7 @@ const message = (over: Partial<Message> = {}): Message => ({
   updatedAt: '2026-09-02T00:00:00Z',
   recipients: [{ id: 'r1', firstName: 'Sofia', lastName: null, relationship: 'Daughter' }],
   version: 3,
+  revision: 1,
   ...over,
 });
 const sofia = { id: 'r1', firstName: 'Sofia', lastName: null, relationship: 'Daughter', email: null, mobile: null, birthday: null };

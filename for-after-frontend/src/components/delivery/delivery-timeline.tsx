@@ -52,7 +52,7 @@ function Event({
         {detail && <p className="text-sm text-foreground-muted">{detail}</p>}
         <Link
           href={`/messages/${messageId}`}
-          className="mt-1 inline-flex w-fit items-center gap-1.5 text-sm font-medium text-primary outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="mt-1 inline-flex w-fit items-center gap-1.5 text-sm font-medium text-primary outline-none hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           View message
           <ArrowRight aria-hidden strokeWidth={1.5} className="size-3.5" />
@@ -244,7 +244,7 @@ export function ComingUp() {
           </ul>
           <Link
             href={TIMELINE_HREF}
-            className="group mt-5 inline-flex items-center gap-2 text-sm font-medium text-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="group mt-5 inline-flex items-center gap-2 text-sm font-medium text-primary outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             View delivery timeline
             <ArrowRight aria-hidden strokeWidth={1.5} className="size-4 transition-transform duration-200 group-hover:translate-x-0.5" />

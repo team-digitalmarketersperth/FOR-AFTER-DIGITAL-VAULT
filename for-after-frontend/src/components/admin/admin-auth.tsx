@@ -222,7 +222,7 @@ export function MfaSetup() {
               />
             </div>
             <details className="group rounded-md bg-surface-muted p-4 text-sm">
-              <summary className="cursor-pointer rounded-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-ring">
+              <summary className="cursor-pointer rounded-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring">
                 Can&apos;t scan it? Enter a setup key instead
               </summary>
               <div className="mt-3 grid gap-3">

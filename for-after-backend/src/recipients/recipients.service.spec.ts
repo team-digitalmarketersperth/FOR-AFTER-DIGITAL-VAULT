@@ -222,9 +222,9 @@ describe('RecipientsService', () => {
 
   it('update is a single owner-scoped write with only DTO fields', async () => {
     const { recipient, service } = setup();
-    await service.update('owner-a', 'r1', { lastName: null, birthday: null });
+    await service.update('owner-a', 'r1', { baseRevision: 1, lastName: null, birthday: null });
     const { where, data } = recipient.update.mock.calls[0][0];
-    expect(where).toEqual(ownedBy('owner-a', 'r1'));
+    expect(where).toEqual({ ...ownedBy('owner-a', 'r1'), revision: 1 }); // Readiness S2-004: the base revision is part of the write
     expect(data).toMatchObject({ lastName: null, birthday: null });
     expect(data).not.toHaveProperty('ownerUserId');
   });
@@ -232,8 +232,9 @@ describe('RecipientsService', () => {
   it('cross-user update and delete become 404 (P2025)', async () => {
     const { recipient, service } = setup();
     recipient.update.mockRejectedValue(notFound());
+    recipient.count.mockResolvedValue(0); // not theirs: a 404, never a stale-edit conflict that confirms the row exists
     await expect(
-      service.update('owner-b', 'r1', { firstName: 'X' }),
+      service.update('owner-b', 'r1', { baseRevision: 1, firstName: 'X' }),
     ).rejects.toThrow(NotFoundException);
     await expect(service.remove('owner-b', 'r1')).rejects.toThrow(
       NotFoundException,

@@ -12,6 +12,7 @@ import { EmailProvider } from '../src/email/email-provider.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Notification centre Step 1 on real HTTP, sessions, PostgreSQL and Redis
 // throttling. Drafts and previews only: the fake inbox (registration emails
@@ -57,7 +58,7 @@ describe('Email announcement drafts (e2e, PostgreSQL)', () => {
     await app.init();
     prisma = app.get(PrismaService);
     for (const [k, email] of Object.entries(emails)) {
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
       ids[k] = (await prisma.user.findUniqueOrThrow({ where: { email } })).id;
     }
     await prisma.user.updateMany({ where: { email: { in: Object.values(emails) } }, data: { emailVerifiedAt: new Date() } });

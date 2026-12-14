@@ -34,6 +34,7 @@ const message = (over: Partial<Message> = {}): Message => ({
   updatedAt: '2026-09-02T00:00:00Z',
   recipients: [{ id: 'r1', firstName: 'Sofia', lastName: null, relationship: 'Daughter' }],
   version: 1,
+  revision: 4,
   ...over,
 });
 
@@ -136,7 +137,31 @@ describe('Messages', () => {
     await userEvent.type(title, 'New title');
     await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith('/messages/m1'));
-    expect(api.called('PATCH', '/messages/m1')[0].body).toMatchObject({ title: 'New title', recipientIds: ['r1'] });
+    // Readiness S2-004: the save names the revision the form was loaded from.
+    expect(api.called('PATCH', '/messages/m1')[0].body).toMatchObject({ title: 'New title', recipientIds: ['r1'], baseRevision: 4 });
+  });
+
+  it('Readiness S2-004: a stale save (409 STALE_EDIT) keeps what was typed, explains it and offers review or reload', async () => {
+    routeFetch({
+      'GET /messages/m1': json(200, message()),
+      'GET /recipients': json(200, page([person('r1', 'Sofia')])),
+      'PATCH /messages/m1': json(409, {
+        statusCode: 409,
+        code: 'STALE_EDIT',
+        message: 'This was changed in another tab or on another device after you opened it, so your changes weren’t saved.',
+      }),
+    });
+    renderWithClient(<EditMessage id="m1" />);
+    const title = await screen.findByLabelText('Title');
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Typed in the stale tab');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/changed in another tab or on another device/)).toBeInTheDocument();
+    expect(screen.getByText(/What you typed is still here/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the latest version in a new tab' })).toHaveAttribute('target', '_blank');
+    expect(screen.getByRole('button', { name: 'Reload and discard my changes' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Title')).toHaveValue('Typed in the stale tab');
+    expect(router.push).not.toHaveBeenCalled();
   });
 
   it('does not offer editing for a scheduled message: it explains unschedule-to-edit', async () => {
@@ -161,6 +186,30 @@ describe('Messages', () => {
       expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
     }
+  });
+
+  it('Readiness S2-005: a scheduled message with nobody left offers choosing people (PUT), keeps the revision and stays scheduled', async () => {
+    let recipients: Message['recipients'] = [];
+    const api = routeFetch({
+      'GET /messages/m1': () => json(200, message({ status: 'SCHEDULED', recipients })),
+      'GET /messages/m1/media': json(200, []),
+      'GET /messages/m1/schedule': json(200, schedule),
+      'GET /recipients': json(200, page([person('r2', 'Ava')])),
+      'PUT /messages/m1/schedule/recipients': () => {
+        recipients = [{ id: 'r2', firstName: 'Ava', lastName: null, relationship: 'Daughter' }];
+        return json(200, schedule);
+      },
+    });
+    renderWithClient(<MessageDetail id="m1" />);
+    expect(await screen.findByText(/Everyone this message was for has been removed/)).toBeInTheDocument();
+    const save = screen.getByRole('button', { name: 'Save who receives it' });
+    expect(save).toBeDisabled();
+    await userEvent.click(await screen.findByRole('checkbox', { name: /Ava/ }));
+    await userEvent.click(save);
+    await waitFor(() => expect(api.called('PUT', '/messages/m1/schedule/recipients')).toHaveLength(1));
+    expect(api.called('PUT', '/messages/m1/schedule/recipients')[0].body).toEqual({ recipientIds: ['r2'], baseRevision: 4 });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save who receives it' })).not.toBeInTheDocument());
+    expect(api.calls.some((c) => c.method === 'DELETE' || c.method === 'PATCH')).toBe(false);
   });
 
   it('unschedules only after confirming, then refreshes the message', async () => {

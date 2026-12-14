@@ -3,11 +3,13 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import session from 'express-session';
 import request from 'supertest';
+import { answerRevisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MyStoryModule } from '../src/my-story/my-story.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // GET /my-story/book: the owner's answers in chapters. Real HTTP, guards,
 // sessions and PostgreSQL; fictional users, removed afterwards.
@@ -41,7 +43,7 @@ describe('My Story book (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -61,9 +63,9 @@ describe('My Story book (e2e, PostgreSQL)', () => {
   it('chapters in catalogue order, prompts in catalogue order, exact words, no private notes', async () => {
     const text = 'First paragraph.\n\nSecond paragraph,\nwith a line break.';
     // Saved out of order on purpose.
-    await lisa.put(answer('family.tradition')).send({ textContent: 'Sunday lunch.', privateNote: 'NOTE-FAMILY' }).expect(200);
-    await lisa.put(answer('childhood.home')).send({ textContent: text, privateNote: 'NOTE-HOME' }).expect(200);
-    await lisa.put(answer('childhood.earliest-memory')).send({ textContent: 'Rain on the roof.' }).expect(200);
+    await lisa.put(answer('family.tradition')).send({ baseRevision: await answerRevisionOf(lisa, answer('family.tradition')), textContent: 'Sunday lunch.', privateNote: 'NOTE-FAMILY' }).expect(200);
+    await lisa.put(answer('childhood.home')).send({ baseRevision: await answerRevisionOf(lisa, answer('childhood.home')), textContent: text, privateNote: 'NOTE-HOME' }).expect(200);
+    await lisa.put(answer('childhood.earliest-memory')).send({ baseRevision: await answerRevisionOf(lisa, answer('childhood.earliest-memory')), textContent: 'Rain on the roof.' }).expect(200);
     const { body } = await lisa.get(BOOK).expect(200);
     expect(body.chapters.map((c: { category: string }) => c.category)).toEqual(['CHILDHOOD', 'FAMILY']);
     const childhood = body.chapters[0].entries;
@@ -77,7 +79,7 @@ describe('My Story book (e2e, PostgreSQL)', () => {
   it('memory-only and media-only answers count; an empty upload shell does not', async () => {
     const owner = await ownerId(emails[0]);
     const memory = await prisma.memoryVaultItem.create({ data: { ownerUserId: owner, title: 'The blue bike', category: 'CHILDHOOD' } });
-    await lisa.put(answer('childhood.school')).send({ memoryVaultItemIds: [memory.id] }).expect(200);
+    await lisa.put(answer('childhood.school')).send({ baseRevision: await answerRevisionOf(lisa, answer('childhood.school')), memoryVaultItemIds: [memory.id] }).expect(200);
     // A READY photo with no words (storage is not involved in reading the book).
     const response = await prisma.myStoryResponse.create({
       data: { ownerUserId: owner, promptKey: 'travel.place', promptTextSnapshot: 'What is a place you have been that you still think about?', promptVersion: 1 },
@@ -114,7 +116,7 @@ describe('My Story book (e2e, PostgreSQL)', () => {
   });
 
   it('follows edits and deletes: an emptied chapter disappears', async () => {
-    await lisa.put(answer('family.tradition')).send({ textContent: 'Sunday lunch, always.' }).expect(200);
+    await lisa.put(answer('family.tradition')).send({ baseRevision: await answerRevisionOf(lisa, answer('family.tradition')), textContent: 'Sunday lunch, always.' }).expect(200);
     let { body } = await lisa.get(BOOK).expect(200);
     expect(body.chapters[1].entries[0].textContent).toBe('Sunday lunch, always.');
     await lisa.delete(answer('family.tradition')).expect(204);

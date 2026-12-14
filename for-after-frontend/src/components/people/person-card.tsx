@@ -95,7 +95,7 @@ export function PersonCard({
   return (
     <Link
       href={href}
-      className="group flex items-center gap-4 rounded-lg border border-border bg-surface p-5 outline-none transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-ring"
+      className="group flex items-center gap-4 rounded-lg border border-border bg-surface p-5 outline-none transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
     >
       <PersonAvatar person={person} photo={photo} />
       <span className="grid min-w-0 flex-1 gap-1">

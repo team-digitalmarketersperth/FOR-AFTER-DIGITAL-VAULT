@@ -145,6 +145,8 @@ export const createAccessGrants = async (
  * is only a hint to check. Nothing is delivered or sent here. Database errors
  * are thrown so the job is retried.
  */
+export const RELEASE_BLOCKED_NO_RECIPIENTS = 'NO_LIVE_RECIPIENTS';
+
 @Injectable()
 export class MessageReleaseService {
   constructor(private readonly prisma: PrismaService) {}
@@ -212,6 +214,12 @@ export class MessageReleaseService {
         // Scheduling required a live recipient; if all were deleted since,
         // do not release to nobody.
         if (!message._count.recipients) {
+          // Readiness S2-005: recorded on this schedule (same lock as every schedule change), so it is not re-queued
+          // every reconcile; rescheduling or unscheduling clears it. Only this business block, never an outage.
+          await tx.messageSchedule.updateMany({
+            where: { messageId, releaseBlockedAt: null },
+            data: { releaseBlockedAt: now, releaseBlockedReason: RELEASE_BLOCKED_NO_RECIPIENTS },
+          });
           return { result: 'blocked', reason: 'no live recipients' };
         }
 

@@ -13,6 +13,7 @@ import { releaseJobId } from '../src/message-release/message-release-queue.servi
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { WorkerModule } from '../src/worker.module.js';
 import { FakeEmailProvider } from './fake-email.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 17B: the production composition roots, booted as they are in their own
 // processes. AppModule (the API) only produces jobs; WorkerModule consumes
@@ -102,7 +103,7 @@ describe('API and worker processes (e2e, Phase 17B)', () => {
     await http()
       .post('/api/v1/auth/register')
       .send({ email: owner, password, firstName: 'Lisa', lastName: 'Test' })
-      .expect(201);
+      .expect(202).then(() => verifyEmail(owner));
     const lisa = request.agent(api!.getHttpServer());
     await lisa
       .post('/api/v1/auth/login')

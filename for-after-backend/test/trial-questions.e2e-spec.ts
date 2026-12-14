@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import argon2 from 'argon2';
 import session from 'express-session';
 import request from 'supertest';
+import { answerRevisionOf, revisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import {
   PAID_FEATURE,
@@ -29,6 +30,16 @@ import { FakeMediaStorage } from './fake-media-storage.js';
 
 // Trial restrictions Step 5: four questions with written answers, My Story and My Wishes combined, in an enforced
 // active trial. Real PostgreSQL (row locks); fake ImageKit and scanner; Stripe unconfigured (never called).
+// Lets callers keep `.expect(status)` on a save that first reads the current revision (Readiness S2-004).
+const expectable = (res: Promise<request.Response>) =>
+  Object.assign(res, {
+    expect: async (status: number) => {
+      const r = await res;
+      expect(r.status, JSON.stringify(r.body)).toBe(status);
+      return r;
+    },
+  });
+
 describe('Trial question slots (e2e, PostgreSQL)', () => {
   const DAY = 86_400_000;
   let app: NestExpressApplication;
@@ -54,10 +65,24 @@ describe('Trial question slots (e2e, PostgreSQL)', () => {
     THROTTLE_KEY_PREFIX: `for_after:test_trial_questions_throttle:${run}:`,
   };
 
+  // Readiness S2-004: each save names the answer's current revision, as an up-to-date editor would.
+  // Revision read before the PUT is built: a request built and then left waiting holds a port it never counted on.
+  const answerPut = async (n: Name, path: string, body: object) => {
+    const baseRevision = await answerRevisionOf(agents[n], path);
+    return agents[n].put(path).send({ baseRevision, ...body });
+  };
+  const answerPath = (area: 'story' | 'wish', key: string) => api(`/${area === 'story' ? 'my-story' : 'my-wishes'}/prompts/${key}/response`);
+  // Concurrency barrier: every base revision is read first, then all saves are sent at once, so no save's revision
+  // depends on whether another save landed before its read.
+  const race = async (saves: (readonly ['story' | 'wish', string])[]) => {
+    const paths = saves.map(([area, key]) => answerPath(area, key));
+    const revisions = await Promise.all(paths.map((p) => answerRevisionOf(agents.con, p)));
+    return Promise.all(paths.map((p, i) => agents.con.put(p).send({ baseRevision: revisions[i], textContent: 'Written words.' })));
+  };
   const story = (n: Name, key: string, body: object = { textContent: 'Written words.' }) =>
-    agents[n].put(api(`/my-story/prompts/${key}/response`)).send(body);
+    expectable(answerPut(n, api(`/my-story/prompts/${key}/response`), body));
   const wish = (n: Name, key: string, body: object = { textContent: 'Written words.' }) =>
-    agents[n].put(api(`/my-wishes/prompts/${key}/response`)).send(body);
+    expectable(answerPut(n, api(`/my-wishes/prompts/${key}/response`), body));
   const used = async (n: Name) => (await agents[n].get(api('/billing')).expect(200)).body.questionsAnswered as number;
   const expectLimit = (res: request.Response, message = TRIAL_QUESTION_LIMIT) => {
     expect(res.status).toBe(409);
@@ -87,7 +112,9 @@ describe('Trial question slots (e2e, PostgreSQL)', () => {
       .compile();
     app = moduleRef.createNestApplication<NestExpressApplication>();
     configureApp(app, new session.MemoryStore());
-    await app.init();
+    // Listening once: supertest otherwise starts and closes a shared ad-hoc server around requests, and a burst of
+    // parallel saves could reach it after it closed (ECONNREFUSED under load), which is not what this suite tests.
+    await app.listen(0, '127.0.0.1');
     prisma = app.get(PrismaService);
     // Synthetic verified Customers, seeded directly (the register route's per-IP limit is shared with other suites).
     const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
@@ -242,7 +269,7 @@ describe('Trial question slots (e2e, PostgreSQL)', () => {
     // Step 7: the trial's one memory is already used (seeded), so a new one is refused by its own cap, never as a question.
     const create = await agents.tia.post(api('/memory-vault')).send({ title: 'Fictional', category: 'OTHER', textContent: 'Words.' });
     expect([create.status, create.body.code]).toEqual([409, 'TRIAL_LIMIT']);
-    await agents.tia.patch(api(`/memory-vault/${vault.tia}`)).send({ textContent: 'Edited words.' }).expect(200);
+    await agents.tia.patch(api(`/memory-vault/${vault.tia}`)).send({ baseRevision: await revisionOf(`/memory-vault/${vault.tia}`), textContent: 'Edited words.' }).expect(200);
     expect(await used('tia')).toBe(before);
     const res = await agents.tia
       .post(api(`/my-story/prompts/${S[5]}/response/media/upload-url`))
@@ -255,20 +282,21 @@ describe('Trial question slots (e2e, PostgreSQL)', () => {
     await story('con', S[0]).expect(200);
     await story('con', S[1]).expect(200);
     await wish('con', W[0]).expect(200);
-    const results = await Promise.all([story('con', S[2]), wish('con', W[1]), story('con', S[3]), wish('con', W[2]), wish('con', W[3])]);
+    const results = await race([['story', S[2]], ['wish', W[1]], ['story', S[3]], ['wish', W[2]], ['wish', W[3]]]);
     expect(results.filter((r) => r.status === 200)).toHaveLength(1);
     for (const r of results.filter((x) => x.status !== 200)) expectLimit(r);
     expect(await used('con')).toBe(4);
     // From zero (synthetic rows reset), eight parallel first answers: exactly four land.
     const reset = () => Promise.all([prisma.myStoryResponse.deleteMany({ where: { ownerUserId: ids.con } }), prisma.myWishResponse.deleteMany({ where: { ownerUserId: ids.con } })]);
     await reset();
-    const burst = await Promise.all([...S.slice(0, 4).map((k) => story('con', k)), ...W.slice(0, 4).map((k) => wish('con', k))]);
+    const burst = await race([...S.slice(0, 4).map((k) => ['story', k] as const), ...W.slice(0, 4).map((k) => ['wish', k] as const)]);
     expect(burst.filter((r) => r.status === 200)).toHaveLength(4);
     expect(await used('con')).toBe(4);
     // The same new question saved twice at once uses one slot.
     await reset();
-    const twice = await Promise.all([wish('con', W[5]), wish('con', W[5])]);
-    expect(twice.map((r) => r.status)).toEqual([200, 200]);
+    const twice = await race([['wish', W[5]], ['wish', W[5]]]);
+    // Readiness S2-004: two first saves of the same answer from the same (empty) state: one lands, the other is stale.
+    expect(twice.map((r) => r.status).sort((x, y) => x - y)).toEqual([200, 409]);
     expect(await used('con')).toBe(1);
   });
 

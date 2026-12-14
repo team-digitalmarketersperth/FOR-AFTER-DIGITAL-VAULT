@@ -371,7 +371,7 @@ function Detail({ r }: { r: SupportRequest }) {
                     'Reference',
                     <div key="r" className="flex flex-wrap items-start justify-between gap-2">
                       <details className="min-w-0">
-                        <summary className="cursor-pointer rounded-sm font-mono text-sm outline-none focus-visible:outline-2 focus-visible:outline-ring">
+                        <summary className="cursor-pointer rounded-sm font-mono text-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring">
                           <span aria-hidden>{shortId(r.id)}</span>
                           <span className="sr-only">Show the full reference</span>
                         </summary>

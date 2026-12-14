@@ -93,6 +93,7 @@ describe('StorageQuota', () => {
       remainingBytes: 250,
       percentage: 75,
       level: 'NORMAL',
+      allowanceApplies: true, // billing off: the configured limit is the allowance
       // READY only, per source; uploads in progress are not files yet.
       breakdown: [
         { source: 'MESSAGE', bytes: 450 },
@@ -201,6 +202,25 @@ describe('StorageQuota', () => {
         const s = billed(150_000_000, 0, user);
         expect((await s.quota.usage('owner-a')).limitBytes).toBe(5 * GIB);
         await expect(s.quota.reserve(s.tx, 'owner-a', 1)).resolves.toBeUndefined();
+      }
+    });
+
+    it('allowanceApplies: only when the account is entitled or exempt; the enforced fallback is never presented as one', async () => {
+      const future = new Date(now + 86_400_000);
+      const paid = { plan: 'monthly', tier: 'PREMIUM', subscriptionStatus: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: future };
+      const user = (trial: object | null, account: object | null, createdAt = new Date(now - 3_600_000)) => ({ createdAt, trial, billingAccount: account });
+      const cases: [string, object, boolean, number][] = [
+        ['trial not started', user(null, null), false, 5 * GIB],
+        ['trial expired', trialUser(now - 1), false, 5 * GIB],
+        ['payment pending', user(null, { ...paid, subscriptionStatus: 'incomplete', currentPeriodEnd: null }), false, 5 * GIB],
+        ['plan unresolved', user(null, { ...paid, priceUnresolved: true }), false, 5 * GIB],
+        ['trial active', trialUser(now + 3_600_000), true, TRIAL],
+        ['mapped paid (Premium)', user(null, paid), true, 2_000_000_000],
+        ['exempt (created before enforcement)', user(null, null, new Date(now - 2 * 86_400_000)), true, 5 * GIB],
+      ];
+      for (const [name, u, applies, limit] of cases) {
+        const s = billed(1_000, 0, u);
+        expect({ name, ...(await s.quota.usage('owner-a')) }).toMatchObject({ name, allowanceApplies: applies, limitBytes: limit });
       }
     });
 

@@ -16,6 +16,8 @@ import { MessagesModule } from '../src/messages/messages.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
+import { verifyEmail } from './verify-email.js';
+import { revisionOf } from './revision.js';
 
 // Rich composition + schedule readiness (Step 8). Real HTTP, sessions and
 // PostgreSQL; storage is a stateful mock: an object "exists" only after the
@@ -122,7 +124,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -302,7 +304,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     // Text on a VIDEO message is refused: text + video is a MIXED message.
     await lisa
       .patch(`/api/v1/messages/${id}`)
-      .send({ textContent: 'A caption' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), textContent: 'A caption' })
       .expect(200);
     await attachReady(id, 'VIDEO');
     const text = await lisa.post(schedule(id)).send(onDeath).expect(409);
@@ -311,7 +313,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     );
     await lisa
       .patch(`/api/v1/messages/${id}`)
-      .send({ textContent: null })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), textContent: null })
       .expect(200);
     await lisa.post(schedule(id)).send(onDeath).expect(201);
     expect(await statusOf(id)).toBe('SCHEDULED');
@@ -348,7 +350,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     );
     await lisa
       .patch(`/api/v1/messages/${id}`)
-      .send({ textContent: 'A few words with my video.' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), textContent: 'A few words with my video.' })
       .expect(200);
     await lisa.post(schedule(id)).send(onDeath).expect(201);
     expect(await statusOf(id)).toBe('SCHEDULED');
@@ -378,7 +380,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     // Clearing the text (explicit null) makes it a valid PHOTO message.
     const cleared = await lisa
       .patch(`/api/v1/messages/${photo}`)
-      .send({ textContent: null })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${photo}`), textContent: null })
       .expect(200);
     expect(cleared.body.textContent).toBeNull();
     await lisa.post(schedule(photo)).send(onDeath).expect(201);
@@ -392,7 +394,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     await lisa.post(schedule(id)).send(onDeath).expect(201);
     await lisa
       .patch(`/api/v1/messages/${id}`)
-      .send({ contentType: 'MIXED' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), contentType: 'MIXED' })
       .expect(409);
     await lisa
       .post(`${media(id)}/upload-url`)
@@ -408,7 +410,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     expect(await statusOf(id)).toBe('DRAFT');
     const mixed = await lisa
       .patch(`/api/v1/messages/${id}`)
-      .send({ contentType: 'MIXED' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), contentType: 'MIXED' })
       .expect(200);
     expect(mixed.body.textContent).toBe('Keep this text.'); // missing = unchanged
     // Rescheduling re-validates: MIXED with text only is refused...
@@ -421,7 +423,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     await lisa.delete(schedule(id)).expect(204);
     await lisa
       .patch(`/api/v1/messages/${id}`)
-      .send({ contentType: 'TEXT' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), contentType: 'TEXT' })
       .expect(200);
     const list = (await lisa.get(media(id)).expect(200)).body;
     expect(list.map((m: { id: string }) => m.id)).toEqual([photoId]);
@@ -436,7 +438,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     const responses = [
       await john
         .patch(`/api/v1/messages/${id}`)
-        .send({ contentType: 'MIXED' })
+        .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), contentType: 'MIXED' })
         .expect(404),
       await john.post(schedule(id)).send(onDeath).expect(404),
       await john.delete(schedule(id)).expect(404),

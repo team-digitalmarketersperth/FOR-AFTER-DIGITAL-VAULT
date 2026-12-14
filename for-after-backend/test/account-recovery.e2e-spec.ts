@@ -12,6 +12,7 @@ import { configureApp } from '../src/config/app.setup.js';
 import { EmailProvider } from '../src/email/email-provider.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyEmail } from './verify-email.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { RedisService } from '../src/redis/redis.service.js';
 
@@ -78,7 +79,7 @@ describe('Email verification, password reset, Redis throttling (e2e)', () => {
     http(a)
       .post(api('/auth/register'))
       .send({ email, password: PASSWORD, firstName: 'Fia', lastName: 'Test' })
-      .expect(201);
+      .expect(202); // PROD-006: never verified here; these tests use the emailed link
 
   beforeAll(async () => {
     process.env.APP_BASE_URL = 'http://app.test';
@@ -98,7 +99,8 @@ describe('Email verification, password reset, Redis throttling (e2e)', () => {
     let token: string;
 
     it('registration emails a single-use link; only its hash is stored', async () => {
-      const { body: user } = await register(FIA);
+      await register(FIA);
+      const user = await prisma.user.findUniqueOrThrow({ where: { email: FIA } });
       expect(user.emailVerifiedAt).toBeNull();
       await until(() => !!tokenIn(FIA, 'verify-email'));
       token = tokenIn(FIA, 'verify-email')!;
@@ -125,15 +127,23 @@ describe('Email verification, password reset, Redis throttling (e2e)', () => {
       expect(Math.abs(ttl - 86_400_000)).toBeLessThan(5000);
     });
 
-    it('policy unchanged: an unverified Customer can sign in; /auth/me shows the state', async () => {
+    it('PROD-006: an unverified Customer gets no session; the right password only re-sends the link', async () => {
+      const wrong = await http()
+        .post(api('/auth/login'))
+        .send({ email: FIA, password: 'WrongPassword123!' })
+        .expect(401);
       const agent = request.agent(app.getHttpServer());
-      await agent
+      const right = await agent
         .post(api('/auth/login'))
         .send({ email: FIA, password: PASSWORD })
-        .expect(200);
-      const { body } = await agent.get(api('/auth/me')).expect(200);
-      expect(body.emailVerifiedAt).toBeNull();
-      expect(JSON.stringify(body)).not.toMatch(/token/i);
+        .expect(401);
+      // Same answer as a wrong password: the response says nothing about the account.
+      expect(right.body).toEqual(wrong.body);
+      expect(right.headers['set-cookie']).toBeUndefined();
+      await agent.get(api('/auth/me')).expect(401);
+      await until(() => inbox.to(FIA, 'verify-email').length === 2);
+      token = tokenIn(FIA, 'verify-email')!; // the newest link supersedes the first
+      tokensSeen.push(token);
     });
 
     it('malformed links are 400; a valid one verifies once, concurrently too', async () => {
@@ -166,6 +176,8 @@ describe('Email verification, password reset, Redis throttling (e2e)', () => {
           where: { eventType: 'EMAIL_VERIFIED', subjectId: user.id },
         }),
       ).toBe(1);
+      // Verified: the same password now signs in.
+      await http().post(api('/auth/login')).send({ email: FIA, password: PASSWORD }).expect(200);
     });
 
     it('resend: same answer for anyone; nothing for verified or unknown accounts', async () => {
@@ -179,7 +191,8 @@ describe('Email verification, password reset, Redis throttling (e2e)', () => {
         .expect(202);
       expect(verified.body).toEqual(unknown.body);
       await sleep(300);
-      expect(inbox.to(FIA, 'verify-email')).toHaveLength(1);
+      // Registration + the unverified sign-in above; nothing once verified.
+      expect(inbox.to(FIA, 'verify-email')).toHaveLength(2);
       expect(inbox.to(at('nobody'))).toHaveLength(0);
     });
 
@@ -232,6 +245,7 @@ describe('Email verification, password reset, Redis throttling (e2e)', () => {
 
     it('forgot-password answers the same for unknown and known emails; only the account gets a link', async () => {
       await register(HAL);
+      await verifyEmail(HAL); // this flow needs a signed-in session before the reset
       const unknown = await http()
         .post(api('/auth/forgot-password'))
         .send({ email: at('ghost') })

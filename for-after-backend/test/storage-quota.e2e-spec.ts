@@ -19,6 +19,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 12C: storage quota against real PostgreSQL (row locks, sums), with a
 // tiny limit so nothing large is ever stored. Fake ImageKit and scanner.
@@ -110,7 +111,7 @@ describe('Storage quota (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post(api('/auth/register'))
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -132,6 +133,7 @@ describe('Storage quota (e2e, PostgreSQL)', () => {
       remainingBytes: LIMIT,
       percentage: 0,
       level: 'NORMAL',
+      allowanceApplies: true, // billing off: exempt, so the configured limit is the real allowance
       breakdown: [
         { source: 'MESSAGE', bytes: 0 },
         { source: 'MEMORY_VAULT', bytes: 0 },

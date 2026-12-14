@@ -46,6 +46,7 @@ export const firstVersion = (content: VersionedContent) => ({
 
 export type LockedMessage = VersionedContent & {
   status: MessageStatus;
+  revision: number;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -61,7 +62,7 @@ export async function lockOwnedDraft(
   id: string,
 ): Promise<LockedMessage> {
   const [row] = await tx.$queryRaw<LockedMessage[]>`
-    SELECT title, "contentType", "textContent", status, "createdAt", "updatedAt"
+    SELECT title, "contentType", "textContent", status, revision, "createdAt", "updatedAt"
     FROM "Message"
     WHERE id = ${id}::uuid AND "ownerUserId" = ${ownerUserId}::uuid AND "deletedAt" IS NULL
     FOR UPDATE`;

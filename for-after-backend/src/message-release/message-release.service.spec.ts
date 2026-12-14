@@ -44,6 +44,7 @@ const setup = (status: string | null = 'SCHEDULED', row = message()) => {
       update: vi.fn().mockResolvedValue({}),
     },
     messageRelease: { create: vi.fn().mockResolvedValue({ id: RELEASE_ID }) },
+    messageSchedule: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     messageRecipient: { findMany: vi.fn().mockResolvedValue(assigned) },
     recipientMessageAccessGrant: {
       createMany: vi.fn(async ({ data }: { data: unknown[] }) => ({
@@ -206,6 +207,11 @@ describe('MessageReleaseService', () => {
     );
     expect((await service.release(ID, NOW)).result).toBe('blocked');
     noWrites(tx);
+    // Readiness S2-005: recorded once on the schedule (first block time kept), so the reconciler stops re-queuing it.
+    expect(tx.messageSchedule.updateMany).toHaveBeenCalledWith({
+      where: { messageId: ID, releaseBlockedAt: null },
+      data: { releaseBlockedAt: NOW, releaseBlockedReason: 'NO_LIVE_RECIPIENTS' },
+    });
   });
 
   it('database errors propagate (so BullMQ retries) and nothing is committed', async () => {

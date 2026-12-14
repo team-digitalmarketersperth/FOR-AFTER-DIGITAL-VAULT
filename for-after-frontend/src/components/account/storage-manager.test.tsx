@@ -82,6 +82,15 @@ describe('Storage Manager', () => {
     expect(within(breakdown).queryByText('My Story')).not.toBeInTheDocument();
   });
 
+  it('no allowance applies: the amount used, no limit, percentage or remaining (the fallback is never shown)', async () => {
+    render({}, { 'GET /users/me/storage': json(200, usage({ allowanceApplies: false })) });
+    expect(await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === '25.0 MB used')).toBeInTheDocument();
+    expect(screen.queryByText(/of 5\.0 GB/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Remaining')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByText(/No storage allowance applies while your plan isn’t active/)).toBeInTheDocument();
+  });
+
   it('shows uploads in progress separately when there are any', async () => {
     render({}, { 'GET /users/me/storage': json(200, usage({ reservedBytes: 100 * MB })) });
     expect(await screen.findByText('Uploads in progress')).toBeInTheDocument();

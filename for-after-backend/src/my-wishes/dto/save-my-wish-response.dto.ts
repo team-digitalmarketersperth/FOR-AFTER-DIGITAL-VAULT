@@ -1,3 +1,4 @@
+import { BaseRevision } from '../../common/edit-revision.js';
 import { IsIn, IsOptional, ValidateIf } from 'class-validator';
 import { PrivateNote } from '../../messages/dto/create-message.dto.js';
 import { AnswerText } from '../../my-story/dto/save-my-story-response.dto.js';
@@ -12,6 +13,10 @@ import {
 // Phase 15B: optional. Omitted = unchanged, null = cleared (a wish may be
 // photos or recordings only; the service refuses an empty one).
 export class SaveMyWishResponseDto {
+  /** Readiness S2-004: the answer's `revision` when loaded (0 = no saved answer). Stale → 409 STALE_EDIT. */
+  @BaseRevision(0)
+  baseRevision!: number;
+
   @ValidateIf((_, v) => v !== undefined && v !== null)
   @AnswerText()
   textContent?: string | null;

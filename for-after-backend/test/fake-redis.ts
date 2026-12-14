@@ -29,27 +29,60 @@ export const fakeRedis = () => {
       store.set(k, n);
       return n;
     },
+    hDel: (k: string, f: string) => {
+      const h = live(k) as Record<string, string> | undefined;
+      if (!h || !(f in h)) return 0;
+      delete h[f];
+      return 1;
+    },
+    decr: (k: string) => {
+      const n = Number(live(k) ?? 0) - 1;
+      store.set(k, n);
+      return n;
+    },
     expire: (k: string, s: number, mode?: string) => {
       if (mode === 'NX' && ttl.has(k)) return 0;
       ttl.set(k, clock + s * 1000);
       return 1;
     },
+    // Absolute expiry in ms (fake clock): -2 missing, -1 no expiry, as Redis 7.
+    pExpireTime: (k: string) => (live(k) === undefined ? -2 : (ttl.get(k) ?? -1)),
   };
   type Ops = typeof ops;
   const client = {
     get: vi.fn(async (k: string) => (live(k) as string) ?? null),
     hGetAll: vi.fn(async (k: string) => ops.hGetAll(k)),
     set: vi.fn(
-      async (k: string, v: string, o: { expiration: { value: number } }) => {
+      async (
+        k: string,
+        v: string,
+        o: { condition?: 'NX'; expiration: { value: number } },
+      ) => {
+        if (o.condition === 'NX' && live(k) !== undefined) return null;
         store.set(k, v);
         ttl.set(k, clock + o.expiration.value * 1000);
         return 'OK';
       },
     ),
-    del: vi.fn(async (k: string) => {
-      const had = live(k) !== undefined;
-      store.delete(k);
-      return had ? 1 : 0;
+    hDel: vi.fn(async (k: string, f: string) => ops.hDel(k, f)),
+    decr: vi.fn(async (k: string) => ops.decr(k)),
+    // Only the window-refund script (src/redis/window-refund.ts) is run through EVAL.
+    eval: vi.fn(async (_script: string, o: { keys: string[]; arguments: string[] }) => {
+      const [k] = o.keys;
+      const [windowEndsAt, field] = o.arguments;
+      if (ops.pExpireTime(k) !== Number(windowEndsAt)) return 0;
+      if (field === '') ops.decr(k);
+      else ops.hIncrBy(k, field, -1);
+      return 1;
+    }),
+    del: vi.fn(async (keys: string | string[]) => {
+      let n = 0;
+      for (const k of Array.isArray(keys) ? keys : [keys]) {
+        if (live(k) !== undefined) n++;
+        store.delete(k);
+        ttl.delete(k);
+      }
+      return n;
     }),
     multi: () => {
       const queued: (() => unknown)[] = [];

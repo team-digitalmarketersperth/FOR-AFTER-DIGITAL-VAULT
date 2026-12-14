@@ -43,7 +43,8 @@ const status = (over: Partial<BillingStatus> = {}): BillingStatus => ({
   planDefinitions: DEFS,
   ...over,
 });
-const storage = (usedBytes: number, limitBytes: number) => json(200, { usedBytes, reservedBytes: 0, limitBytes, percentage: Math.min(100, Math.round((usedBytes / limitBytes) * 100)), level: 'NORMAL' });
+const storage = (usedBytes: number, limitBytes: number, allowanceApplies?: boolean) =>
+  json(200, { usedBytes, reservedBytes: 0, limitBytes, percentage: Math.min(100, Math.round((usedBytes / limitBytes) * 100)), level: 'NORMAL', allowanceApplies });
 const aiMonth = (used: number, allowance: number) => json(200, { metered: true, kind: 'month', allowance, used, inProgress: 0, remaining: allowance - used, periodEndsAt: RESET, resetsAt: RESET });
 const routes = (b: BillingStatus, extra: Record<string, ReturnType<typeof json> | (() => Response)> = {}) =>
   routeFetch({ 'GET /billing': json(200, b), 'GET /users/me/storage': storage(25_000_000, 2_000_000_000), 'GET /assistant/usage': aiMonth(0, 50), ...extra });
@@ -77,6 +78,33 @@ const PREMIUM = status({
   productTier: { tier: 'PREMIUM', interval: 'monthly', mapping: 'mapped', exemption: null },
   canManageSubscription: true,
   people: people(3, 10, 'plan', 2),
+});
+
+describe('Plan page: storage meter shows an allowance only when one applies', () => {
+  const FIVE_GB = 5_000_000_000; // the server's configured fallback
+  it.each([
+    ['trial not started', status({ state: 'trial_available' })],
+    ['trial expired', status({ state: 'trial_expired', trialEligible: false, trial: { startedAt: T, endsAt: T } })],
+    ['payment pending', status({ state: 'payment_pending', trialEligible: false })],
+    ['plan unresolved', status({ state: 'plan_unresolved', trialEligible: false })],
+  ])('%s: the amount used and why, never the fallback 5 GB', async (_, b) => {
+    routes(b, { 'GET /users/me/storage': storage(25_000_000, FIVE_GB, false) });
+    renderWithClient(<PlanPage />);
+    const m = await meter('Storage');
+    expect(await within(m).findByText('25.0 MB used')).toBeInTheDocument();
+    expect(m).not.toHaveTextContent(/5\.0 GB/);
+    expect(within(m).queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(m).toHaveTextContent('No storage allowance applies while your plan isn’t active.');
+  });
+
+  it.each([
+    ['mapped paid (Premium)', PREMIUM, 2_000_000_000, '25.0 MB of 2.0 GB used'],
+    ['exempt (grandfathered)', status({ state: 'no_billing_record', enforced: false, hasAccess: true, trialEligible: false, productTier: { tier: null, interval: null, mapping: 'none', exemption: 'grandfathered' } }), FIVE_GB, '25.0 MB of 5.0 GB used'],
+  ] as const)('%s: used of the allowance that applies', async (_, b, limit, text) => {
+    routes(b, { 'GET /users/me/storage': storage(25_000_000, limit, true) });
+    renderWithClient(<PlanPage />);
+    expect(await within(await meter('Storage')).findByText(text)).toBeInTheDocument();
+  });
 });
 
 describe('Plan page: summary (Updated Plans Step 7)', () => {
@@ -243,6 +271,24 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     vi.unstubAllGlobals();
   });
 
+  it('a 409 from checkout (subscription found before its webhook) re-reads the plan: the purchase controls give way to the subscribed view', async () => {
+    let refused = false;
+    const before = status({ state: 'trial_expired', trialEligible: false, trial: { startedAt: T, endsAt: END } });
+    const { called } = routes(before, {
+      'GET /billing': () => json(200, refused ? PREMIUM : before),
+      'POST /billing/checkout': () => {
+        refused = true;
+        return json(409, { statusCode: 409, message: 'You already have a subscription. Manage it from your plan page.' });
+      },
+    });
+    renderWithClient(<ChoosePlanPage />);
+    const complete = await waitFor(() => card('For After Complete'));
+    await userEvent.click(within(complete).getByRole('button', { name: 'Continue to secure checkout' }));
+    expect(await screen.findByText(/You already have a subscription, so there’s nothing to buy here/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue to secure checkout' })).not.toBeInTheDocument();
+    expect(called('GET', '/billing').length).toBeGreaterThanOrEqual(2);
+  });
+
   it('an interval that isn’t on sale is shown disabled, not offered', async () => {
     routes(status({ state: 'trial_expired', trialEligible: false, checkoutOptions: [{ tier: 'COMPLETE', interval: 'monthly' }] }));
     renderWithClient(<ChoosePlanPage />);
@@ -320,8 +366,11 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
   it('payment pending: explained; no second checkout while the first is unconfirmed', async () => {
     routes(status({ state: 'payment_pending', trialEligible: false, subscription: { plan: 'monthly', cancelAtPeriodEnd: false, currentPeriodEnd: END, mapping: 'mapped' } }));
     renderWithClient(<PlanPage />);
-    expect(await screen.findByText('Your payment hasn’t been confirmed yet.')).toBeInTheDocument();
+    expect(await screen.findByText(/Your payment hasn’t been confirmed yet\. Adding and changing unlock as soon as it is\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /secure checkout/ })).not.toBeInTheDocument();
+    // Buying is refused while a payment is pending, so the page never invites a plan choice.
+    expect(screen.queryByText(/Choose a plan to keep/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View plans' })).not.toBeInTheDocument();
   });
 
   it('payment issue and scheduled cancellation say what happens and until when', async () => {
@@ -330,6 +379,18 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     expect(await screen.findByText(/Your last payment didn’t go through/)).toBeInTheDocument();
     expect(screen.getByText('Paid until')).toBeInTheDocument();
     unmount();
+    // S2-002: the grace end is shown; retrying (Manage billing) vs retries exhausted (choose a plan again).
+    const grace = { plan: 'monthly', cancelAtPeriodEnd: false, currentPeriodEnd: END, graceEndsAt: END, mapping: 'mapped' as const };
+    routes(status({ ...PREMIUM, state: 'payment_issue', subscription: { ...grace, status: 'past_due' } }));
+    const retrying = renderWithClient(<PlanPage />);
+    expect(await screen.findByText('Full access until')).toBeInTheDocument();
+    expect(screen.getByText(/Update your payment details with Manage billing/)).toBeInTheDocument();
+    retrying.unmount();
+    routes(status({ ...PREMIUM, state: 'payment_issue', subscription: { ...grace, status: 'canceled' } }));
+    const cancelled = renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/so your subscription was cancelled/)).toBeInTheDocument();
+    expect(screen.getByText('Full access until')).toBeInTheDocument();
+    cancelled.unmount();
     routes(status({ ...PREMIUM, state: 'cancellation_scheduled', subscription: { plan: 'monthly', cancelAtPeriodEnd: true, currentPeriodEnd: END, mapping: 'mapped' } }));
     renderWithClient(<PlanPage />);
     expect(await screen.findByText('Access ends')).toBeInTheDocument();

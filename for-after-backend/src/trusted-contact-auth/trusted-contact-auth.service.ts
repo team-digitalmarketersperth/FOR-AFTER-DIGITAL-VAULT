@@ -11,6 +11,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { SmsVerification } from '../sms/sms-verification.js';
+import { declinedRole } from '../trusted-contacts/trusted-contact-invitations.service.js';
 
 // Never for_after_session or for_after_recipient_session: three principals,
 // three cookies, and none authorizes another's routes.
@@ -28,10 +29,11 @@ export const TRUSTED_CONTACT_SMS_OTP_REQUESTED =
 export type TrustedContactPrincipal = SessionPrincipal;
 
 /**
- * The only TrustedContact rows that authorize anything: email (or, for an SMS
- * session, mobile) matches, the row is not deleted and neither is its
- * Customer. Every Trusted Contact query goes through this, so how someone
- * signed in never changes what they may do.
+ * The candidate TrustedContact rows: email (or, for an SMS session, mobile)
+ * matches, the row is not deleted and neither is its Customer. Every Trusted
+ * Contact query goes through this AND drops rows where declinedRole() holds
+ * (select `relationshipAuthority`), so how someone signed in never changes
+ * what they may do. Re-read on every request: nothing is cached in the session.
  */
 export const activeRelationship = (principal: TrustedContactPrincipal) =>
   ({
@@ -41,6 +43,13 @@ export const activeRelationship = (principal: TrustedContactPrincipal) =>
     deletedAt: null,
     owner: { deletedAt: null },
   }) satisfies Prisma.TrustedContactWhereInput;
+
+/** What declinedRole() needs (plus the addresses sizing uses); add to every activeRelationship select. */
+export const relationshipAuthority = {
+  email: true,
+  mobile: true,
+  declinedAt: true,
+} satisfies Prisma.TrustedContactSelect;
 
 /** DI token; email in the app (EMAIL_PROVIDER), faked in tests. */
 export abstract class TrustedContactOtpDelivery extends OtpDelivery {}
@@ -54,8 +63,8 @@ export const trustedContactOtpDeliveryFactory = (
  * Twilio Verify) and opaque Redis sessions. A Trusted Contact is never a User
  * (no password, role or status). Unlike the Recipient Portal, no death report
  * or released content is required: any active Trusted Contact email or mobile
- * is eligible. No accepted invitation is needed, so mobile-only contacts
- * (who get no invitation; SMS invitations are deferred) can sign in by SMS.
+ * is eligible unless they declined (declinedRole). No accepted invitation is
+ * needed, so never-invited and mobile-only contacts can sign in.
  */
 @Injectable()
 export class TrustedContactAuthService extends OtpAuthService {
@@ -83,11 +92,10 @@ export class TrustedContactAuthService extends OtpAuthService {
   protected async hasAccess(
     principal: TrustedContactPrincipal,
   ): Promise<boolean> {
-    return (
-      (await this.prisma.trustedContact.count({
-        where: activeRelationship(principal),
-        take: 1,
-      })) > 0
-    );
+    const rows = await this.prisma.trustedContact.findMany({
+      where: activeRelationship(principal),
+      select: relationshipAuthority,
+    });
+    return rows.some((row) => !declinedRole(row));
   }
 }

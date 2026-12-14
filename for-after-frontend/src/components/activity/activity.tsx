@@ -22,7 +22,7 @@ function Row({ item, when }: { item: ActivityItem; when: string }) {
       {href ? (
         <Link
           href={href}
-          className="w-fit text-[15px] text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="w-fit text-[15px] text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           {label}
         </Link>
@@ -70,7 +70,7 @@ export function RecentChanges() {
           </ul>
           <Link
             href="/settings/activity"
-            className="group mt-5 inline-flex items-center gap-2 text-sm font-medium text-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="group mt-5 inline-flex items-center gap-2 text-sm font-medium text-primary outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             View all activity
             <ArrowRight aria-hidden strokeWidth={1.5} className="size-4 transition-transform duration-200 group-hover:translate-x-0.5" />

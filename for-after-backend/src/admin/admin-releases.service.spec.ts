@@ -156,6 +156,8 @@ describe('AdminReleasesService.list', () => {
           scheduledFor: null,
           releasedAt: null,
           assessment: 'awaiting_death_verification',
+          releaseBlockedReason: null,
+          releaseBlockedAt: null,
           deathCaseStatus: 'SAFEGUARD_ACTIVE',
           safeguardEndsAt: FUTURE,
           lastRecordedAt: PAST,

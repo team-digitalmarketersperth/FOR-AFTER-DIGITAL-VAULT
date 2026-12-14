@@ -18,6 +18,7 @@ const message = (over: Partial<Message> = {}): Message => ({
   updatedAt: '2026-10-12T00:00:00Z',
   recipients: [{ id: 'r1', firstName: 'Sofia', lastName: null, relationship: 'Daughter' }],
   version: 2,
+  revision: 1,
   ...over,
 });
 const v = (version: number, reason: MessageVersionSummary['reason'], isCurrent = false): MessageVersionSummary => ({

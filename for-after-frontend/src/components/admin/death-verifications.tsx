@@ -552,6 +552,15 @@ export function CaseDetail({ id }: { id: string }) {
                             ['Submitted', formatDateTime(r.createdAt)],
                           ]}
                         />
+                        {r.reporterNowDeclined && (
+                          <p className="text-[15px] text-warning">
+                            {r.reporterDeclineTiming === 'BEFORE_REPORT'
+                              ? 'This person had declined to be a Trusted Contact before this report (it was accepted under earlier rules). Their report is kept and still counts.'
+                              : r.reporterDeclineTiming === 'UNKNOWN'
+                                ? 'This person has declined to be a Trusted Contact. When they declined wasn’t recorded, so it isn’t known whether that was before or after this report. Their report is kept and still counts.'
+                                : 'This person has since declined to be a Trusted Contact. Their report is kept and still counts.'}
+                          </p>
+                        )}
                         {r.note && (
                           <div className="grid gap-1">
                             <p className="text-xs font-medium tracking-wide text-foreground-muted uppercase">Note from the reporter</p>
@@ -644,6 +653,12 @@ function Confirmations({ c }: { c: DeathCaseDetail }) {
       <span className={c.confirmationRequirementMet ? 'text-success' : 'text-foreground-muted'}>
         {c.confirmationRequirementMet ? 'Confirmation requirement satisfied' : 'Confirmation requirement pending'}
       </span>
+      {c.confirmationRequirementReachable === false && (
+        // Information for the reviewer only: nothing is verified or rejected automatically.
+        <span className="text-warning">
+          Can’t be met with the current Trusted Contacts: no one else eligible can still report. Review and decide manually.
+        </span>
+      )}
     </span>
   );
 }

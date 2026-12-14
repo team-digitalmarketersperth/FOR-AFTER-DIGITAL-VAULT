@@ -192,7 +192,7 @@ describe('TrustedContactsService', () => {
     const { service } = setup();
     const res = await service.findOwnedById('owner-a', 't1');
     expect(res).not.toHaveProperty('invitations');
-    expect(res.invitation).toEqual({ status: 'NOT_SENT', sentAt: null, channel: null });
+    expect(res.invitation).toEqual({ status: 'NOT_SENT', sentAt: null, channel: null, delivery: null });
   });
 
   it('lists only the owner’s non-deleted contacts, newest first', async () => {
@@ -220,9 +220,9 @@ describe('TrustedContactsService', () => {
 
   it('update of an owned contact is a single owner-scoped write', async () => {
     const { trustedContact, service } = setup();
-    await service.update('owner-a', 't1', { relationship: 'Husband' });
+    await service.update('owner-a', 't1', { baseRevision: 1, relationship: 'Husband' });
     const { where, data } = trustedContact.update.mock.calls[0][0];
-    expect(where).toEqual(ownedBy('owner-a', 't1'));
+    expect(where).toEqual({ ...ownedBy('owner-a', 't1'), revision: 1 }); // Readiness S2-004
     expect(data).toMatchObject({ relationship: 'Husband' });
     expect(data).not.toHaveProperty('ownerUserId');
   });
@@ -231,10 +231,10 @@ describe('TrustedContactsService', () => {
     const { trustedContact, service } = setup();
     trustedContact.update.mockRejectedValue(noMatch());
     await expect(
-      service.update('owner-b', 't1', { firstName: 'X' }),
+      service.update('owner-b', 't1', { baseRevision: 1, firstName: 'X' }),
     ).rejects.toThrow(NotFoundException);
     await expect(
-      service.update('owner-b', 't1', { email: null }),
+      service.update('owner-b', 't1', { baseRevision: 1, email: null }),
     ).rejects.toThrow(NotFoundException);
     await expect(service.remove('owner-b', 't1')).rejects.toThrow(
       NotFoundException,
@@ -256,18 +256,20 @@ describe('TrustedContactsService', () => {
 
   it('clearing email requires mobile to still be set, inside the UPDATE', async () => {
     const { trustedContact, service } = setup();
-    await service.update('owner-a', 't1', { email: null });
+    await service.update('owner-a', 't1', { baseRevision: 1, email: null });
     expect(trustedContact.update.mock.calls[0][0].where).toEqual({
       ...ownedBy('owner-a', 't1'),
+      revision: 1,
       mobile: { not: null },
     });
   });
 
   it('clearing mobile requires email to still be set, inside the UPDATE', async () => {
     const { trustedContact, service } = setup();
-    await service.update('owner-a', 't1', { mobile: null });
+    await service.update('owner-a', 't1', { baseRevision: 1, mobile: null });
     expect(trustedContact.update.mock.calls[0][0].where).toEqual({
       ...ownedBy('owner-a', 't1'),
+      revision: 1,
       email: { not: null },
     });
   });
@@ -275,12 +277,11 @@ describe('TrustedContactsService', () => {
   it('swapping one method for the other needs no extra condition', async () => {
     const { trustedContact, service } = setup();
     await service.update('owner-a', 't1', {
+      baseRevision: 1,
       email: null,
       mobile: '+61400000000',
     });
-    expect(trustedContact.update.mock.calls[0][0].where).toEqual(
-      ownedBy('owner-a', 't1'),
-    );
+    expect(trustedContact.update.mock.calls[0][0].where).toEqual({ ...ownedBy('owner-a', 't1'), revision: 1 });
   });
 
   it('clearing the last contact method on an owned row is 400', async () => {
@@ -288,17 +289,17 @@ describe('TrustedContactsService', () => {
     trustedContact.update.mockRejectedValue(noMatch());
     trustedContact.count.mockResolvedValue(1);
     await expect(
-      service.update('owner-a', 't1', { email: null }),
+      service.update('owner-a', 't1', { baseRevision: 1, email: null }),
     ).rejects.toThrow(BadRequestException);
     await expect(
-      service.update('owner-a', 't1', { mobile: null }),
+      service.update('owner-a', 't1', { baseRevision: 1, mobile: null }),
     ).rejects.toThrow(BadRequestException);
   });
 
   it('clearing both at once is 400 without touching the database', async () => {
     const { trustedContact, service } = setup();
     await expect(
-      service.update('owner-a', 't1', { email: null, mobile: null }),
+      service.update('owner-a', 't1', { baseRevision: 1, email: null, mobile: null }),
     ).rejects.toThrow(BadRequestException);
     expect(trustedContact.update).not.toHaveBeenCalled();
   });

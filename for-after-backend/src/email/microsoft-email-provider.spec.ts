@@ -250,6 +250,15 @@ describe('MicrosoftGraphEmailProvider', () => {
     await expect(c.provider.send(message)).rejects.toMatchObject({ code: 'network_error', retryable: true });
     c.logs.forEach((l) => l.mockRestore());
   });
+
+  it.each([
+    ['ECONNREFUSED', false], ['ENOTFOUND', false], ['UND_ERR_CONNECT_TIMEOUT', false], ['CERT_HAS_EXPIRED', false],
+    ['ECONNRESET', true], ['UND_ERR_SOCKET', true], [undefined, true],
+  ])('a fetch failure with cause %s: network_error, retryable, may have been accepted = %s', async (code, ambiguous) => {
+    const s = setup(() => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: code ? Object.assign(new Error('x'), { code }) : undefined })));
+    await expect(s.provider.send(message)).rejects.toMatchObject({ code: 'network_error', retryable: true, mayHaveBeenAccepted: ambiguous });
+    s.logs.forEach((l) => l.mockRestore());
+  });
 });
 
 describe('MSAL client credentials (real library, mocked network)', () => {

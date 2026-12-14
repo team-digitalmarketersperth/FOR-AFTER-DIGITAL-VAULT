@@ -243,6 +243,10 @@ export type DeathCaseDetail = {
     reportedDateOfDeath: string | null;
     note: string | null;
     createdAt: string;
+    /** This reporter's relationship is declined now (after reporting). The report still counts. */
+    reporterNowDeclined: boolean;
+    /** Readiness F: when the decline happened relative to this report; UNKNOWN when its time was never recorded. */
+    reporterDeclineTiming: 'AFTER_REPORT' | 'BEFORE_REPORT' | 'UNKNOWN' | null;
   }[];
   auditEvents: {
     eventType: DeathCaseEventType;
@@ -259,6 +263,10 @@ export type DeathCaseDetail = {
   receivedConfirmations: number;
   /** A prerequisite for verify (the API enforces it); never a verification. */
   confirmationRequirementMet: boolean;
+  /** Open cases only (else null): distinct people who could still report (not removed, not declined, not yet reported). */
+  remainingEligibleReporters: number | null;
+  /** Open cases only (else null): false when received + remaining can no longer meet the requirement. Information only. */
+  confirmationRequirementReachable: boolean | null;
 };
 
 export type CaseFilters = { page: number; status?: CaseStatus; search?: string };
@@ -441,6 +449,7 @@ export type StorageAsset = {
   uploadState: UploadState;
   deletion: DeletionState;
   legacyStorage: boolean;
+  storageProvider: 'IMAGEKIT' | 'B2' | 'RAILWAY';
   createdAt: string;
   updatedAt: string;
   /** When it became READY (all checks passed); null otherwise. */
@@ -640,8 +649,12 @@ export type BillingSummary = {
   plan: string | null;
   subscriptionStatus: string | null;
   subscriptionReference: string | null;
+  /** Readiness S2-001: the customer's other live subscriptions at the last sync (may be charging); never auto-cancelled. */
+  additionalSubscriptionReferences: string[];
   cancelAtPeriodEnd: boolean;
   currentPeriodEnd: string | null;
+  /** S2-002: end of the 7-day renewal grace after a failed payment; null = none. */
+  graceEndsAt?: string | null;
   lastSyncedAt: string | null;
 };
 export const BILLING_FILTERS = ['trial_active', 'trial_expired', 'paid_active', 'cancellation_scheduled', 'payment_issue', 'payment_pending', 'plan_unresolved', 'access_ended'] as const;
@@ -664,7 +677,17 @@ export type BillingPage = Page<BillingSummary> & {
   evaluatedAt: string;
   enabled: boolean;
   enforceFrom: string | null;
-  summary: { accounts: number; verified: number; states: Record<AccessState, number> };
+  /** multipleSubscriptions (Readiness S2-001): accounts holding more than one live subscription, over every filter. */
+  /** openCheckoutsBesideSubscription: open Checkout sessions whose expiry hasn't succeeded although the account holds a subscription. */
+  summary: {
+    accounts: number;
+    verified: number;
+    states: Record<AccessState, number>;
+    multipleSubscriptions: number;
+    openCheckoutsBesideSubscription?: number;
+    /** Checkout attempts past their expiry with no outcome recorded (a missed webhook): not payable, still unresolved. */
+    checkoutsAwaitingOutcome?: number;
+  };
 };
 
 // ─── Queues ─────────────────────────────────────────────────────────────────

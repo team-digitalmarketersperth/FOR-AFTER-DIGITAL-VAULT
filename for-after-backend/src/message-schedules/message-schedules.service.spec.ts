@@ -584,6 +584,8 @@ describe('MessageSchedulesService', () => {
       scheduledFor: null,
       afterDeathDays: null,
       ...nulls,
+      releaseBlockedAt: null, // Readiness S2-005: a changed schedule is evaluated again
+      releaseBlockedReason: null,
     });
   });
 
@@ -606,6 +608,8 @@ describe('MessageSchedulesService', () => {
       scheduledFor: null,
       afterDeathDays: 30,
       ...nulls,
+      releaseBlockedAt: null, // Readiness S2-005: a changed schedule is evaluated again
+      releaseBlockedReason: null,
     });
   });
 
@@ -982,6 +986,8 @@ describe('MessageSchedulesService Phase 16 triggers', () => {
       scheduledFor: new Date(FUTURE),
       afterDeathDays: null,
       ...nulls,
+      releaseBlockedAt: null, // Readiness S2-005: a changed schedule is evaluated again
+      releaseBlockedReason: null,
     });
   });
 });

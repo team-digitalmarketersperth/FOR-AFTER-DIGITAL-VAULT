@@ -1,3 +1,4 @@
+import { staleEditError } from '../common/edit-revision.js';
 import {
   BadRequestException,
   ConflictException,
@@ -33,6 +34,8 @@ import { UpdateTrustedContactDto } from './dto/update-trusted-contact.dto.js';
 
 // ownerUserId and deletedAt never leave the API.
 const trustedContactSelect = {
+  // Readiness S2-004: the edit token; a save sends it back as baseRevision.
+  revision: true,
   id: true,
   firstName: true,
   lastName: true,
@@ -41,6 +44,7 @@ const trustedContactSelect = {
   mobile: true,
   createdAt: true,
   updatedAt: true,
+  declinedAt: true,
   invitations: latestInvitation,
 } satisfies Prisma.TrustedContactSelect;
 
@@ -48,16 +52,17 @@ type Row = Prisma.TrustedContactGetPayload<{
   select: typeof trustedContactSelect;
 }>;
 
-export type TrustedContactResponse = Omit<Row, 'invitations'> & {
+export type TrustedContactResponse = Omit<Row, 'invitations' | 'declinedAt'> & {
   invitation: ReturnType<typeof invitationState>;
   readiness: TrustedContactReadiness;
 };
 
 // Never the token, its hash or the address it was sent to.
-const toResponse = ({ invitations, ...row }: Row): TrustedContactResponse => ({
+// declinedAt stays internal: readiness.canAct / reason carry what it means.
+const toResponse = ({ invitations, declinedAt, ...row }: Row): TrustedContactResponse => ({
   ...row,
   invitation: invitationState(row, invitations[0]),
-  readiness: trustedContactReadiness(row, invitations[0]),
+  readiness: trustedContactReadiness({ ...row, declinedAt }, invitations[0]),
 });
 
 /** Phase 10 product decision: at most two active Trusted Contacts per Customer. */
@@ -68,7 +73,7 @@ export const MAX_REACHED = `You can nominate up to ${MAX_TRUSTED_CONTACTS} trust
 const NOT_FOUND = 'Trusted contact not found.';
 
 // Explicit field list, so nothing else from a request can reach the database.
-const toData = (dto: UpdateTrustedContactDto) => ({
+const toData = (dto: Omit<UpdateTrustedContactDto, 'baseRevision'>) => ({
   firstName: dto.firstName,
   lastName: dto.lastName,
   relationship: dto.relationship,
@@ -170,7 +175,8 @@ export class TrustedContactsService {
       : clearsMobile
         ? { email: { not: null } }
         : undefined;
-    const updated = await this.updateOwned(ownerUserId, id, toData(dto), keepsContactMethod);
+    // Readiness S2-004: the revision is part of the same conditional UPDATE, so a stale save writes nothing.
+    const updated = await this.updateOwned(ownerUserId, id, { ...toData(dto), revision: { increment: 1 } }, keepsContactMethod, dto.baseRevision);
     await noteActivity(this.prisma, { userId: ownerUserId, type: 'TRUSTED_CONTACT_UPDATED', entityId: id });
     return updated;
   }
@@ -202,13 +208,23 @@ export class TrustedContactsService {
       Prisma.TrustedContactWhereInput,
       'email' | 'mobile'
     >,
+    baseRevision?: number,
   ): Promise<TrustedContactResponse> {
     try {
       return toResponse(
-        await this.prisma.trustedContact.update({
-          where: { ...this.owned(ownerUserId, id), ...keepsContactMethod },
-          data,
-          select: trustedContactSelect,
+        await this.prisma.$transaction(async (tx) => {
+          // PROD-003: the Customer lock every eligibility/confirmation writer
+          // takes (create, invitation send/answer, death report). A report
+          // re-checks its reporter and then sizes the case in two reads;
+          // without this an edit could land between them (e.g. a lone
+          // contact's new email counted as a second person → a case that
+          // can never meet its requirement).
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${ownerUserId}::uuid FOR UPDATE`;
+          return tx.trustedContact.update({
+            where: { ...this.owned(ownerUserId, id), ...keepsContactMethod, ...(baseRevision !== undefined && { revision: baseRevision }) },
+            data,
+            select: trustedContactSelect,
+          });
         }),
       );
     } catch (err) {
@@ -220,12 +236,11 @@ export class TrustedContactsService {
       }
       // No row matched: tell "exists but would lose its last contact method"
       // (400) apart from "not yours / missing / deleted" (404).
-      const exists =
-        keepsContactMethod &&
-        (await this.prisma.trustedContact.count({
-          where: this.owned(ownerUserId, id),
-        }));
-      throw exists
+      const exists = await this.prisma.trustedContact.count({ where: this.owned(ownerUserId, id) });
+      if (exists && baseRevision !== undefined && !(await this.prisma.trustedContact.count({ where: { ...this.owned(ownerUserId, id), revision: baseRevision } }))) {
+        throw staleEditError();
+      }
+      throw exists && keepsContactMethod
         ? new BadRequestException(CONTACT_METHOD_REQUIRED)
         : new NotFoundException(NOT_FOUND);
     }

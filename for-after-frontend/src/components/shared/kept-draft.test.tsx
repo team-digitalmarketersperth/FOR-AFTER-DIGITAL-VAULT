@@ -81,7 +81,7 @@ describe('Tab-only copy of a refused autosave (Step 7 close-out)', () => {
     expect(writes(api)).toEqual([]);
   });
 
-  it('clears at each documented event: sign-in as another account, sign-out, and session expiry (a 401)', async () => {
+  it('clears at each documented event: sign-in as another account, sign-out; session expiry (a 401) keeps only the expired account’s', async () => {
     const a = localDraftKey('user-a', 'MY_WISHES', 'ceremony.style');
     const b = localDraftKey('user-b', 'MESSAGE', 'm1');
     const client = makeQueryClient();
@@ -92,9 +92,11 @@ describe('Tab-only copy of a refused autosave (Step 7 close-out)', () => {
     await resetPrivateCache(client, null); // sign-out
     expect(kept()).toEqual([]);
     writeLocalDraft(a, { textContent: 'A again' });
-    // Session expiry: any private data request answered 401.
+    writeLocalDraft(b, { title: 'B again' });
+    client.setQueryData(['auth', 'me'], { id: 'user-a' });
+    // Session expiry (A's): any private data request answered 401. A's words survive for A's re-sign-in; B's go.
     await client.fetchQuery({ queryKey: ['messages'], queryFn: () => Promise.reject(new ApiError('unauthenticated', 401, 'Signed out')), retry: false }).catch(() => {});
-    await waitFor(() => expect(kept()).toEqual([]));
+    await waitFor(() => expect(kept()).toEqual([a]));
   });
 
   it('another account’s copy is never offered or shown', async () => {

@@ -299,7 +299,7 @@ export function ReleasedMessageView({ id }: { id: string }) {
         <article className="mx-auto max-w-[780px] px-2 sm:px-0">
           <Link
             href="/recipient/messages"
-            className="group inline-flex w-fit items-center gap-1.5 rounded-sm text-[13px] text-foreground-muted outline-none transition-colors duration-200 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+            className="group inline-flex w-fit items-center gap-1.5 rounded-sm text-[13px] text-foreground-muted outline-none transition-colors duration-200 hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-4 focus-visible:outline-ring"
           >
             <ArrowLeft
               aria-hidden

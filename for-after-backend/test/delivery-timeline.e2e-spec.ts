@@ -14,6 +14,7 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Delivery timeline end to end: real HTTP, guards, PostgreSQL and the real
 // scheduling engine (its occurrences and instants are what the timeline reads).
@@ -67,7 +68,7 @@ describe('Delivery timeline (e2e)', () => {
     prisma = app.get(PrismaService);
     releaseQueue = new Queue(releaseQueueName, { connection: { url: process.env.REDIS_URL! } });
     for (const [key, email] of Object.entries(users)) {
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: key, lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: key, lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
       agents[key] = request.agent(app.getHttpServer());
       await agents[key].post(api('/auth/login')).send({ email, password }).expect(200);
     }

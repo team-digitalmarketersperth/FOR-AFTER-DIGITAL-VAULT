@@ -10,6 +10,8 @@ import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import { MediaManager } from '@/components/media/media-manager';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { KeptDraft, messageDraftText, RecoveryNotice } from '@/components/shared/draft-recovery';
+import { usePlanLock } from '@/components/shared/plan-lock';
 import { Pager, SearchBox, useFilterNav } from '@/components/shared/list-controls';
 import { HelpMeWrite } from '@/components/companion/companion';
 import { ChoiceGroup, FilterChips, FormError, TextAreaField, TextField } from '@/components/shared/form-field';
@@ -20,6 +22,7 @@ import { CreateGateNotice, TrialLockedButton, TrialMemories, useCreateGate, useT
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useCurrentUser } from '@/hooks/use-auth';
 import { useBilling } from '@/hooks/use-billing';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { memories } from '@/hooks/use-vault';
@@ -37,6 +40,7 @@ import {
 } from '@/lib/api/memory-vault';
 import { TEXT_CONTENT_MAX } from '@/lib/api/messages';
 import { formatDate, humanize } from '@/lib/format';
+import { dropLocalDraft, type LocalDraft, localDraftKey, readLocalDraft, writeLocalDraft } from '@/lib/local-drafts';
 import { memorySchema, type MemoryValues } from '@/schemas/vault';
 
 const NEW_BUTTON_CLASS = 'h-11 w-full rounded-md px-5 sm:w-auto';
@@ -83,9 +87,12 @@ export function MemoryList({ filters }: { filters: MemoryFilters }) {
   // Trial Step 7: one memory in an enforced active trial, counted by the API (every live memory, whatever the filters).
   const capLocked = useTrialCap('memories', useBilling(false).data?.memoriesSaved).locked;
   const add = capLocked ? <TrialLockedButton kind="memories" label="Save a memory" icon={Plus} className={NEW_BUTTON_CLASS} /> : newButton;
+  const planLocked = usePlanLock().locked;
   return (
     <>
       <VaultIntro />
+      {/* Read-only (no plan): a new memory's copy kept in this tab can be read or discarded, never restored here. */}
+      {planLocked && <KeptDraft type="MEMORY" draftKey={null} text={messageDraftText} />}
       {/* One row from lg; on tablets search gets its own row, tag + Save share the next. */}
       <div className="mb-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_14rem_auto]">
         <div className="sm:col-span-2 lg:col-span-1">
@@ -272,10 +279,12 @@ export function MemoryDetail({ id }: { id: string }) {
   const router = useRouter();
   const item = memories.useItem(id);
   const remove = memories.useRemove(id);
+  const planLocked = usePlanLock().locked;
   return (
     <QueryView query={item} notFound={NOT_FOUND}>
       {(m) => (
         <>
+          {planLocked && <KeptDraft type="MEMORY" draftKey={m.id} text={messageDraftText} />}
           <PageHeader
             back={{ href: '/memory-vault', label: 'Memory Vault' }}
             eyebrow={humanize(m.category)}
@@ -361,6 +370,8 @@ export function NewMemory({ category }: { category?: MemoryCategory }) {
         initialCategory={category}
         submitLabel="Save memory"
         pending={create.isPending}
+        paused={create.isPaused}
+        saved={create.isSuccess}
         error={create.error}
         onSubmit={(input) =>
           create.mutate(input, {
@@ -388,6 +399,8 @@ export function EditMemory({ id }: { id: string }) {
             initial={m}
             submitLabel="Save changes"
             pending={update.isPending}
+            paused={update.isPaused}
+            saved={update.isSuccess}
             error={update.error}
             onSubmit={(input) =>
               update.mutate(input, {
@@ -409,6 +422,8 @@ function MemoryForm({
   initialCategory,
   submitLabel,
   pending,
+  paused = false,
+  saved = false,
   error,
   onSubmit,
 }: {
@@ -416,37 +431,59 @@ function MemoryForm({
   initialCategory?: MemoryCategory;
   submitLabel: string;
   pending: boolean;
+  /** Offline: the save is held and sent once the connection returns (React Query resumes it; no new retry rule). */
+  paused?: boolean;
+  /** The explicit Save succeeded: the copy kept in this tab is no longer needed. */
+  saved?: boolean;
   error: ApiError | null;
   onSubmit: (input: MemoryInput) => void;
 }) {
-  const form = useForm<MemoryValues>({
-    resolver: zodResolver(memorySchema),
-    defaultValues: {
-      title: initial?.title ?? '',
-      category: initial?.category ?? initialCategory,
-      textContent: initial?.textContent ?? '',
-      privateNote: initial?.privateNote ?? '',
-      tags: initial?.tags.map((t) => t.name) ?? [],
-    },
-  });
+  const defaultValues = {
+    title: initial?.title ?? '',
+    category: initial?.category ?? initialCategory,
+    textContent: initial?.textContent ?? '',
+    privateNote: initial?.privateNote ?? '',
+    tags: initial?.tags.map((t) => t.name) ?? [],
+  };
+  const form = useForm<MemoryValues>({ resolver: zodResolver(memorySchema), defaultValues });
+  const kept = useKeptMemory(initial, defaultValues);
+  // Readiness S2-004: the revision these values were loaded from, never a refetched one; the API refuses a stale save.
+  const [baseRevision] = useState(initial?.revision);
   const { errors, isDirty, isSubmitSuccessful } = form.formState;
   const text = useWatch({ control: form.control, name: 'textContent' });
   const tags = useWatch({ control: form.control, name: 'tags' });
   const note = useWatch({ control: form.control, name: 'privateNote' });
   useUnsavedChanges(isDirty && !isSubmitSuccessful);
+  useEffect(() => {
+    if (saved && kept.key) dropLocalDraft(kept.key);
+  }, [saved, kept.key]);
   return (
+    <>
+    <RecoveryNotice
+      editor={kept.editor}
+      onRestore={(v) => {
+        // Into the form only, marked unsaved: nothing is sent until the Customer presses Save.
+        for (const k of Object.keys(defaultValues) as (keyof MemoryValues)[]) form.setValue(k, v[k] as never, { shouldDirty: true });
+      }}
+      describe={(p) => ({ title: p.title, text: p.textContent })}
+    />
     <form
       noValidate
       onSubmit={form.handleSubmit(
-        (v) =>
-          !pending &&
+        (v) => {
+          if (pending) return;
+          // Kept before sending: if the session has ended, the sign-in redirect unmounts this form, and only this copy
+          // (this account, this memory, this tab) survives. Words only: never files, links or tokens.
+          kept.keep(form.getValues());
           onSubmit({
             title: v.title.trim(),
             category: v.category,
             textContent: v.textContent.trim() ? v.textContent : null,
             privateNote: v.privateNote.trim() || null,
             tags: v.tags,
-          }),
+            ...(baseRevision !== undefined && { baseRevision }),
+          });
+        },
       )}
       className="grid max-w-3xl gap-8 rounded-xl border border-border bg-surface p-6 sm:p-10"
     >
@@ -494,11 +531,69 @@ function MemoryForm({
       <div>
         <Button type="submit" size="lg" disabled={pending}>
           {pending && <Spinner />}
-          {submitLabel}
+          {paused ? 'Waiting for connection…' : submitLabel}
         </Button>
+        {paused && (
+          <p className="mt-2 text-sm text-foreground-muted">
+            Not saved yet. It will be sent automatically when you&apos;re back online, as long as this page stays open.
+          </p>
+        )}
       </div>
     </form>
+    </>
   );
+}
+
+// The form's own values (category may still be unchosen) and the revision they were loaded from.
+type MemoryFields = Omit<MemoryValues, 'category'> & { category?: MemoryCategory };
+type KeptMemory = MemoryFields & { baseRevision: number | null };
+
+/**
+ * Memory Vault has no server drafts, so the approved Step 7 tab copy covers it: written on Save, removed by a successful
+ * Save, Discard, sign-out or another account signing in (see local-drafts). Offered on the next open; never restored or
+ * submitted by itself. A copy from an older revision of the memory is shown read-only (it can't be restored over it).
+ */
+function useKeptMemory(initial: Memory | undefined, defaults: MemoryFields) {
+  const userId = useCurrentUser().data?.id;
+  const key = userId ? localDraftKey(userId, 'MEMORY', initial?.id ?? null) : null;
+  const revision = initial?.revision ?? null;
+  const [read, setRead] = useState<{ key: string; draft: LocalDraft<KeptMemory> | null } | null>(null);
+  if (key && read?.key !== key) {
+    const draft = readLocalDraft<KeptMemory>(key);
+    const { baseRevision: base, ...values } = draft?.payload ?? ({} as KeptMemory);
+    // Nothing to recover if it equals what is saved now (e.g. the Save went through before the session ended).
+    const same = !!draft && base === revision && JSON.stringify(values) === JSON.stringify(defaults);
+    if (same) dropLocalDraft(key);
+    setRead({ key, draft: same ? null : draft });
+  }
+  const draft = read?.draft;
+  const offer = draft
+    ? {
+        key: initial?.id ?? '',
+        payload: draft.payload,
+        baseRevision: String(draft.payload.baseRevision ?? ''),
+        currentRevision: String(revision ?? ''),
+        conflict: (draft.payload.baseRevision ?? null) !== revision,
+        updatedAt: draft.updatedAt,
+        local: true,
+      }
+    : null;
+  const resolve = () => setRead(key ? { key, draft: null } : null);
+  return {
+    editor: {
+      offer,
+      restore: () => {
+        resolve();
+        return offer!.payload;
+      },
+      discard: async () => {
+        if (key) dropLocalDraft(key);
+        resolve();
+      },
+    },
+    keep: (values: MemoryFields) => key && writeLocalDraft(key, { ...values, baseRevision: revision }),
+    key,
+  };
 }
 
 const sameTag = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -534,7 +629,7 @@ function TagInput({ value, onChange }: { value: string[]; onChange: (tags: strin
                 type="button"
                 aria-label={`Remove tag ${t}`}
                 onClick={() => onChange(value.filter((v) => v !== t))}
-                className="inline-flex size-6 items-center justify-center rounded-full outline-none hover:bg-border focus-visible:outline-2 focus-visible:outline-ring"
+                className="inline-flex size-6 items-center justify-center rounded-full outline-none hover:bg-border focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
               >
                 <X aria-hidden className="size-3.5" />
               </button>

@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
+import { answerRevisionOf } from './revision.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MediaModule } from '../src/media/media.module.js';
@@ -26,6 +27,7 @@ import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { FAKE_MALWARE, FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage, fileStart } from './fake-media-storage.js';
+import { verifyEmail } from './verify-email.js';
 
 // Phase 14B: rich My Story answers (photo/audio/video, linked memories) and
 // Story → Message: an independent DRAFT that goes through the normal
@@ -151,7 +153,7 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
       await request(app.getHttpServer())
         .post(api('/auth/register'))
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(customers[0]);
     john = await signIn(customers[1]);
@@ -214,7 +216,7 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
   it('text + audio + video join the same answer; an infected file never becomes READY', async () => {
     await lisa
       .put(answer())
-      .send({ textContent: 'My first trip was by train.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer()), textContent: 'My first trip was by train.' })
       .expect(200);
     ids.audio = await attach(lisa, 'AUDIO', 'audio/mpeg');
     ids.video = await attach(lisa, 'VIDEO', 'video/mp4');
@@ -261,7 +263,7 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
   it('links own live memories; replace the set; another Customer’s or a deleted memory is refused', async () => {
     const linked = await lisa
       .put(answer())
-      .send({ memoryVaultItemIds: [ids.memA, ids.memB] })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer()), memoryVaultItemIds: [ids.memA, ids.memB] })
       .expect(200);
     expect(linked.body.memories).toEqual([
       { id: ids.memA, title: 'Train to Kalgoorlie', category: 'TRAVEL' },
@@ -271,7 +273,7 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
     expect(linked.body.textContent).toBe('My first trip was by train.');
     const replaced = await lisa
       .put(answer())
-      .send({ memoryVaultItemIds: [ids.memB] })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer()), memoryVaultItemIds: [ids.memB] })
       .expect(200);
     expect(replaced.body.memories.map((m: { id: string }) => m.id)).toEqual([
       ids.memB,
@@ -279,12 +281,12 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
     // John's memory looks like a missing one; nothing changes.
     const foreign = await lisa
       .put(answer())
-      .send({ memoryVaultItemIds: [ids.johnMem] })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer()), memoryVaultItemIds: [ids.johnMem] })
       .expect(400);
     expect(foreign.body.message).toBe('One or more memories are invalid.');
     await lisa
       .put(answer())
-      .send({ memoryVaultItemIds: [ids.memA, ids.memB] })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer()), memoryVaultItemIds: [ids.memA, ids.memB] })
       .expect(200);
     // A memory deleted later: hidden from the answer, the answer stays.
     await lisa.delete(api(`/memory-vault/${ids.memA}`)).expect(204);
@@ -294,20 +296,20 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
     ]);
     await lisa
       .put(answer())
-      .send({ memoryVaultItemIds: [ids.memA] })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer()), memoryVaultItemIds: [ids.memA] })
       .expect(400);
   });
 
   it('a links-only answer is an answer; an empty one is refused', async () => {
     const key = 'travel.place';
-    await lisa.put(answer(key)).send({}).expect(400);
+    await lisa.put(answer(key)).send({ baseRevision: await answerRevisionOf(lisa, answer(key)) }).expect(400);
     const res = await lisa
       .put(answer(key))
-      .send({ memoryVaultItemIds: [ids.memB] })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer(key)), memoryVaultItemIds: [ids.memB] })
       .expect(200);
     expect(res.body).toMatchObject({ textContent: null, mediaCount: 0 });
     // Clearing the only content is refused (the answer keeps its link).
-    await lisa.put(answer(key)).send({ memoryVaultItemIds: [] }).expect(400);
+    await lisa.put(answer(key)).send({ baseRevision: await answerRevisionOf(lisa, answer(key)), memoryVaultItemIds: [] }).expect(400);
     await lisa.delete(answer(key)).expect(204);
   });
 
@@ -466,7 +468,7 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
   it('editing or deleting the answer and its files never changes the message (and the reverse)', async () => {
     await lisa
       .put(answer())
-      .send({ textContent: 'My first big trip was by train.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer()), textContent: 'My first big trip was by train.' })
       .expect(200);
     await lisa.delete(`${media()}/${ids.photo}`).expect(204);
     let msg = await lisa.get(api(`/messages/${ids.message}`)).expect(200);
@@ -532,7 +534,7 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
     // Re-answering after the delete starts empty with the current wording.
     const again = await lisa
       .put(answer())
-      .send({ textContent: 'Written again.' })
+      .send({ baseRevision: await answerRevisionOf(lisa, answer()), textContent: 'Written again.' })
       .expect(200);
     expect(again.body).toMatchObject({
       mediaCount: 0,

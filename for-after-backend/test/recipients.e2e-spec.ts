@@ -13,6 +13,8 @@ import { FakeMediaStorage } from './fake-media-storage.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
+import { verifyEmail } from './verify-email.js';
+import { revisionOf } from './revision.js';
 
 // Real HTTP, validation, guards and PostgreSQL (DATABASE_URL from .env).
 // Sessions use MemoryStore so Redis is not needed. Fictional data only; the
@@ -70,7 +72,7 @@ describe('Recipients (e2e, PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -136,7 +138,7 @@ describe('Recipients (e2e, PostgreSQL)', () => {
 
     const updated = await lisa
       .patch(`/api/v1/recipients/${sofiaId}`)
-      .send({ relationship: 'Granddaughter', mobile: null })
+      .send({ baseRevision: await revisionOf(`/api/v1/recipients/${sofiaId}`), relationship: 'Granddaughter', mobile: null })
       .expect(200);
     expect(updated.body).toMatchObject({
       relationship: 'Granddaughter',
@@ -147,17 +149,17 @@ describe('Recipients (e2e, PostgreSQL)', () => {
     // Formatting is stripped: stored as E.164.
     const formatted = await lisa
       .patch(`/api/v1/recipients/${sofiaId}`)
-      .send({ mobile: '+61 (400) 000-000' })
+      .send({ baseRevision: await revisionOf(`/api/v1/recipients/${sofiaId}`), mobile: '+61 (400) 000-000' })
       .expect(200);
     expect(formatted.body.mobile).toBe('+61400000000');
 
     await lisa
       .patch(`/api/v1/recipients/${sofiaId}`)
-      .send({ firstName: null })
+      .send({ baseRevision: await revisionOf(`/api/v1/recipients/${sofiaId}`), firstName: null })
       .expect(400);
     await lisa
       .patch(`/api/v1/recipients/${sofiaId}`)
-      .send({ ownerUserId: crypto.randomUUID() })
+      .send({ baseRevision: await revisionOf(`/api/v1/recipients/${sofiaId}`), ownerUserId: crypto.randomUUID() })
       .expect(400);
   });
 
@@ -165,7 +167,7 @@ describe('Recipients (e2e, PostgreSQL)', () => {
     const url = `/api/v1/recipients/${sofiaId}`;
     const responses = [
       await john.get(url).expect(404),
-      await john.patch(url).send({ firstName: 'Hacked' }).expect(404),
+      await john.patch(url).send({ baseRevision: await revisionOf(url), firstName: 'Hacked' }).expect(404),
       await john.delete(url).expect(404),
     ];
     for (const res of responses) {

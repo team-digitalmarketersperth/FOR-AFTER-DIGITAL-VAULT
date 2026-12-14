@@ -11,7 +11,7 @@
 // permanent rejections and the "accepted, then the worker died" window.
 // Completion is measured in PostgreSQL after the queues settle; the run fails
 // (exit 1) on any unmet acceptance criterion or when its deadline passes.
-import { fork } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -36,6 +36,12 @@ const PROFILES = {
   sustained: { rate: 3, duration: 900, workers: 2, deadline: 1500, accept: { p95DueToRelease: 30, p95DueToSent: 60, drain: 120 } },
   recovery: { messages: 300, workers: 2, gracefulAt: 0.25, killAt: 0.5, crashWindowAt: 0.1, deadline: 900, accept: { drain: 600 } },
   faults: { messages: 300, workers: 2, p500: 0.1, p429: 0.1, pTimeout: 0.03, permanentEvery: 25, deadline: 1500, accept: { drain: 1200 } },
+  // Readiness G: total Redis loss on the disposable instance, before anything is due (every delayed release job and
+  // session gone) and again mid-delivery (queued email jobs gone). PostgreSQL must rebuild everything, once, on time.
+  'redis-loss': { messages: 300, workers: 2, redisLossBeforeDue: true, redisLossAt: 0.3, futureMessages: 20, deadline: 900, accept: { drain: 600 } },
+  // Readiness G: Redis unreachable mid-delivery (container paused: process frozen, data kept, connections hang), then
+  // back. Not data loss (redis-loss). The test container has no persistence, so stop/start would also lose data.
+  'redis-outage': { messages: 300, workers: 2, redisOutageAt: 0.3, redisOutageSeconds: 20, futureMessages: 20, deadline: 900, accept: { drain: 600 } },
   'dup-cancel': { messages: 300, workers: 2, duplicates: true, cancelBefore: 30, cancelWaiting: 30, startDelay: 15, reconcileSeconds: 5, deadline: 900, accept: { drain: 600 } },
 };
 const { values: argv } = parseArgs({
@@ -72,6 +78,11 @@ const cfg = {
   gracefulAt: base.gracefulAt,
   killAt: base.killAt,
   crashWindowAt: base.crashWindowAt,
+  redisLossBeforeDue: !!base.redisLossBeforeDue,
+  redisLossAt: base.redisLossAt,
+  futureMessages: base.futureMessages ?? 0,
+  redisOutageAt: base.redisOutageAt,
+  redisOutageSeconds: base.redisOutageSeconds ?? 20,
   duplicates: !!base.duplicates,
   cancelBefore: base.cancelBefore ?? 0,
   cancelWaiting: base.cancelWaiting ?? 0,
@@ -198,6 +209,7 @@ const { configureApp } = await import('../../dist/config/app.setup.js');
 const { EmailProvider } = await import('../../dist/email/email-provider.js');
 const { MediaStorage } = await import('../../dist/media/storage/media-storage.service.js');
 const { PrismaService } = await import('../../dist/prisma/prisma.service.js');
+const { AiUsageService } = await import('../../dist/assistant/ai-usage.service.js');
 
 const apiInbox = [];
 const apiRef = await Test.createTestingModule({ imports: [AppModule] })
@@ -216,6 +228,9 @@ const releaseQ = new Queue(queues.release, { connection });
 const emailQ = new Queue(queues.email, { connection });
 const deathQ = new Queue(queues.death, { connection });
 const redis = createClient({ url: process.env.REDIS_URL });
+// The harness's own client: a Redis outage must not crash the harness (it reconnects).
+redis.on('error', () => undefined);
+for (const q of [releaseQ, emailQ, deathQ]) q.on('error', () => undefined);
 await redis.connect();
 const consumers = async () =>
   (await Promise.all([releaseQ, emailQ, deathQ].map((q) => q.getWorkersCount()))).reduce((a, b) => a + b, 0);
@@ -266,7 +281,13 @@ const note = (what, extra = {}) => {
 note('api_ready', { consumers: await consumers() });
 if ((await consumers()) !== 0) throw new Error('API process consumes jobs');
 
-await http().post('/api/v1/auth/register').send({ email: OWNER, password: PASSWORD, firstName: 'Load', lastName: 'Test' }).expect(201);
+await http().post('/api/v1/auth/register').send({ email: OWNER, password: PASSWORD, firstName: 'Load', lastName: 'Test' }).expect(202);
+// PROD-006: sign-in needs a verified email; mark this fictional owner verified, as the emailed link would.
+const { id: ownerId } = await prisma.user.update({ where: { email: OWNER }, data: { emailVerifiedAt: new Date() }, select: { id: true } });
+// Plan limits: a fictional paid row in the isolated test DB (no Stripe call; not payment evidence), as plan-limits.e2e does.
+await prisma.billingAccount.create({
+  data: { userId: ownerId, stripeCustomerId: `cus_fictional_load_${run}`, livemode: false, plan: 'monthly', tier: 'COMPLETE', subscriptionStatus: 'active', currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000) },
+});
 const owner = request.agent(api.getHttpServer());
 await owner.post('/api/v1/auth/login').send({ email: OWNER, password: PASSWORD }).expect(200);
 
@@ -296,6 +317,51 @@ const schedule = (id, at) =>
 const unschedule = (id) => owner.delete(`/api/v1/messages/${id}/schedule`);
 
 const messageIds = [];
+const futureIds = [];
+let aiReservation = null;
+const redisLosses = [];
+// Total loss of the DISPOSABLE Redis only: the isolated wrapper verified it and its marker; re-checked here first.
+const P24_MARKER = 'for_after:p24:dedicated-test-redis';
+const loseRedis = async (when) => {
+  if (process.env.P24_ISOLATED !== '1' || (await redis.get(P24_MARKER)) !== '1') throw new Error('refusing to flush: not the marked disposable Redis');
+  const keys = await redis.dbSize();
+  await redis.flushAll();
+  await redis.set(P24_MARKER, '1');
+  redisLosses.push({ when, keys });
+  note('redis_flushed', { when, keys });
+};
+// Outage of the DISPOSABLE Redis only: pause its container (frozen, data kept), wait, unpause it. Runs on its own timer, since
+// every Redis call here waits while it is down.
+const P24_CONTAINER = 'for-after-redis-p24';
+const outages = [];
+const redisOutage = async () => {
+  if (process.env.P24_ISOLATED !== '1' || (await redis.get(P24_MARKER)) !== '1') throw new Error('refusing: not the marked disposable Redis');
+  const ports = execFileSync('docker', ['port', P24_CONTAINER, '6379/tcp'], { encoding: 'utf8' });
+  if (new URL(process.env.REDIS_URL).port !== '6390' || !/127\.0\.0\.1:6390/.test(ports)) throw new Error('refusing: container is not the :6390 test Redis');
+  const o = { stoppedAt: Date.now() };
+  outages.push(o);
+  note('redis_outage_start');
+  execFileSync('docker', ['pause', P24_CONTAINER]);
+  // What customers see while Redis is down: session-authenticated reads sent during the outage and held open (no
+  // client timeout below 120 s), so a stall is measured as a stall. One more with a 5 s budget, as a browser might.
+  const sentAt = Date.now();
+  const held = Array.from({ length: 5 }, () =>
+    owner.get('/api/v1/messages').timeout(120_000).then(
+      (r) => ({ outcome: `status ${r.status}`, at: Date.now() }),
+      (e) => ({ outcome: e.timeout ? 'no answer in 120 s' : `error ${e.status ?? e.code}`, at: Date.now() }),
+    ),
+  );
+  o.duringProbe = await owner.get('/api/v1/messages').timeout(5000).then((r) => `status ${r.status}`, (e) => (e.timeout ? 'no answer in 5 s' : `error ${e.status ?? e.code}`));
+  await sleep(Math.max(0, cfg.redisOutageSeconds * 1000 - (Date.now() - o.stoppedAt)));
+  execFileSync('docker', ['unpause', P24_CONTAINER]);
+  o.startedAt = Date.now();
+  note('redis_outage_end', { seconds: Math.round((o.startedAt - o.stoppedAt) / 1000), duringProbe: o.duringProbe });
+  o.held = (await Promise.all(held)).map((h) => ({ outcome: h.outcome, answeredSecondsAfterSend: Math.round((h.at - sentAt) / 100) / 10, answeredBeforeRedisBack: h.at < o.startedAt }));
+  note('redis_outage_held_requests', { held: o.held });
+  o.afterProbe = await owner.get('/api/v1/messages').timeout(30000).then((r) => `status ${r.status}`, (e) => (e.timeout ? 'no answer in 30 s' : `error ${e.status ?? e.code}`));
+  note('redis_outage_after_probe', { afterProbe: o.afterProbe });
+};
+let outageTask;
 const cancelled = new Set();
 let dueAt;
 let producer;
@@ -314,6 +380,20 @@ if (!sustained) {
     cancelled.add(id);
   }
   if (cfg.cancelBefore) note('cancelled_before_due', { count: cfg.cancelBefore });
+  // Not due during the run: must never be released early, Redis loss or not.
+  const later = new Date(Date.now() + 3 * 3_600_000);
+  for (let i = 0; i < cfg.futureMessages; i++) {
+    const id = await createDraft(cfg.messages + i);
+    await schedule(id, later);
+    futureIds.push(id);
+  }
+  if (cfg.futureMessages) note('future_scheduled', { count: futureIds.length, at: later.toISOString() });
+  if (cfg.redisLossAt !== undefined || cfg.redisLossBeforeDue || cfg.redisOutageAt !== undefined) {
+    // A reservation taken before the loss (PostgreSQL): must still count afterwards.
+    aiReservation = await api.get(AiUsageService).reserve(ownerId, randomUUID(), 3_600_000);
+    note('ai_reserved', { metered: aiReservation !== null });
+  }
+  if (cfg.redisLossBeforeDue) await loseRedis('before_due');
 } else {
   dueAt = null;
 }
@@ -419,8 +499,18 @@ let crashDone = false;
 let gracefulDone = false;
 let killDone = false;
 const progress = (s) => (s.notifications.SENT ?? 0) / Math.max(1, expectedMessages().length * cfg.fanout);
+let lossDone = false;
+let outageDone = false;
 const inject = async (s) => {
   const p = progress(s);
+  if (cfg.redisOutageAt !== undefined && !outageDone && p >= cfg.redisOutageAt) {
+    outageDone = true;
+    outageTask = redisOutage().catch((err) => note('redis_outage_failed', { error: String(err?.message ?? err) }));
+  }
+  if (cfg.redisLossAt !== undefined && !lossDone && p >= cfg.redisLossAt) {
+    lossDone = true;
+    await loseRedis('mid_delivery');
+  }
   if (cfg.crashWindowAt !== undefined && !crashDone && p >= cfg.crashWindowAt) {
     crashDone = true;
     provider.crashArmed = true;
@@ -477,6 +567,7 @@ while (true) {
   if (Date.now() > deadline) break;
   await sleep(1000);
 }
+await outageTask;
 const settledAt = Date.now();
 const timedOut = settledAt > deadline;
 note(timedOut ? 'deadline_passed' : 'settled');
@@ -635,6 +726,27 @@ const drain = sustained ? result.throughput.drainAfterLastDueSeconds : result.th
 if (cfg.accept.drain) check(`${sustained ? 'backlog drain after the last arrival' : 'drain from first due'} ≤ ${cfg.accept.drain}s (provisional)`, drain !== null && drain <= cfg.accept.drain, `${drain}s`);
 if (cfg.accept.p95DueToRelease) check(`p95 due→released ≤ ${cfg.accept.p95DueToRelease}s (provisional)`, (result.latencySeconds.dueToReleased.p95 ?? Infinity) <= cfg.accept.p95DueToRelease, `${result.latencySeconds.dueToReleased.p95}s`);
 if (cfg.accept.p95DueToSent) check(`p95 due→sent ≤ ${cfg.accept.p95DueToSent}s (provisional)`, (result.latencySeconds.dueToSentRecorded.p95 ?? Infinity) <= cfg.accept.p95DueToSent, `${result.latencySeconds.dueToSentRecorded.p95}s`);
+const early = releases.filter((r) => r.releasedAt < r.scheduledFor);
+check('no release before its due time', early.length === 0, `${early.length} early`);
+if (cfg.futureMessages) {
+  const futureReleased = await prisma.messageRelease.count({ where: { messageId: { in: futureIds } } });
+  const futureScheduled = await prisma.message.count({ where: { id: { in: futureIds }, status: 'SCHEDULED' } });
+  check('messages not yet due stay scheduled and unreleased', futureReleased === 0 && futureScheduled === futureIds.length, `${futureReleased} released, ${futureScheduled}/${futureIds.length} scheduled`);
+}
+if (cfg.redisOutageAt !== undefined) {
+  const o = outages[0];
+  check('Redis outage exercised (container paused, then unpaused)', o?.startedAt, o ? `${Math.round((o.startedAt - o.stoppedAt) / 1000)}s down; API read during: ${o.duringProbe}` : 'not reached');
+  check('API answers normally once Redis is back (same session)', o?.afterProbe === 'status 200', o?.afterProbe);
+  // Informational (not pass/fail): how requests sent during the outage ended.
+  check('requests sent during the outage all ended (none still pending at 120 s)', o?.held?.every((h) => !/no answer/.test(h.outcome)), JSON.stringify(o?.held));
+  const kept = aiReservation && (await prisma.aiUsage.findUnique({ where: { id: aiReservation }, select: { status: true } }));
+  check('AI reservation kept through the outage (PostgreSQL)', aiReservation === null || kept?.status === 'RESERVED', aiReservation === null ? 'billing off: not metered' : kept?.status);
+}
+if (cfg.redisLossAt !== undefined || cfg.redisLossBeforeDue) {
+  check('Redis loss exercised', redisLosses.length === (cfg.redisLossBeforeDue ? 1 : 0) + (cfg.redisLossAt !== undefined ? 1 : 0), redisLosses.map((l) => `${l.when}: ${l.keys} keys`).join(', '));
+  const kept = aiReservation && (await prisma.aiUsage.findUnique({ where: { id: aiReservation }, select: { status: true } }));
+  check('AI reservation kept through the loss (PostgreSQL)', aiReservation === null || kept?.status === 'RESERVED', aiReservation === null ? 'billing off: not metered' : kept?.status);
+}
 if (cfg.crashWindowAt !== undefined) check('crash window exercised: one key accepted twice, one logical SENT row', multiAccepted.length >= 1, `${multiAccepted.length} keys accepted > 1`);
 result.checks = checks;
 result.passed = checks.every((c) => c.ok);

@@ -35,12 +35,14 @@ export type Memory = {
   /** Owner-only reminder; detail only (the list omits it), never copied into a message. */
   privateNote?: string | null;
   tags: MemoryTag[];
+  /** Readiness S2-004: edit token; a save sends it back as baseRevision. */
+  revision: number;
   createdAt: string;
   updatedAt: string;
 };
 
 /** tags = the whole set (on update, it replaces the memory's tags). */
-export type MemoryInput = Pick<Memory, 'title' | 'category' | 'textContent' | 'privateNote'> & { tags: string[] };
+export type MemoryInput = Pick<Memory, 'title' | 'category' | 'textContent' | 'privateNote'> & { tags: string[]; baseRevision?: number };
 
 /** What to copy into the new message; contentType is always chosen, never inferred. */
 export type MemoryMessageInput = {

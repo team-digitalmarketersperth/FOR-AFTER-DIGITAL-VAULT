@@ -101,7 +101,7 @@ function MessageRow({ message: m }: { message: MessageSummary }) {
   return (
     <Link
       href={`/messages/${m.id}`}
-      className="flex items-start gap-4 rounded-lg border border-border bg-surface p-5 outline-none transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-ring sm:p-6"
+      className="flex items-start gap-4 rounded-lg border border-border bg-surface p-5 outline-none transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring sm:p-6"
     >
       <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary">
         <type.icon aria-hidden strokeWidth={1.5} className="size-5" />

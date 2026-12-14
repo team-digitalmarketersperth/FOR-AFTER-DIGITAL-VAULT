@@ -17,6 +17,8 @@ import { MessagesModule } from '../src/messages/messages.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
+import { verifyEmail } from './verify-email.js';
+import { revisionOf } from './revision.js';
 
 // Real HTTP, validation, guards, sessions and PostgreSQL; the media provider
 // is an in-memory fake (test/fake-media-storage.ts), so no ImageKit account,
@@ -106,7 +108,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(emails[0]);
     john = await signIn(emails[1]);
@@ -410,7 +412,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
     // ...until it is MIXED (text + photo) and only READY media remain.
     await lisa
       .patch(`/api/v1/messages/${messageId}`)
-      .send({ contentType: 'MIXED' })
+      .send({ baseRevision: await revisionOf(`/api/v1/messages/${messageId}`), contentType: 'MIXED' })
       .expect(200);
     for (const m of (await lisa.get(base).expect(200)).body) {
       if (m.status !== 'READY')

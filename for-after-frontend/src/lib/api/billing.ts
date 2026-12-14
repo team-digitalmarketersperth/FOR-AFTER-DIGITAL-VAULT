@@ -31,6 +31,10 @@ export type BillingStatus = {
     plan: string | null;
     cancelAtPeriodEnd: boolean;
     currentPeriodEnd: string | null;
+    /** S2-002: end of the 7-day renewal grace after a failed payment; null = none. */
+    graceEndsAt?: string | null;
+    /** S2-002: Stripe's subscription status (canceled during grace = retries ran out). */
+    status?: string | null;
     /** Step 6: mapped = a configured tier price; unmapped = an existing/legacy subscription (access kept); unresolved = an unknown price. */
     mapping?: 'mapped' | 'unmapped' | 'unresolved';
   } | null;

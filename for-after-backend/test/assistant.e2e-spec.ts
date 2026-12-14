@@ -13,6 +13,7 @@ import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { RedisService } from '../src/redis/redis.service.js';
+import { verifyEmail } from './verify-email.js';
 
 // The companion endpoint end to end: real HTTP, guards, Origin check,
 // validation, Redis limits. Groq is never called: fetch is stubbed, and the
@@ -62,7 +63,7 @@ describe('Assistant (e2e, Groq mocked)', () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({ email, password, firstName: 'Test', lastName: 'User' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     await prisma.user.update({ where: { email: users.admin }, data: { role: 'ADMIN' } });
   });

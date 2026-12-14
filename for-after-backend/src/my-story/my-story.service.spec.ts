@@ -109,9 +109,12 @@ const setup = () => {
   };
 };
 
+const withRevision = (cls: { name: string }, body: object) =>
+  /^(Update|Save)/.test(cls.name) && !('baseRevision' in body) ? { baseRevision: cls.name.startsWith('Save') ? 0 : 1, ...body } : body;
 const errorsFor = async (cls: new () => object, body: object) =>
   (
-    await validate(plainToInstance(cls, body), {
+    // Readiness S2-004: saves need baseRevision; supplied here unless a test sets or omits it on purpose.
+    await validate(plainToInstance(cls, withRevision(cls, body)), {
       whitelist: true,
       forbidNonWhitelisted: true,
     })
@@ -429,20 +432,20 @@ describe('MyStoryService', () => {
     it('editing a live answer changes only its text: wording and version stay', async () => {
       const { myStoryResponse, service } = setup();
       expect(
-        await service.save('lisa', prompt, { textContent: 'Edited.' }),
+        await service.save('lisa', prompt, { baseRevision: 0, textContent: 'Edited.' }),
       ).toEqual(response);
       expect(myStoryResponse.findUnique.mock.calls[0][0].where).toEqual({
         ownerUserId_promptKey: unique,
       });
       const args = myStoryResponse.update.mock.calls[0][0];
       expect(args.where).toEqual({ id: 'r1' });
-      expect(args.data).toEqual({ textContent: 'Edited.' });
+      expect(args.data).toEqual({ textContent: 'Edited.', revision: { increment: 1 } });
       expect(myStoryResponse.upsert).not.toHaveBeenCalled();
     });
 
     it("an explicit save clears only this Customer's autosave of this answer", async () => {
       const { draftRecovery, service } = setup();
-      await service.save('lisa', prompt, { textContent: 'Edited.' });
+      await service.save('lisa', prompt, { baseRevision: 0, textContent: 'Edited.' });
       expect(draftRecovery.deleteMany).toHaveBeenCalledWith({
         where: { userId: 'lisa', type: 'MY_STORY', key: prompt.key },
       });
@@ -455,22 +458,24 @@ describe('MyStoryService', () => {
         version: 2,
         prompt: 'How do you hope to be remembered?',
       };
-      await service.save('lisa', reworded, { textContent: 'Edited.' });
+      await service.save('lisa', reworded, { baseRevision: 0, textContent: 'Edited.' });
       expect(myStoryResponse.update.mock.calls[0][0].data).toEqual({
         textContent: 'Edited.',
+        revision: { increment: 1 },
       });
     });
 
     it('text omitted → unchanged (no text write); null → cleared', async () => {
       const { myStoryResponse, service } = setup();
-      await service.save('lisa', prompt, { memoryVaultItemIds: [MEM1] });
+      await service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [MEM1] });
       expect(myStoryResponse.update).not.toHaveBeenCalled();
       myStoryResponse.findUniqueOrThrow.mockResolvedValue(
         dbRow({ textContent: null, _count: { mediaAssets: 1 } }),
       );
-      await service.save('lisa', prompt, { textContent: null });
+      await service.save('lisa', prompt, { baseRevision: 0, textContent: null });
       expect(myStoryResponse.update.mock.calls[0][0].data).toEqual({
         textContent: null,
+        revision: { increment: 1 },
       });
     });
 
@@ -485,7 +490,7 @@ describe('MyStoryService', () => {
         version: 2,
         prompt: 'How do you hope to be remembered?',
       };
-      await service.save('lisa', reworded, { textContent: text });
+      await service.save('lisa', reworded, { baseRevision: 0, textContent: text });
       const args = myStoryResponse.upsert.mock.calls[0][0];
       expect(args.where).toEqual({ ownerUserId_promptKey: unique });
       const answer = {
@@ -494,15 +499,15 @@ describe('MyStoryService', () => {
         textContent: text,
         privateNote: null,
       };
-      expect(args.create).toEqual({ ...unique, ...answer });
+      expect(args.create).toEqual({ ...unique, ...answer, revision: 1 });
       // The same row is restored (one answer per prompt), never a second one.
-      expect(args.update).toEqual({ ...answer, deletedAt: null });
+      expect(args.update).toEqual({ ...answer, deletedAt: null, revision: { increment: 1 } });
     });
 
     it('the owner and snapshot never come from the client', async () => {
       const { myStoryResponse, service } = setup();
       myStoryResponse.findUnique.mockResolvedValue(null);
-      await service.save('john', prompt, { textContent: text });
+      await service.save('john', prompt, { baseRevision: 0, textContent: text });
       const { where, create } = myStoryResponse.upsert.mock.calls[0][0];
       expect(where.ownerUserId_promptKey.ownerUserId).toBe('john');
       expect(create.ownerUserId).toBe('john');
@@ -516,7 +521,7 @@ describe('MyStoryService', () => {
         dbRow({ textContent: null }),
       );
       await expect(
-        service.save('lisa', prompt, { textContent: null }),
+        service.save('lisa', prompt, { baseRevision: 0, textContent: null }),
       ).rejects.toThrow(EMPTY_ANSWER);
     });
 
@@ -526,7 +531,7 @@ describe('MyStoryService', () => {
         dbRow({ textContent: null, _count: { mediaAssets: 1 } }),
       );
       expect(
-        (await service.save('lisa', prompt, { textContent: null })).mediaCount,
+        (await service.save('lisa', prompt, { baseRevision: 0, textContent: null })).mediaCount,
       ).toBe(1);
     });
   });
@@ -534,7 +539,7 @@ describe('MyStoryService', () => {
   describe('save: linked memories (Phase 14B)', () => {
     it('present → only own live memories, then the whole set is replaced', async () => {
       const { memoryVaultItem, myStoryMemoryLink, service } = setup();
-      await service.save('lisa', prompt, { memoryVaultItemIds: [MEM1, MEM2] });
+      await service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [MEM1, MEM2] });
       expect(memoryVaultItem.count).toHaveBeenCalledWith({
         where: {
           id: { in: [MEM1, MEM2] },
@@ -555,11 +560,11 @@ describe('MyStoryService', () => {
 
     it('[] unlinks all; omitted keeps the links untouched', async () => {
       const { memoryVaultItem, myStoryMemoryLink, service } = setup();
-      await service.save('lisa', prompt, { memoryVaultItemIds: [] });
+      await service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [] });
       expect(memoryVaultItem.count).not.toHaveBeenCalled();
       expect(myStoryMemoryLink.deleteMany).toHaveBeenCalledTimes(1);
       expect(myStoryMemoryLink.createMany).toHaveBeenCalledWith({ data: [] });
-      await service.save('lisa', prompt, { textContent: 'x' });
+      await service.save('lisa', prompt, { baseRevision: 0, textContent: 'x' });
       expect(myStoryMemoryLink.deleteMany).toHaveBeenCalledTimes(1);
     });
 
@@ -568,7 +573,7 @@ describe('MyStoryService', () => {
         setup();
       memoryVaultItem.count.mockResolvedValue(1);
       await expect(
-        service.save('lisa', prompt, { memoryVaultItemIds: [MEM1, MEM2] }),
+        service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [MEM1, MEM2] }),
       ).rejects.toThrow(INVALID_MEMORIES);
       expect(myStoryResponse.update).not.toHaveBeenCalled();
       expect(myStoryResponse.upsert).not.toHaveBeenCalled();
@@ -620,9 +625,10 @@ describe('MyStoryService', () => {
 
     it('an existing answer can be edited (wording kept) and deleted', async () => {
       const { myStoryResponse, service } = setup();
-      await service.save('lisa', retired, { textContent: 'Edited.' });
+      await service.save('lisa', retired, { baseRevision: 0, textContent: 'Edited.' });
       expect(myStoryResponse.update.mock.calls[0][0].data).toEqual({
         textContent: 'Edited.',
+        revision: { increment: 1 },
       });
       await service.remove('lisa', retired);
       expect(myStoryResponse.update.mock.calls[1][0].data.deletedAt).toEqual(
@@ -634,7 +640,7 @@ describe('MyStoryService', () => {
       const { myStoryResponse, service } = setup();
       myStoryResponse.findUnique.mockResolvedValue(null);
       await expect(
-        service.save('lisa', retired, { textContent: text }),
+        service.save('lisa', retired, { baseRevision: 0, textContent: text }),
       ).rejects.toThrow(PROMPT_NOT_FOUND);
       expect(myStoryResponse.upsert).not.toHaveBeenCalled();
     });
@@ -643,8 +649,8 @@ describe('MyStoryService', () => {
   it('Lisa and John get separate rows for the same prompt', async () => {
     const { myStoryResponse, service } = setup();
     myStoryResponse.findUnique.mockResolvedValue(null);
-    await service.save('lisa', prompt, { textContent: 'Lisa text' });
-    await service.save('john', prompt, { textContent: 'John text' });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: 'Lisa text' });
+    await service.save('john', prompt, { baseRevision: 0, textContent: 'John text' });
     const [lisa, john] = myStoryResponse.upsert.mock.calls.map((c) => c[0]);
     expect(lisa.where.ownerUserId_promptKey.ownerUserId).toBe('lisa');
     expect(john.where.ownerUserId_promptKey.ownerUserId).toBe('john');
@@ -682,7 +688,7 @@ describe('MyStoryService', () => {
     await expect(service.remove('lisa', prompt)).rejects.toBe(boom);
     await expect(service.getResponse('lisa', prompt)).rejects.toBe(boom);
     await expect(
-      service.save('lisa', prompt, { textContent: text }),
+      service.save('lisa', prompt, { baseRevision: 0, textContent: text }),
     ).rejects.toBe(boom);
   });
 
@@ -697,10 +703,10 @@ describe('MyStoryService', () => {
     ];
     const { myStoryResponse, service } = setup();
     const secret = 'A deeply personal fictional sentence.';
-    await service.save('lisa', prompt, { textContent: secret });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: secret });
     myStoryResponse.update.mockRejectedValue(new Error('boom'));
     await service
-      .save('lisa', prompt, { textContent: secret })
+      .save('lisa', prompt, { baseRevision: 1, textContent: secret })
       .catch(() => undefined);
     for (const spy of spies) {
       expect(JSON.stringify(spy.mock.calls)).not.toContain(secret);
@@ -775,32 +781,32 @@ describe('MyStoryService memory links in the trial (Step 5)', () => {
 
   it('a new link (with a text change in the same save) is refused before anything is written', async () => {
     const { tx, service } = make('trial');
-    await refused(service.save('lisa', prompt, { textContent: 'Changed.', memoryVaultItemIds: [MEM1, MEM2] }));
+    await refused(service.save('lisa', prompt, { baseRevision: 0, textContent: 'Changed.', memoryVaultItemIds: [MEM1, MEM2] }));
     expect(tx.myStoryResponse.update).not.toHaveBeenCalled();
     expect(tx.myStoryMemoryLink.deleteMany).not.toHaveBeenCalled();
     expect(tx.myStoryMemoryLink.createMany).not.toHaveBeenCalled();
   });
 
   it('a replacement set is refused; a first answer made of links only is refused with no row created', async () => {
-    await refused(make('trial').service.save('lisa', prompt, { memoryVaultItemIds: [MEM2] }));
+    await refused(make('trial').service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [MEM2] }));
     const fresh = make('trial', null);
-    await refused(fresh.service.save('lisa', prompt, { memoryVaultItemIds: [MEM1] }));
+    await refused(fresh.service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [MEM1] }));
     expect(fresh.tx.myStoryResponse.upsert).not.toHaveBeenCalled();
   });
 
   it('unchanged links in a text save are kept (any letter case); a text-only save leaves links alone', async () => {
     const { tx, service } = make('trial');
-    await service.save('lisa', prompt, { textContent: 'Edited.', memoryVaultItemIds: [MEM1.toUpperCase()] });
+    await service.save('lisa', prompt, { baseRevision: 0, textContent: 'Edited.', memoryVaultItemIds: [MEM1.toUpperCase()] });
     expect(tx.myStoryResponse.update).toHaveBeenCalled();
     const textOnly = make('trial');
-    await textOnly.service.save('lisa', prompt, { textContent: 'Edited.' });
+    await textOnly.service.save('lisa', prompt, { baseRevision: 0, textContent: 'Edited.' });
     expect(textOnly.tx.myStoryMemoryLink.deleteMany).not.toHaveBeenCalled();
     expect(textOnly.tx.myStoryMemoryLink.createMany).not.toHaveBeenCalled();
   });
 
   it('removing links is allowed and only touches the links (no memory or file is deleted)', async () => {
     const { tx, service } = make('trial');
-    await service.save('lisa', prompt, { memoryVaultItemIds: [] });
+    await service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [] });
     expect(tx.myStoryMemoryLink.deleteMany).toHaveBeenCalledWith({ where: { myStoryResponseId: 'r1' } });
     expect(tx.myStoryMemoryLink.createMany).toHaveBeenCalledWith({ data: [] });
     // The mocks have no memoryVaultItem/media writes: calling one would throw.
@@ -809,8 +815,8 @@ describe('MyStoryService memory links in the trial (Step 5)', () => {
 
   it.each(['paid', 'grandfathered', 'billingOff'] as const)('%s: new and replacement links stay open', async (account) => {
     const { tx, service } = make(account);
-    await service.save('lisa', prompt, { memoryVaultItemIds: [MEM1, MEM2] });
-    await service.save('lisa', prompt, { memoryVaultItemIds: [MEM2] });
+    await service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [MEM1, MEM2] });
+    await service.save('lisa', prompt, { baseRevision: 0, memoryVaultItemIds: [MEM2] });
     expect(tx.myStoryMemoryLink.createMany).toHaveBeenCalledTimes(2);
     // Billing off reads nothing and takes no lock.
     if (account === 'billingOff') expect(tx.$queryRaw).not.toHaveBeenCalled();

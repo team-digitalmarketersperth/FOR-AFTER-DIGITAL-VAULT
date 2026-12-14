@@ -17,6 +17,7 @@ import { EmailProvider } from '../src/email/email-provider.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RedisModule } from '../src/redis/redis.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // SUPER_ADMIN bootstrap (local maintenance script), Create admin with an
 // invitation link, and billing visibility. Real HTTP, sessions, PostgreSQL and
@@ -64,7 +65,7 @@ describe('Admin onboarding and SUPER_ADMIN (e2e, PostgreSQL)', () => {
     db = new pg.Client({ connectionString: process.env.DATABASE_URL });
     await db.connect();
     for (const k of ['root', 'admin', 'lisa'] as const) {
-      await request(app.getHttpServer()).post(api('/auth/register')).send({ email: emails[k], password, firstName: k, lastName: 'Test' }).expect(201);
+      await request(app.getHttpServer()).post(api('/auth/register')).send({ email: emails[k], password, firstName: k, lastName: 'Test' }).expect(202).then(() => verifyEmail(emails[k]));
       ids[k] = (await prisma.user.findUniqueOrThrow({ where: { email: emails[k] } })).id;
     }
     await prisma.user.updateMany({ where: { id: { in: [ids.root!, ids.admin!, ids.lisa!] } }, data: { emailVerifiedAt: new Date() } });

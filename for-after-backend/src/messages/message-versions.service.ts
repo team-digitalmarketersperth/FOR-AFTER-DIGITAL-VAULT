@@ -93,7 +93,7 @@ export class MessageVersionsService {
       // back to a format whose kind the plan lacks (Premium → VIDEO) is refused like an edit.
       if (isNewNonTextFormat(target.contentType, before.contentType)) await this.features.assertMedia(ownerUserId, formatMediaKinds(target.contentType), tx);
       if (!sameContent(before, target)) {
-        await tx.message.update({ where: { id: messageId }, data: contentOf(target) });
+        await tx.message.update({ where: { id: messageId }, data: { ...contentOf(target), revision: { increment: 1 } } });
         await recordVersion(tx, messageId, before, target, MessageVersionReason.RESTORED);
         await recordActivity(tx, {
           userId: ownerUserId,

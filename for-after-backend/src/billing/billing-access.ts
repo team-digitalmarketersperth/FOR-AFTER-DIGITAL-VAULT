@@ -38,6 +38,8 @@ export type BillingInputs = {
     subscriptionStatus: string | null;
     cancelAtPeriodEnd: boolean;
     currentPeriodEnd: Date | null;
+    /** S2-002: end of the approved renewal grace (BillingService.sync); absent or null = none. */
+    graceEndsAt?: Date | null;
   } | null;
 };
 export type BillingPolicy = { enabled: boolean; enforceFrom: Date | null };
@@ -69,9 +71,17 @@ export const accessInputsSelect = {
       subscriptionStatus: true,
       cancelAtPeriodEnd: true,
       currentPeriodEnd: true,
+      graceEndsAt: true,
     },
   },
 } satisfies Prisma.UserSelect;
+
+/**
+ * S2-002: statuses in which the approved renewal grace applies, until graceEndsAt: a renewal still being retried, one
+ * left unpaid, or a subscription Stripe cancelled because retries ran out (sync stores graceEndsAt only for
+ * those, never for a requested cancellation or a purchase that was never paid).
+ */
+export const GRACE_STATUSES = ['past_due', 'unpaid', 'canceled'];
 
 // Stripe statuses that keep paid access while the paid period lasts.
 const PAID = ['active', 'trialing', 'past_due'];
@@ -98,6 +108,8 @@ export const noAccessCode = (state: AccessState): string =>
  * stay open (docs/billing.md §3). Enforced by BillingAccessInterceptor.
  */
 export const RequiresPlan = () => SetMetadata(REQUIRES_PLAN, true);
+/** Overrides a controller's @RequiresPlan for one route that must stay open to a Customer whose plan has ended. */
+export const NoPlanRequired = () => SetMetadata(REQUIRES_PLAN, false);
 
 /**
  * Which of a customer's Stripe subscriptions the account shows: higher wins, so a
@@ -122,6 +134,9 @@ export const subscriptionRank = (
   return s.status === 'incomplete' ? 1 : 0;
 };
 
+/** States in which an enforced account may write, and so in which its allowances apply. */
+const ENTITLED_STATES: readonly AccessState[] = ['trial_active', 'paid_active', 'cancellation_scheduled', 'payment_issue'];
+
 export function accessState(
   { userCreatedAt, trial, account }: BillingInputs,
   policy: BillingPolicy,
@@ -136,10 +151,11 @@ export function accessState(
   const inPeriod =
     !!account?.currentPeriodEnd && account.currentPeriodEnd > now;
   const paidNow = !!status && PAID.includes(status) && inPeriod;
+  const inGrace = !!status && GRACE_STATUSES.includes(status) && !!account?.graceEndsAt && account.graceEndsAt > now;
   let state: AccessState;
-  if (paidNow && !account!.priceUnresolved) {
+  if ((paidNow || inGrace) && !account!.priceUnresolved) {
     state =
-      status === 'past_due'
+      GRACE_STATUSES.includes(status!)
         ? 'payment_issue'
         : account!.cancelAtPeriodEnd
           ? 'cancellation_scheduled'
@@ -159,12 +175,7 @@ export function accessState(
   } else {
     state = enforced ? 'trial_available' : 'no_billing_record';
   }
-  const entitled = [
-    'trial_active',
-    'paid_active',
-    'cancellation_scheduled',
-    'payment_issue',
-  ].includes(state);
+  const entitled = ENTITLED_STATES.includes(state);
   return {
     state,
     enforced,
@@ -352,6 +363,12 @@ type Access = {
   paidTier?: PaidTier | null;
 };
 const inEnforcedTrial = (a: Access) => a.enforced && a.state === 'trial_active';
+/**
+ * Whether the account's storage/count allowances actually apply now: unenforced (billing off, grandfathered) or
+ * entitled. Otherwise (trial not started or ended, payment pending, plan unresolved, access ended) the numbers
+ * entitlements() returns are only the enforcement fallback and must not be shown as an entitlement.
+ */
+export const allowanceApplies = (a: Access) => !a.enforced || ENTITLED_STATES.includes(a.state);
 
 /** Trial caps on creating records; null = no trial cap (the record type's own rules, e.g. two contacts, still apply). */
 export type CreationCaps = {
@@ -710,9 +727,11 @@ export function accessStateSql(policy: BillingPolicy, now: Date): Prisma.Sql {
       ? Prisma.sql`u."createdAt" >= ${ts(policy.enforceFrom)}`
       : Prisma.sql`FALSE`;
   const paidNow = Prisma.sql`b."subscriptionStatus" IN (${paid}) AND b."currentPeriodEnd" > ${ts(now)}`;
+  const grace = Prisma.join(GRACE_STATUSES);
+  const inGrace = Prisma.sql`b."subscriptionStatus" IN (${grace}) AND b."graceEndsAt" > ${ts(now)}`;
   return Prisma.sql`CASE
-    WHEN ${paidNow} AND NOT b."priceUnresolved" THEN
-      CASE WHEN b."subscriptionStatus" = 'past_due' THEN 'payment_issue'
+    WHEN ((${paidNow}) OR (${inGrace})) AND NOT b."priceUnresolved" THEN
+      CASE WHEN b."subscriptionStatus" IN (${grace}) THEN 'payment_issue'
            WHEN b."cancelAtPeriodEnd" THEN 'cancellation_scheduled' ELSE 'paid_active' END
     WHEN t."endsAt" > ${ts(now)} THEN 'trial_active'
     WHEN ${paidNow} THEN 'plan_unresolved'
@@ -749,7 +768,9 @@ export function accessStateWhere(
     subscriptionStatus: { in: PAID },
     currentPeriodEnd: { gt: now },
   };
-  // Not in a paid period at all (an unresolved price in a paid period is neither paid nor "not paid": plan_unresolved).
+  const inGrace = { subscriptionStatus: { in: GRACE_STATUSES }, graceEndsAt: { gt: now }, priceUnresolved: false };
+  // Not in a paid period at all (an unresolved price in a paid period is neither paid nor "not paid": plan_unresolved),
+  // nor in renewal grace.
   const noPaidPeriod: Prisma.UserWhereInput = {
     OR: [
       { billingAccount: { is: null } },
@@ -760,6 +781,16 @@ export function accessStateWhere(
           { currentPeriodEnd: null },
           { currentPeriodEnd: { lte: now } },
         ],
+        // Spelled out (not NOT): SQL NOT over a NULL graceEndsAt or status would drop the row.
+        AND: {
+          OR: [
+            { graceEndsAt: null },
+            { graceEndsAt: { lte: now } },
+            { subscriptionStatus: null },
+            { subscriptionStatus: { notIn: GRACE_STATUSES } },
+            { priceUnresolved: true },
+          ],
+        },
       }),
     ],
   };
@@ -783,7 +814,7 @@ export function accessStateWhere(
         ...inPeriod,
       });
     case 'payment_issue':
-      return account({ subscriptionStatus: 'past_due', ...inPeriod });
+      return account({ OR: [{ subscriptionStatus: 'past_due', ...inPeriod }, inGrace] });
     case 'trial_active':
       return { AND: [{ trial: { is: { endsAt: { gt: now } } } }, notPaid] };
     case 'plan_unresolved':

@@ -30,6 +30,7 @@ import { UsersModule } from '../src/users/users.module.js';
 import { FakeEmailProvider } from './fake-email.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Trial restrictions Step 7 (approved policy refinements): one live Memory Vault memory in an enforced active trial,
 // separate from the four questions; unlink-only, unscheduling and (still refused) invitation resends after expiry.
@@ -125,14 +126,14 @@ describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2
     expect((await billing('t1')).memoriesSaved).toBe(1);
     expectTrialLimit(await a.post(api('/memory-vault')).send(memory('Second')));
     expect(await live('t1')).toBe(1);
-    await a.patch(api(`/memory-vault/${first}`)).send({ title: 'Beach days, edited', textContent: 'Edited in the trial.' }).expect(200);
+    await a.patch(api(`/memory-vault/${first}`)).send({ baseRevision: await revisionOf(`/memory-vault/${first}`), title: 'Beach days, edited', textContent: 'Edited in the trial.' }).expect(200);
     expect((await a.get(api(`/memory-vault/${first}`)).expect(200)).body.title).toBe('Beach days, edited');
   });
 
   it('the memory is separate from the four questions: four answers leave memoriesSaved alone, and the cap stays 1', async () => {
     const a = agents.t1;
-    for (const key of [STORY, 'childhood.home']) await a.put(api(`/my-story/prompts/${key}/response`)).send({ textContent: 'Written.' }).expect(200);
-    for (const key of ['ceremony.style', 'ceremony.setting']) await a.put(api(`/my-wishes/prompts/${key}/response`)).send({ textContent: 'Written.' }).expect(200);
+    for (const key of [STORY, 'childhood.home']) await a.put(api(`/my-story/prompts/${key}/response`)).send({ baseRevision: await answerRevisionOf(a, `/my-story/prompts/${key}/response`), textContent: 'Written.' }).expect(200);
+    for (const key of ['ceremony.style', 'ceremony.setting']) await a.put(api(`/my-wishes/prompts/${key}/response`)).send({ baseRevision: await answerRevisionOf(a, `/my-wishes/prompts/${key}/response`), textContent: 'Written.' }).expect(200);
     expect(await billing('t1')).toMatchObject({ questionsAnswered: 4, memoriesSaved: 1 });
     expectTrialLimit(await a.post(api('/memory-vault')).send(memory('Third')));
   });
@@ -170,7 +171,7 @@ describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2
     const kept = [await seedMemory('xs', 'Old one'), await seedMemory('xs', 'Old two'), await seedMemory('xs', 'Old three')];
     expect((await billing('xs')).memoriesSaved).toBe(3);
     expect((await a.get(api('/memory-vault')).expect(200)).body.items).toHaveLength(3);
-    await a.patch(api(`/memory-vault/${kept[0]}`)).send({ title: 'Old one, edited' }).expect(200);
+    await a.patch(api(`/memory-vault/${kept[0]}`)).send({ baseRevision: await revisionOf(`/memory-vault/${kept[0]}`), title: 'Old one, edited' }).expect(200);
     expectTrialLimit(await a.post(api('/memory-vault')).send(memory()));
     await a.delete(api(`/memory-vault/${kept[1]}`)).expect(204);
     expectTrialLimit(await a.post(api('/memory-vault')).send(memory()));
@@ -196,7 +197,7 @@ describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2
       await a.post(api(`/messages/${made.message}/schedule`)).send({ triggerType: 'ON_DEATH' }).expect(201);
       made.contact = (await a.post(api('/trusted-contacts')).send({ firstName: 'Tom', email: `tc.step7.${run}@example.test` }).expect(201)).body.id;
       await a.post(api(`/trusted-contacts/${made.contact}/invitation`)).send({ channel: 'EMAIL' }).expect((r) => expect(r.status).toBeLessThan(300));
-      await a.put(api(`/my-story/prompts/${STORY}/response`)).send({ textContent: 'A house by the sea.' }).expect(200);
+      await a.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(a, `/my-story/prompts/${STORY}/response`), textContent: 'A house by the sea.' }).expect(200);
       // Links and a memory file from a paid era (links are paid-only in the trial, Step 5).
       const response = await prisma.myStoryResponse.findFirstOrThrow({ where: { ownerUserId: ids.xs, promptKey: STORY }, select: { id: true } });
       made.linked = (await prisma.memoryVaultItem.findMany({ where: { ownerUserId: ids.xs, deletedAt: null }, select: { id: true }, orderBy: { createdAt: 'asc' } })).map((m) => m.id);
@@ -228,8 +229,8 @@ describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2
       expect(res.body.message).toBe('One or more memories are not linked to this answer.');
       expect((await unlink({ memoryVaultItemIds: [] })).status).toBe(400);
       // The answer-update endpoint itself is still gated, even for a set that only removes links.
-      expectExpired(await agents.xs.put(api(`/my-story/prompts/${STORY}/response`)).send({ memoryVaultItemIds: [made.linked[1]] }), 'PUT links');
-      expectExpired(await agents.xs.put(api(`/my-story/prompts/${STORY}/response`)).send({ memoryVaultItemIds: [made.linked[1]], textContent: 'Changed' }), 'PUT mixed');
+      expectExpired(await agents.xs.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(agents.xs, `/my-story/prompts/${STORY}/response`), memoryVaultItemIds: [made.linked[1]] }), 'PUT links');
+      expectExpired(await agents.xs.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(agents.xs, `/my-story/prompts/${STORY}/response`), memoryVaultItemIds: [made.linked[1]], textContent: 'Changed' }), 'PUT mixed');
       expect(await links()).toEqual(before);
       expect((await agents.xs.get(api(`/my-story/prompts/${STORY}/response`))).body.textContent).toBe('A house by the sea.');
     });
@@ -242,7 +243,7 @@ describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2
       expect(await prisma.memoryVaultItem.count({ where: { id: { in: made.linked }, deletedAt: null } })).toBe(2);
       expect(await prisma.memoryVaultMediaAsset.count({ where: { id: made.file, deletedAt: null } })).toBe(1);
       // Re-adding the removed link is a write and stays refused.
-      expectExpired(await agents.xs.put(api(`/my-story/prompts/${STORY}/response`)).send({ memoryVaultItemIds: made.linked }), 're-add');
+      expectExpired(await agents.xs.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(agents.xs, `/my-story/prompts/${STORY}/response`), memoryVaultItemIds: made.linked }), 're-add');
       // Ownership: the route only ever sees the session's own answer.
       expect((await unlink({ memoryVaultItemIds: [made.linked[1]] }, 'race')).status).toBe(404);
       expect(await links()).toEqual([made.linked[1]]);
@@ -253,7 +254,7 @@ describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2
     it('memory creation and editing are refused as expired (402, not the trial cap); deleting stays open', async () => {
       const a = agents.xs;
       expectExpired(await a.post(api('/memory-vault')).send(memory()), 'create');
-      expectExpired(await a.patch(api(`/memory-vault/${made.linked[1]}`)).send({ title: 'x' }), 'edit');
+      expectExpired(await a.patch(api(`/memory-vault/${made.linked[1]}`)).send({ baseRevision: await revisionOf(`/memory-vault/${made.linked[1]}`), title: 'x' }), 'edit');
       await a.delete(api(`/memory-vault/${made.linked[1]}`)).expect(204);
     });
 

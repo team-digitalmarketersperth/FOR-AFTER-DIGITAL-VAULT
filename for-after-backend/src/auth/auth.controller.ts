@@ -63,15 +63,18 @@ export class AuthController {
     private readonly adminMfa: AdminMfaService,
   ) {}
 
+  // PROD-006: 202 and one generic message for a new and an existing address;
+  // no session (a Customer signs in once the address is verified).
   @Post('register')
+  @HttpCode(202)
   @UseGuards(ThrottlerGuard)
   @Throttle(FIVE_PER_MINUTE)
-  register(@Body() dto: RegisterDto): Promise<SafeUser> {
+  register(@Body() dto: RegisterDto): Promise<{ message: string }> {
     return this.auth.register(dto);
   }
 
-  // Phase 04. Signing in does not require a verified email (no documented
-  // policy does); emailVerifiedAt is on GET /auth/me.
+  // Phase 04. PROD-006: a Customer signs in only with a verified email
+  // (AuthService.validateLogin); emailVerifiedAt is on GET /auth/me.
   @Post('verify-email')
   @HttpCode(200)
   @UseGuards(ThrottlerGuard)
@@ -140,7 +143,7 @@ export class AuthController {
     @Body() dto: LoginDto,
     @Req() req: Request,
   ): Promise<SafeUser | AdminMfaChallenge> {
-    const user = await this.auth.validateLogin(dto);
+    const user = await this.auth.validateLogin(dto, req.ip);
     if (ADMIN_ROLES.includes(user.role)) {
       return this.adminMfa.startChallenge(user, {
         ip: req.ip,

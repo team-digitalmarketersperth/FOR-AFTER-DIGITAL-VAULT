@@ -101,6 +101,7 @@ export class MyWishesMediaService {
           myWishResponseId: responseId,
           kind: dto.kind,
           storageKey,
+          storageProvider: this.storage.uploadProvider,
           originalFileName: dto.originalFileName,
           mimeType: dto.mimeType,
           sizeBytes: dto.sizeBytes,

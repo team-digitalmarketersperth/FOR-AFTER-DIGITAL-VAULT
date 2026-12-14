@@ -145,7 +145,7 @@ export function AccountList() {
                 <li key={a.trustedContactId}>
                   <Link
                     href={`/trusted-contact/accounts/${a.trustedContactId}`}
-                    className="flex items-center gap-4 rounded-lg border border-border bg-surface p-5 outline-none transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-ring sm:p-6"
+                    className="flex items-center gap-4 rounded-lg border border-border bg-surface p-5 outline-none transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring sm:p-6"
                   >
                     <span className="grid min-w-0 flex-1 gap-2">
                       <span className="font-heading text-2xl leading-tight break-words">

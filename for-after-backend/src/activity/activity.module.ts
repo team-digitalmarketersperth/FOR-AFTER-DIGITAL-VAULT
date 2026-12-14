@@ -28,6 +28,7 @@ const LINKS: Partial<Record<T, 'message' | 'recipient' | 'trustedContact' | 'mem
   TRUSTED_CONTACT_UPDATED: 'trustedContact',
   MESSAGE_CREATED: 'message',
   MESSAGE_UPDATED: 'message',
+  MESSAGE_RECIPIENTS_CHANGED: 'message',
   MESSAGE_SCHEDULED: 'message',
   MESSAGE_RESCHEDULED: 'message',
   MESSAGE_UNSCHEDULED: 'message',

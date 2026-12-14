@@ -43,6 +43,7 @@ const locked = {
   contentType: row.contentType,
   textContent: row.textContent,
   status: 'DRAFT',
+  revision: 1,
   createdAt: new Date('2026-10-01T00:00:00Z'),
   updatedAt: new Date('2026-10-02T00:00:00Z'),
 };
@@ -88,6 +89,9 @@ const setup = (owned = 1) => {
     messageVersion,
     draftRecovery,
     $queryRaw,
+    // Readiness S2-004: the assignment set before an update, and its history row.
+    messageRecipient: { findMany: vi.fn().mockResolvedValue([]) },
+    customerActivity: { create: vi.fn().mockResolvedValue({}) },
   };
   // Array form: run the queries as given. Callback form: the same client as tx.
   prisma.$transaction = vi.fn((arg: unknown) =>
@@ -135,9 +139,12 @@ const valid = {
 };
 
 // Same options as the global ValidationPipe.
+const withRevision = (cls: { name: string }, body: object) =>
+  /^(Update|Save)/.test(cls.name) && !('baseRevision' in body) ? { baseRevision: cls.name.startsWith('Save') ? 0 : 1, ...body } : body;
 const errorsFor = async (cls: typeof CreateMessageDto, body: object) =>
   (
-    await validate(plainToInstance(cls, body), {
+    // Readiness S2-004: saves need baseRevision; supplied here unless a test sets or omits it on purpose.
+    await validate(plainToInstance(cls, withRevision(cls, body)), {
       whitelist: true,
       forbidNonWhitelisted: true,
     })
@@ -390,7 +397,7 @@ describe('MessagesService', () => {
 
   it('update title/text locks the owned DRAFT row first, then writes', async () => {
     const { message, recipient, $queryRaw, service } = setup();
-    await service.update('owner-a', 'm1', {
+    await service.update('owner-a', 'm1', { baseRevision: 1,
       title: 'New',
       textContent: 'New text',
     });
@@ -404,8 +411,17 @@ describe('MessagesService', () => {
       title: 'New',
       textContent: 'New text',
       recipients: undefined,
+      revision: { increment: 1 },
     });
     expect(recipient.count).not.toHaveBeenCalled();
+  });
+
+  it('Readiness S2-004: a save based on an older revision is refused under the lock and writes nothing', async () => {
+    const { message, service } = setup();
+    await expect(service.update('owner-a', 'm1', { baseRevision: 0 + 2, title: 'Stale' })).rejects.toMatchObject({
+      response: { code: 'STALE_EDIT' },
+    });
+    expect(message.update).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -416,7 +432,7 @@ describe('MessagesService', () => {
     'update changes contentType %s and never touches media',
     async (_, contentType) => {
       const { message, service } = setup();
-      await service.update('owner-a', 'm1', { contentType });
+      await service.update('owner-a', 'm1', { baseRevision: 1, contentType });
       const { data } = message.update.mock.calls[0][0];
       expect(data.contentType).toBe(contentType);
       expect(data).not.toHaveProperty('mediaAssets');
@@ -426,9 +442,9 @@ describe('MessagesService', () => {
 
   it('update: textContent null clears, missing leaves it unchanged', async () => {
     const { message, service } = setup();
-    await service.update('owner-a', 'm1', { textContent: null });
+    await service.update('owner-a', 'm1', { baseRevision: 1, textContent: null });
     expect(message.update.mock.calls[0][0].data.textContent).toBeNull();
-    await service.update('owner-a', 'm1', { title: 'Only title' });
+    await service.update('owner-a', 'm1', { baseRevision: 1, title: 'Only title' });
     const { data } = message.update.mock.calls[1][0];
     expect(data.textContent).toBeUndefined();
     expect(data.contentType).toBeUndefined();
@@ -436,7 +452,7 @@ describe('MessagesService', () => {
 
   it('update replaces assignments in the same write', async () => {
     const { message, service } = setup(2);
-    await service.update('owner-a', 'm1', { recipientIds: ['r1', 'r2'] });
+    await service.update('owner-a', 'm1', { baseRevision: 1, recipientIds: ['r1', 'r2'] });
     expect(message.update.mock.calls[0][0].data.recipients).toEqual({
       deleteMany: {},
       create: [{ recipientId: 'r1' }, { recipientId: 'r2' }],
@@ -446,7 +462,7 @@ describe('MessagesService', () => {
   it('update with an invalid recipient changes nothing', async () => {
     const { message, service } = setup(0);
     await expect(
-      service.update('owner-a', 'm1', { recipientIds: ['r-john'] }),
+      service.update('owner-a', 'm1', { baseRevision: 1, recipientIds: ['r-john'] }),
     ).rejects.toThrow(BadRequestException);
     expect(message.update).not.toHaveBeenCalled();
   });
@@ -456,7 +472,7 @@ describe('MessagesService', () => {
     $queryRaw.mockResolvedValue([]);
     message.update.mockRejectedValue(noMatch());
     await expect(
-      service.update('owner-b', 'm1', { title: 'X' }),
+      service.update('owner-b', 'm1', { baseRevision: 1, title: 'X' }),
     ).rejects.toThrow(NotFoundException);
     await expect(service.remove('owner-b', 'm1')).rejects.toThrow(
       NotFoundException,
@@ -472,7 +488,7 @@ describe('MessagesService', () => {
     message.update.mockRejectedValue(noMatch());
     message.count.mockResolvedValue(1);
     await expect(
-      service.update('owner-a', 'm1', { title: 'X' }),
+      service.update('owner-a', 'm1', { baseRevision: 1, title: 'X' }),
     ).rejects.toThrow(ConflictException);
     await expect(service.remove('owner-a', 'm1')).rejects.toThrow(
       ConflictException,
@@ -544,9 +560,9 @@ describe('MessagesService formats (Trial Step 4)', () => {
   it('update: text-only edits and keeping the current (non-text) format are never checked; nothing attached changes', async () => {
     const t = setup();
     t.$queryRaw.mockResolvedValue([{ ...locked, contentType: 'PHOTO' }]);
-    await t.service.update('owner-a', 'm1', { textContent: 'New words' });
-    await t.service.update('owner-a', 'm1', { contentType: 'PHOTO', title: 'Renamed' });
-    await t.service.update('owner-a', 'm1', { contentType: 'TEXT' });
+    await t.service.update('owner-a', 'm1', { baseRevision: 1, textContent: 'New words' });
+    await t.service.update('owner-a', 'm1', { baseRevision: 1, contentType: 'PHOTO', title: 'Renamed' });
+    await t.service.update('owner-a', 'm1', { baseRevision: 1, contentType: 'TEXT' });
     expect(t.features.assertMedia).not.toHaveBeenCalled();
     for (const [{ data }] of t.message.update.mock.calls) expect(data).not.toHaveProperty('mediaAssets');
   });
@@ -554,7 +570,7 @@ describe('MessagesService formats (Trial Step 4)', () => {
   it('update to a different non-text format is checked under the row lock; refused writes nothing', async () => {
     const t = setup();
     t.features.assertMedia.mockRejectedValue(paidFeatureError());
-    await expect(t.service.update('owner-a', 'm1', { contentType: 'AUDIO' })).rejects.toThrow(ConflictException);
+    await expect(t.service.update('owner-a', 'm1', { baseRevision: 1, contentType: 'AUDIO' })).rejects.toThrow(ConflictException);
     expect(t.features.assertMedia).toHaveBeenCalledWith('owner-a', ['AUDIO'], expect.anything());
     expect(t.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(t.features.assertMedia.mock.invocationCallOrder[0]);
     expect(t.message.update).not.toHaveBeenCalled();
@@ -573,7 +589,7 @@ describe('MessagesService version checkpoints (explicit save only)', () => {
   it('a changed title/text becomes the next version, EDITED', async () => {
     const { message, messageVersion, service } = setup();
     message.update.mockResolvedValue({ ...row, textContent: 'New text' });
-    await service.update('owner-a', 'm1', { textContent: 'New text' });
+    await service.update('owner-a', 'm1', { baseRevision: 1, textContent: 'New text' });
     expect(messageVersion.create).toHaveBeenCalledTimes(1);
     expect(messageVersion.create.mock.calls[0][0].data).toEqual({
       messageId: 'm1',
@@ -587,8 +603,8 @@ describe('MessagesService version checkpoints (explicit save only)', () => {
 
   it('a save that changes nothing versioned (same text, recipients only) writes no version', async () => {
     const { messageVersion, service } = setup(2);
-    await service.update('owner-a', 'm1', { recipientIds: ['r1', 'r2'] });
-    await service.update('owner-a', 'm1', { textContent: row.textContent });
+    await service.update('owner-a', 'm1', { baseRevision: 1, recipientIds: ['r1', 'r2'] });
+    await service.update('owner-a', 'm1', { baseRevision: 1, textContent: row.textContent });
     expect(messageVersion.create).not.toHaveBeenCalled();
   });
 
@@ -596,7 +612,7 @@ describe('MessagesService version checkpoints (explicit save only)', () => {
     const { message, messageVersion, service } = setup();
     messageVersion.findFirst.mockResolvedValue(null);
     message.update.mockResolvedValue({ ...row, title: 'Renamed' });
-    await service.update('owner-a', 'm1', { title: 'Renamed' });
+    await service.update('owner-a', 'm1', { baseRevision: 1, title: 'Renamed' });
     const [baseline, edit] = messageVersion.create.mock.calls.map((c) => c[0].data);
     expect(baseline).toEqual({
       messageId: 'm1',
@@ -613,7 +629,7 @@ describe('MessagesService version checkpoints (explicit save only)', () => {
 
   it("an explicit save clears this message's autosave", async () => {
     const { draftRecovery, service } = setup();
-    await service.update('owner-a', 'm1', { title: 'New' });
+    await service.update('owner-a', 'm1', { baseRevision: 1, title: 'New' });
     expect(draftRecovery.deleteMany).toHaveBeenCalledWith({
       where: { userId: 'owner-a', type: 'MESSAGE', key: 'm1' },
     });
@@ -622,7 +638,7 @@ describe('MessagesService version checkpoints (explicit save only)', () => {
   it('a rejected save (not DRAFT) writes no version and keeps the autosave', async () => {
     const { $queryRaw, messageVersion, draftRecovery, service } = setup();
     $queryRaw.mockResolvedValue([{ ...locked, status: 'RELEASED' }]);
-    await expect(service.update('owner-a', 'm1', { title: 'X' })).rejects.toThrow(ConflictException);
+    await expect(service.update('owner-a', 'm1', { baseRevision: 1, title: 'X' })).rejects.toThrow(ConflictException);
     expect(messageVersion.create).not.toHaveBeenCalled();
     expect(draftRecovery.deleteMany).not.toHaveBeenCalled();
   });

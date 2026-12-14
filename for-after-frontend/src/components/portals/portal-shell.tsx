@@ -104,7 +104,7 @@ export function PortalShell({ portal, email, children }: { portal: Portal; email
                 href={config.home}
                 aria-current={onHome ? 'page' : undefined}
                 className={cn(
-                  'rounded-full px-3 py-2 text-sm outline-none focus-visible:outline-2 focus-visible:outline-ring',
+                  'rounded-full px-3 py-2 text-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
                   onHome ? 'bg-primary-soft font-medium text-primary' : 'text-foreground-secondary hover:bg-surface-muted',
                 )}
               >

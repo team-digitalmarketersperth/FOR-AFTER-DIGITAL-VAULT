@@ -9,6 +9,7 @@ import {
 import { fileStart } from '../../test/fake-media-storage.js';
 import type { MalwareScanner } from '../media/scanner/malware-scanner.service.js';
 import type { MediaCleanup } from '../media/media-cleanup.service.js';
+import { UPLOAD_MISMATCH } from '../media/media.service.js';
 import type { MediaStorage } from '../media/storage/media-storage.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { RecipientPhotoService } from './recipient-photo.service.js';
@@ -186,7 +187,7 @@ describe('RecipientPhotoService (Phase 09)', () => {
     });
     await expect(
       b.service.complete(OWNER, RECIPIENT, PHOTO, 'file1'),
-    ).rejects.toThrow('does not match');
+    ).rejects.toThrow(UPLOAD_MISMATCH);
     expect(b.recipientPhoto.update.mock.calls[0][0]).toMatchObject({
       where: { id: PHOTO },
       data: { status: 'FAILED', providerFileId: 'file1' },

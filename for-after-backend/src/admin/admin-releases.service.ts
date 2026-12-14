@@ -160,7 +160,7 @@ export class AdminReleasesService {
           status: true,
           updatedAt: true,
           schedule: {
-            select: { triggerType: true, scheduledFor: true, afterDeathDays: true, createdAt: true, updatedAt: true },
+            select: { triggerType: true, scheduledFor: true, afterDeathDays: true, createdAt: true, updatedAt: true, releaseBlockedAt: true, releaseBlockedReason: true },
           },
           release: { select: { triggerType: true, scheduledFor: true, releasedAt: true } },
           deathActivation: {
@@ -204,6 +204,9 @@ export class AdminReleasesService {
           scheduledFor: r.schedule?.scheduledFor ?? r.release?.scheduledFor ?? null,
           releasedAt: r.release?.releasedAt ?? null,
           assessment,
+          // Readiness S2-005: why the worker refused it (still listed as past due, as documented), and since when.
+          releaseBlockedReason: r.schedule?.releaseBlockedReason ?? null,
+          releaseBlockedAt: r.schedule?.releaseBlockedAt ?? null,
           // Only while the release is waiting for a death to be verified.
           deathCaseStatus: waiting?.status ?? null,
           safeguardEndsAt: waiting?.safeguardEndsAt ?? null,

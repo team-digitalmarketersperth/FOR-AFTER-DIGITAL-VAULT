@@ -57,6 +57,7 @@ const CONTACT: Partial<
   },
   DECLINED: { one: (name) => `${name} declined the invitation`, action: 'Review contacts' },
   NOT_SENT: { one: (name) => `${name} hasn’t been invited yet`, action: 'Send invitation' },
+  SEND_FAILED: { one: (name) => `We couldn’t send ${name}’s invitation`, action: 'Try again' },
 };
 
 /**
@@ -76,12 +77,16 @@ export class AttentionService {
   ) {}
 
   async getForUser(ownerUserId: string): Promise<Attention> {
-    const [needsTiming, contacts, missingBirthdays, storage] = await Promise.all([
+    const [needsTiming, noRecipients, contacts, missingBirthdays, storage] = await Promise.all([
       this.prisma.message.count({ where: { ownerUserId, deletedAt: null, status: NEEDS_TIMING } }),
+      // Readiness S2-005: scheduled, but everyone it was for has been removed: it will not be shared with anyone.
+      this.prisma.message.count({
+        where: { ownerUserId, deletedAt: null, status: MessageStatus.SCHEDULED, recipients: { none: { recipient: { deletedAt: null } } } },
+      }),
       this.prisma.trustedContact.findMany({
         where: { ownerUserId, deletedAt: null },
         orderBy: { createdAt: 'asc' },
-        select: { id: true, firstName: true, email: true, mobile: true, invitations: latestInvitation },
+        select: { id: true, firstName: true, email: true, mobile: true, declinedAt: true, invitations: latestInvitation },
       }),
       // A birthday cleared while a BIRTHDAY message is scheduled: this year's
       // pending release stands, but no later year can be placed.
@@ -126,6 +131,18 @@ export class AttentionService {
       }
     }
 
+    if (noRecipients) {
+      items.push({
+        key: 'MESSAGES_NO_RECIPIENTS',
+        category: 'MESSAGES',
+        priority: 'HIGH',
+        title: `${plural(noRecipients, 'scheduled message has', 'scheduled messages have')} no one to receive ${noRecipients === 1 ? 'it' : 'them'}`,
+        description: 'Everyone it was for has been removed, so it won’t be shared. Open it and choose who should receive it; it stays scheduled.',
+        actionLabel: 'Review messages',
+        actionHref: '/messages',
+      });
+    }
+
     if (needsTiming) {
       items.push({
         key: 'MESSAGES_NEED_TIMING',
@@ -156,7 +173,7 @@ export class AttentionService {
       });
     }
 
-    if (storage.level !== 'NORMAL') {
+    if (storage.allowanceApplies && storage.level !== 'NORMAL') {
       items.push({
         key: 'STORAGE',
         category: 'STORAGE',

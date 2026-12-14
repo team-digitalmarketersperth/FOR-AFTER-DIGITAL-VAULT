@@ -18,6 +18,7 @@ import { RedisModule } from '../src/redis/redis.module.js';
 import { TrustedContactAuthModule } from '../src/trusted-contact-auth/trusted-contact-auth.module.js';
 import { TrustedContactOtpDelivery } from '../src/trusted-contact-auth/trusted-contact-auth.service.js';
 import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.module.js';
+import { verifyEmail } from './verify-email.js';
 
 // Step 22 end to end: profile update (PATCH /users/me) and password change
 // (POST /auth/change-password) over real HTTP, guards, sessions and
@@ -127,7 +128,7 @@ describe('Customer account settings (e2e)', () => {
       await http()
         .post(api('/auth/register'))
         .send({ email, password, firstName, lastName: 'Test' })
-        .expect(201);
+        .expect(202).then(() => verifyEmail(email));
     }
     lisa = await signIn(LISA);
     omar = await signIn(OMAR);
