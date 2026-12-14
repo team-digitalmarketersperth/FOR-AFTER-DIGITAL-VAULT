@@ -134,6 +134,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly appUrl: string;
   private readonly reconcileMs: number;
   private timer?: NodeJS.Timeout;
+  // Webhook syncs for one Stripe customer, one at a time in this process (the tail of each customer's chain).
+  private readonly customerSyncs = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -659,23 +661,37 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       await this.markProcessed(event);
       return { received: true, ignored: true };
     }
-    for (let attempt = 0; attempt < SYNC_ATTEMPTS; attempt++) {
-      try {
-        // Read before the fetch: syncedAt is the version this sync's Stripe read must still be newer than.
-        const account = await this.prisma.billingAccount.findUnique({ where: { stripeCustomerId: customerId } });
-        if (!account) {
-          // A customer this app never created: nothing to change.
-          await this.markProcessed(event);
-          return { received: true, ignored: true };
+    // Stripe sends a renewal or payment as a burst of events for one customer. Queued here, they no longer invalidate
+    // each other's syncedAt read and answer 503 (seen in the real sandbox run); other processes still meet the
+    // optimistic check below.
+    return this.oneAtATime(customerId, async () => {
+      for (let attempt = 0; attempt < SYNC_ATTEMPTS; attempt++) {
+        try {
+          // Read before the fetch: syncedAt is the version this sync's Stripe read must still be newer than.
+          const account = await this.prisma.billingAccount.findUnique({ where: { stripeCustomerId: customerId } });
+          if (!account) {
+            // A customer this app never created: nothing to change.
+            await this.markProcessed(event);
+            return { received: true, ignored: true };
+          }
+          return await this.sync(event, account, subscriptionId);
+        } catch (err) {
+          if (isUniqueViolation(err)) return { received: true, duplicate: true }; // a concurrent delivery won
+          if (!(err instanceof SyncConflict)) throw err;
         }
-        return await this.sync(event, account, subscriptionId);
-      } catch (err) {
-        if (isUniqueViolation(err)) return { received: true, duplicate: true }; // a concurrent delivery won
-        if (!(err instanceof SyncConflict)) throw err;
       }
-    }
-    this.logger.warn(`billing_webhook_sync_contended event ${event.id}`);
-    throw new ServiceUnavailableException('Billing sync is busy; retry.');
+      this.logger.warn(`billing_webhook_sync_contended event ${event.id}`);
+      throw new ServiceUnavailableException('Billing sync is busy; retry.');
+    });
+  }
+
+  /** Runs fn after every earlier call for the same key has settled (either way); keys run in parallel. */
+  private oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const result = (this.customerSyncs.get(key) ?? Promise.resolve()).then(fn, fn);
+    const tail = result.catch(() => undefined);
+    this.customerSyncs.set(key, tail);
+    void tail.then(() => this.customerSyncs.get(key) === tail && this.customerSyncs.delete(key));
+    return result;
   }
 
   /** `event` null: a sync started by a Checkout refusal (no Stripe event to record as processed). */

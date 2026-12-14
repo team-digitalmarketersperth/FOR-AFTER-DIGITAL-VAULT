@@ -77,10 +77,10 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
       cancel_at_period_end: cancelAtPeriodEnd,
       items: { data: [{ price: { id: price }, current_period_end: Math.floor(periodEnd.getTime() / 1000) }] },
     } as unknown as Stripe.Subscription);
-  const send = (event: object, secret = WHSEC) => {
+  const send = (event: object, secret = WHSEC, via = () => app) => {
     const payload = JSON.stringify(event);
     const header = Stripe.webhooks.generateTestHeaderString({ payload, secret });
-    return request(app.getHttpServer()).post(api('/webhooks/stripe')).set('Stripe-Signature', header).set('Content-Type', 'application/json').send(payload);
+    return request(via().getHttpServer()).post(api('/webhooks/stripe')).set('Stripe-Signature', header).set('Content-Type', 'application/json').send(payload);
   };
   const event = (type: string, object: object, over: object = {}) => ({
     id: `evt_${randomUUID().replace(/-/g, '')}`,
@@ -93,6 +93,22 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
   });
   const status = async (agent: Agent) => (await agent.get(api('/billing')).expect(200)).body;
   const write = (agent: Agent) => agent.post(api('/recipients')).send({ firstName: 'Mia' });
+
+  // One API process: its own BillingService (so its own webhook sync queue) on the shared database and fake Stripe.
+  const apiProcess = async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [ConfigModule.forRoot({ isGlobal: true }), PrismaModule, RedisModule, AuthModule, BillingModule, RecipientsModule, AdminModule],
+    })
+      .overrideProvider(StripeGateway)
+      .useFactory({
+        factory: (config: ConfigService) => Object.assign(new StripeGateway(config), fake),
+        inject: [ConfigService],
+      })
+      .compile();
+    const instance = moduleRef.createNestApplication<NestExpressApplication>({ rawBody: true });
+    configureApp(instance, new session.MemoryStore(), new session.MemoryStore());
+    return instance.init();
+  };
 
   beforeAll(async () => {
     Object.assign(process.env, {
@@ -109,18 +125,7 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
       STRIPE_PRICE_PREMIUM_ANNUAL: '',
       THROTTLE_KEY_PREFIX: `for_after:test_billing_throttle:${run}:`,
     });
-    const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true }), PrismaModule, RedisModule, AuthModule, BillingModule, RecipientsModule, AdminModule],
-    })
-      .overrideProvider(StripeGateway)
-      .useFactory({
-        factory: (config: ConfigService) => Object.assign(new StripeGateway(config), fake),
-        inject: [ConfigService],
-      })
-      .compile();
-    app = moduleRef.createNestApplication<NestExpressApplication>({ rawBody: true });
-    configureApp(app, new session.MemoryStore(), new session.MemoryStore());
-    await app.init();
+    app = await apiProcess();
     prisma = app.get(PrismaService);
     for (const [k, email] of Object.entries(emails)) {
       await request(app.getHttpServer()).post(api('/auth/register')).send({ email, password, firstName: k, lastName: 'Test' }).expect(202).then(() => verifyEmail(email));
@@ -264,6 +269,18 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     const twice = event('customer.subscription.updated', { id: 'sub_ana1', customer: acct.stripeCustomerId });
     await Promise.all([send(twice), send(twice)]);
     expect(await audits()).toBe(before + 1);
+    // Stripe sends a renewal as a burst of different events for one customer (sandbox run 5: 9 real deliveries were
+    // answered 503 "busy"). Each is recorded on its first delivery, never refused while another sync is running.
+    const slowRead = fake.listSubscriptions.getMockImplementation()!;
+    fake.listSubscriptions.mockImplementation(async (c: string) => (await new Promise((r) => setTimeout(r, 25)), slowRead(c)));
+    const burst = ['invoice.created', 'invoice.finalized', 'invoice.paid', 'invoice.payment_succeeded', 'customer.subscription.updated', 'invoice.updated', 'customer.subscription.updated', 'invoice.updated'].map(
+      (type) => event(type, type.startsWith('invoice.') ? { id: 'in_2', customer: acct.stripeCustomerId, subscription: 'sub_ana1' } : { id: 'sub_ana1', customer: acct.stripeCustomerId }),
+    );
+    const answers = await Promise.all(burst.map((e) => send(e)));
+    fake.listSubscriptions.mockImplementation(slowRead);
+    expect(answers.map((r) => r.status)).toEqual(burst.map(() => 200));
+    expect(await prisma.stripeEvent.count({ where: { id: { in: burst.map((e) => e.id) } } })).toBe(burst.length);
+    expect((await status(agents.ana)).state).toBe('paid_active');
     // An old "incomplete" event arriving late re-reads the current state: still paid.
     await send(event('customer.subscription.created', { id: 'sub_ana1', customer: acct.stripeCustomerId }, { created: 1 })).expect(200);
     expect((await status(agents.ana)).state).toBe('paid_active');
@@ -394,6 +411,10 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
   });
 
   describe('which subscription the account holds, and concurrent syncs', () => {
+    // A second API process: syncs in one process queue per customer, so a race between commits needs two.
+    let other: NestExpressApplication;
+    beforeAll(async () => (other = await apiProcess()));
+    afterAll(() => other?.close());
     const future = () => new Date(Date.now() + 30 * 86_400_000);
     let n = 0;
     const account = async () => {
@@ -487,7 +508,7 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
       await hasRead;
 
       fakeSub(a, customer, 'canceled', new Date(Date.now() - 1000));
-      await send(updated(a, customer)).expect(200);
+      await send(updated(a, customer), WHSEC, () => other).expect(200);
       expect(await stored(id)).toMatchObject({ subscriptionStatus: 'canceled' });
 
       release();
