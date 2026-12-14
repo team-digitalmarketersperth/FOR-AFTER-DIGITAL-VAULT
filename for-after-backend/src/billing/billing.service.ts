@@ -12,7 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type Stripe from 'stripe';
 import { paginate, writeAuditLog, type AuditActor } from '../audit/audit-log.service.js';
-import { AuditActorType, AuditEventType, CheckoutAttemptStatus, type PaidTier, Prisma, UserRole } from '../generated/prisma/client.js';
+import { AuditActorType, AuditEventType, BillingNoticeKind, CheckoutAttemptStatus, type PaidTier, Prisma, UserRole } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   ACCESS_STATES,
@@ -857,6 +857,14 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         },
       });
       if (!count) throw new SyncConflict(); // rolls back the event id too, so this event is still processed
+      // Step 3 billing emails: cancelled for non-payment is recorded when it happens, in this transaction (the account
+      // stores no cancellation time, so a later planner could not tell a new cancellation from an old one).
+      if (best.status === 'canceled' && best.graceEndsAt && best.currentPeriodEnd && account.subscriptionStatus !== 'canceled') {
+        await tx.billingNotice.createMany({
+          data: [{ billingAccountId: account.id, kind: BillingNoticeKind.CANCELLED_NONPAYMENT, periodEnd: best.currentPeriodEnd, dueAt: now }],
+          skipDuplicates: true,
+        });
+      }
       await writeAuditLog(tx, {
         eventType: AuditEventType.SUBSCRIPTION_SYNCED,
         actor: { type: AuditActorType.SYSTEM, userId: null },

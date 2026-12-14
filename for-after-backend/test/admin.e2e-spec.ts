@@ -909,6 +909,7 @@ describe('Admin backend (e2e)', () => {
         'message-release',
         'death-verification',
         'email-delivery',
+        'billing-notice',
       ]);
       expect(res.body[0]).toEqual({
         name: 'message-release',

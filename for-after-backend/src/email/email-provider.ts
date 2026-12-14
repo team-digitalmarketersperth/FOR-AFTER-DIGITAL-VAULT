@@ -23,6 +23,8 @@ export type EmailKind =
   | 'announcement-test'
   // Step 4: one Customer's copy of a confirmed broadcast (one recipient per email).
   | 'announcement'
+  // Step 3: renewal payment failed, grace reminder/end, recovered, cancelled for non-payment (src/billing-notices).
+  | 'billing-notice'
   // `npm run email:send-test` only (src/email/send-test-email.ts).
   | 'provider-test';
 

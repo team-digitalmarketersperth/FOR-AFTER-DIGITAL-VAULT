@@ -1586,9 +1586,54 @@ model BillingAccount {
   reconcileFailures     Int       @default(0)
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
+  billingNotices       BillingNotice[]
 
   @@index([subscriptionStatus, currentPeriodEnd])
   @@index([reconciledAt])
+}
+
+// Step 3 billing emails. One row per (account, kind, unpaid renewal): periodEnd is the end of paid coverage, i.e. the
+// start of the renewal that failed, so repeated failures and Stripe retries of that invoice share one row. Rows are
+// planned from the account's stored state (never from event order) and every send re-checks that state first.
+enum BillingNoticeKind {
+  PAYMENT_FAILED
+  GRACE_REMINDER
+  GRACE_ENDED
+  PAYMENT_RECOVERED
+  CANCELLED_NONPAYMENT
+}
+
+enum BillingNoticeStatus {
+  PENDING
+  SENT
+  // No longer true or no longer useful when its turn came (recovered, cancelled, too late): never sent.
+  SUPPRESSED
+  FAILED
+}
+
+model BillingNotice {
+  id               String              @id @default(uuid()) @db.Uuid
+  billingAccountId String              @db.Uuid
+  billingAccount   BillingAccount      @relation(fields: [billingAccountId], references: [id], onDelete: Cascade)
+  kind             BillingNoticeKind
+  periodEnd        DateTime
+  // Not sent before this time (the reminder and grace-end rows are planned with the failure notice).
+  dueAt            DateTime
+  status           BillingNoticeStatus @default(PENDING)
+  // A safe category (recovered, cancelled, expired, ...), never customer data.
+  suppressedReason String?
+  attemptCount     Int                 @default(0)
+  lastErrorCode    String?
+  providerMessageId String?
+  // Send lease, as ReleaseNotification.claimedAt.
+  claimedAt        DateTime?
+  sentAt           DateTime?
+  failedAt         DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@unique([billingAccountId, kind, periodEnd])
+  @@index([status, dueAt])
 }
 
 // Readiness S2-001: one purchase attempt per Checkout. At most one PENDING or OPEN per account, enforced by the partial

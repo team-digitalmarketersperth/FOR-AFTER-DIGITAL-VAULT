@@ -719,7 +719,7 @@ export type FailedJob = {
 };
 
 // Phase 17A: durable dead letters (PostgreSQL). Ids and safe categories only.
-export const DEAD_LETTER_QUEUES = ['message-release', 'death-verification', 'email-delivery'] as const;
+export const DEAD_LETTER_QUEUES = ['message-release', 'death-verification', 'email-delivery', 'billing-notice'] as const;
 export const DEAD_LETTER_STATUSES = ['OPEN', 'REQUEUED', 'RESOLVED'] as const;
 export type DeadLetterStatus = (typeof DEAD_LETTER_STATUSES)[number];
 export type OpsAlertStatus = 'PENDING' | 'SENT' | 'FAILED' | 'NOT_CONFIGURED';

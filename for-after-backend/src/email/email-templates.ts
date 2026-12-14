@@ -461,3 +461,83 @@ export function announcement(
   const text = `For After\n\n${test ? `${TEST_NOTICE}\n\n` : ''}${subject}\n\n${paragraphs.join('\n\n')}\n\n${cta ? `${cta.label}: ${url}\n\n` : ''}${FOOTER}\n\n${UNSUBSCRIBE_NOTICE} Unsubscribe: ${unsubscribeUrl}\n`;
   return { subject: test ? `[TEST] ${subject}` : subject, html, text };
 }
+
+export type BillingNoticeTemplateKind =
+  | 'PAYMENT_FAILED'
+  | 'GRACE_REMINDER'
+  | 'GRACE_ENDED'
+  | 'PAYMENT_RECOVERED'
+  | 'CANCELLED_NONPAYMENT';
+
+// No time zone is stored for a Customer: the date is given in UTC and says so.
+const utcDate = (d: Date) =>
+  `${d.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })} (UTC)`;
+
+/**
+ * Step 3 billing emails. Facts only: no amounts, card details or private content. The link opens the signed-in plan
+ * page (Manage billing creates a fresh Stripe portal session there); it is never a stored portal URL.
+ */
+export function billingNotice(
+  kind: BillingNoticeTemplateKind,
+  input: { appBaseUrl: string; firstName?: string | null; graceEndsAt?: Date | null },
+): RenderedEmail {
+  const url = `${input.appBaseUrl}/settings/plan`;
+  const name = input.firstName?.replace(/\s+/g, ' ').trim();
+  const greeting = name ? `Hi ${name},` : 'Hello,';
+  const until = input.graceEndsAt ? utcDate(input.graceEndsAt) : null;
+  const howTo = 'Sign in to For After and open Your plan, then choose Manage billing to update your payment method.';
+  const content: Record<BillingNoticeTemplateKind, { subject: string; lines: string[]; cta: string | null }> = {
+    PAYMENT_FAILED: {
+      subject: 'We couldn’t process your For After payment',
+      lines: [
+        'We couldn’t process the payment for your For After plan renewal.',
+        `Your plan stays fully available while we try again${until ? `, until ${until}` : ''}. Nothing you have saved is affected.`,
+        howTo,
+      ],
+      cta: 'Open Your plan',
+    },
+    GRACE_REMINDER: {
+      subject: 'Your For After payment is still outstanding',
+      lines: [
+        'The payment for your For After plan renewal still hasn’t gone through.',
+        `Your plan stays fully available until ${until ?? 'the end of your grace period'}. After that, paid features pause until the payment is made.`,
+        howTo,
+      ],
+      cta: 'Open Your plan',
+    },
+    GRACE_ENDED: {
+      subject: 'Your For After paid features are paused',
+      lines: [
+        'The payment for your For After plan renewal didn’t go through, and the grace period has ended, so paid features are paused.',
+        'Everything you have saved is kept. Nothing is deleted or released because of this.',
+        howTo,
+      ],
+      cta: 'Open Your plan',
+    },
+    PAYMENT_RECOVERED: {
+      subject: 'Your For After payment went through',
+      lines: ['Thank you. The payment for your For After plan has gone through, and your plan is fully available again.', 'There is nothing else you need to do.'],
+      cta: null,
+    },
+    CANCELLED_NONPAYMENT: {
+      subject: 'Your For After subscription has ended',
+      lines: [
+        'Your For After subscription has ended because the renewal payment couldn’t be completed.',
+        'Everything you have saved is kept. Nothing is deleted or released because of this.',
+        'To use paid features again, sign in to For After, open Your plan and choose a plan.',
+      ],
+      cta: 'Open Your plan',
+    },
+  };
+  const c = content[kind];
+  const body = [greeting, ...c.lines];
+  return {
+    subject: c.subject,
+    html: layout(
+      c.subject,
+      `${body.map((l) => para(escape(l))).join('')}${c.cta ? button(c.cta, url) : ''}`,
+      escape(`${FOOTER} You can also open ${url} in your browser.`),
+    ),
+    text: `For After\n\n${c.subject}\n\n${body.join('\n\n')}\n\n${c.cta ? `${c.cta}: ${url}\n\n` : ''}${FOOTER}\n`,
+  };
+}
