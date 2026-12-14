@@ -56,8 +56,19 @@ export type ReleasedMessage = {
 };
 export type ReleasedMessageDetail = ReleasedMessage & { textContent: string | null };
 
+/** A shorter page than this is the last one. */
+export const RECIPIENT_PAGE_SIZE = 50;
+
 export const recipientApi = {
-  messages: (signal?: AbortSignal) => apiRequest<ReleasedMessage[]>('/recipient/messages', { signal }),
+  /** One page, newest first; `after` (the previous page's last item) asks for the next one. */
+  messages: (signal?: AbortSignal, after?: Pick<ReleasedMessage, 'id' | 'releasedAt'> | null) => {
+    const q = new URLSearchParams({ limit: String(RECIPIENT_PAGE_SIZE) });
+    if (after) {
+      q.set('cursorReleasedAt', after.releasedAt);
+      q.set('cursorId', after.id);
+    }
+    return apiRequest<ReleasedMessage[]>(`/recipient/messages?${q}`, { signal });
+  },
   message: (id: string, signal?: AbortSignal) =>
     apiRequest<ReleasedMessageDetail>(`/recipient/messages/${id}`, { signal }),
   // Media: mediaApi with scope { kind: 'recipient/messages', id }.

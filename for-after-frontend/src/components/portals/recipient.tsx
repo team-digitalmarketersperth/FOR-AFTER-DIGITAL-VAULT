@@ -1,5 +1,6 @@
 'use client';
 
+import { Button } from '@/components/ui/button';
 import { ArrowLeft, ArrowRight, AudioLines, Film, Image as ImageIcon, Layers, Mail, PenLine, Play, type LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 import { AudioPreview, MediaError, PhotoPreview, VideoPreview } from '@/components/media/media-manager';
@@ -205,8 +206,9 @@ function MessageRow({ message: m }: { message: ReleasedMessage }) {
 
 export function ReleasedMessageList() {
   const list = useReleasedMessages();
-  // Newest release first (the API's order); the newest is featured.
-  const [featured, ...earlier] = list.data ?? [];
+  // Newest release first (the API's order, one page at a time); the newest is featured.
+  const all = list.data?.pages.flat() ?? [];
+  const [featured, ...earlier] = all;
   return (
     <div className="grid gap-12 sm:gap-16">
       <header className="grid max-w-2xl gap-4">
@@ -215,12 +217,16 @@ export function ReleasedMessageList() {
           These messages were created for you, to open when the time was right.
         </p>
         {/* Released messages only: nothing hints at anything not yet shared. */}
-        {featured && <p className="text-sm text-foreground-muted">{count(list.data!.length)}</p>}
+        {featured && (
+          <p className="text-sm text-foreground-muted">
+            {list.hasNextPage ? `${count(all.length)} so far` : count(all.length)}
+          </p>
+        )}
       </header>
 
       {list.isPending ? (
         <ListSkeleton label="Loading your messages" />
-      ) : list.error ? (
+      ) : !list.data ? (
         <ErrorState
           title="We couldn't load your messages right now."
           message="Please try again in a moment."
@@ -245,6 +251,16 @@ export function ReleasedMessageList() {
                   <MessageRow key={m.id} message={m} />
                 ))}
               </ul>
+              {list.hasNextPage && (
+                <Button type="button" variant="outline" className="justify-self-start" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
+                  {list.isFetchingNextPage ? 'Loading…' : 'Show more messages'}
+                </Button>
+              )}
+              {list.isFetchNextPageError && (
+                <p role="alert" className="text-sm text-danger">
+                  We couldn&apos;t load more messages. Please try again.
+                </p>
+              )}
             </section>
           )}
         </>

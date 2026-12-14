@@ -298,6 +298,38 @@ describe('Released messages (FE-22, FE-23)', () => {
     expect(screen.queryByRole('region', { name: 'Earlier messages' })).not.toBeInTheDocument();
   });
 
+  it('pages: a full page offers "Show more", which asks for the page after its last item; a short page ends the list', async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 9, 1) - i * 60_000).toISOString();
+    const first = Array.from({ length: 50 }, (_, i) => msg(`m${i}`, `Message ${i}`, 'TEXT', at(i)));
+    const second = [msg('m50', 'Message 50', 'TEXT', at(50)), msg('m51', 'Message 51', 'TEXT', at(51))];
+    const urls: string[] = [];
+    routeFetch({
+      'GET /recipient/messages': (_b, url) => {
+        urls.push(url!.search);
+        return json(200, url!.searchParams.has('cursorId') ? second : first);
+      },
+    });
+    renderWithClient(<ReleasedMessageList />);
+    expect(await screen.findByText('50 messages shared with you so far')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Show more messages' }));
+    expect(await screen.findByText('52 messages shared with you')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show more messages' })).not.toBeInTheDocument();
+    expect(urls).toEqual(['?limit=50', `?limit=50&cursorReleasedAt=${encodeURIComponent(at(49))}&cursorId=m49`]);
+    const rows = within(screen.getByRole('region', { name: 'Earlier messages' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(51);
+    expect(within(rows[50]).getByRole('heading').textContent).toBe('Message 51');
+  });
+
+  it('a failed next page keeps the messages already shown and says so', async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 9, 1) - i * 60_000).toISOString();
+    const first = Array.from({ length: 50 }, (_, i) => msg(`m${i}`, `Message ${i}`, 'TEXT', at(i)));
+    routeFetch({ 'GET /recipient/messages': (_b, url) => (url!.searchParams.has('cursorId') ? json(500, { statusCode: 500 }) : json(200, first)) });
+    renderWithClient(<ReleasedMessageList />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show more messages' }));
+    expect(await screen.findByText("We couldn't load more messages. Please try again.")).toBeInTheDocument();
+    expect(screen.getByText('50 messages shared with you so far')).toBeInTheDocument();
+  });
+
   it('nothing released yet: a calm empty state that hints at nothing pending', async () => {
     routeFetch({ 'GET /recipient/messages': json(200, []) });
     renderWithClient(<ReleasedMessageList />);

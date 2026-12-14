@@ -549,6 +549,26 @@ describe('Recipient Portal (e2e, PostgreSQL + Redis)', () => {
       noLeaks(res.body);
     });
 
+    it('pages over HTTP: limit and cursor validated; a page after the last item is empty; another address is never paged in', async () => {
+      const all = (await sofia.get(api('/recipient/messages')).expect(200)).body as { id: string; releasedAt: string }[];
+      const one = (await sofia.get(api('/recipient/messages?limit=1')).expect(200)).body as { id: string; releasedAt: string }[];
+      expect(one).toEqual([all[0]]);
+      const last = all[all.length - 1];
+      const after = await sofia
+        .get(api(`/recipient/messages?cursorReleasedAt=${encodeURIComponent(last.releasedAt)}&cursorId=${last.id}`))
+        .expect(200);
+      expect(after.body).toEqual([]);
+      for (const bad of ['limit=0', 'limit=101', 'limit=x', `cursorId=${last.id}`, 'cursorReleasedAt=2026-01-01T00:00:00Z', 'cursorReleasedAt=yesterday&cursorId=x', 'page=2']) {
+        await sofia.get(api(`/recipient/messages?${bad}`)).expect(400);
+      }
+      // Jenny's message, even when the cursor sits just above it, is never listed for Sofia.
+      const jenny = await prisma.messageRelease.findUnique({ where: { messageId: ids.jennyMsg }, select: { releasedAt: true } });
+      const around = await sofia
+        .get(api(`/recipient/messages?cursorReleasedAt=${encodeURIComponent(new Date(jenny!.releasedAt.getTime() + 1).toISOString())}&cursorId=${ids.jennyMsg}`))
+        .expect(200);
+      expect((around.body as { id: string }[]).map((m) => m.id)).not.toContain(ids.jennyMsg);
+    });
+
     it('detail returns released text; draft, scheduled, other recipient, guessed → 404', async () => {
       const res = await sofia
         .get(api(`/recipient/messages/${ids.text}`))

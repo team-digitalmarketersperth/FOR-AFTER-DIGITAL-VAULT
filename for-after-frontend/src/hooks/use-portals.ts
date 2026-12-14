@@ -1,6 +1,6 @@
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isApiError, type ApiError } from '@/lib/api/errors';
 import { uploadToProvider, type AccessUrl } from '@/lib/api/media';
@@ -9,6 +9,7 @@ import {
   deathVerificationApi,
   type Evidence,
   invitationApi,
+  RECIPIENT_PAGE_SIZE,
   recipientApi,
   recipientAuthApi,
   trustedContactApi,
@@ -101,9 +102,12 @@ export function usePortalLogout(portal: Portal) {
 // ─── Recipient ──────────────────────────────────────────────────────────────
 
 export const useReleasedMessages = () =>
-  useQuery<ReleasedMessage[], ApiError>({
+  useInfiniteQuery({
     queryKey: portalKeys.releasedMessages,
-    queryFn: ({ signal }) => recipientApi.messages(signal),
+    queryFn: ({ signal, pageParam }) => recipientApi.messages(signal, pageParam),
+    initialPageParam: null as ReleasedMessage | null,
+    // A full page may have more after it; the next page starts after its last item.
+    getNextPageParam: (last: ReleasedMessage[]) => (last.length < RECIPIENT_PAGE_SIZE ? undefined : last[last.length - 1]),
   });
 
 export const useReleasedMessage = (id: string) =>

@@ -15,6 +15,7 @@ import {
 import { MediaStorage } from '../media/storage/media-storage.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
+  GRANTABLE_STATUSES,
   grantFor,
   type RecipientPrincipal,
 } from '../recipient-auth/recipient-auth.service.js';
@@ -35,6 +36,13 @@ const messageSelect = {
   textContent: true,
   _count: { select: { mediaAssets: { where: visibleMedia } } },
 } satisfies Prisma.MessageSelect;
+
+// The list never reads the text: it can be long, and only the detail shows it.
+const { textContent: _text, ...summarySelect } = messageSelect;
+
+export const RECIPIENT_PAGE_DEFAULT = 50;
+export const RECIPIENT_PAGE_MAX = 100;
+export type RecipientMessagePage = { limit: number; cursor?: { releasedAt: Date; id: string } };
 
 // storageKey, ownerUserId, messageId and deletedAt never leave the API.
 const recipientMediaSelect = {
@@ -92,27 +100,56 @@ export class RecipientMessagesService {
 
   // Newest release first. The same email or mobile may hold grants from several
   // Customers (expected) or twice for one Message (shown once).
-  // ponytail: unpaginated; add take/cursor if a Recipient gets hundreds.
-  async findAll(recipient: RecipientPrincipal): Promise<RecipientMessageSummary[]> {
+  /**
+   * One page, newest release first: each Message once, at its newest release for this Recipient (an annual Message or
+   * an email + mobile grant pair has several grants). Messages are counted in PostgreSQL (GROUP BY), so a page costs
+   * `limit` rows however many any sender released. Keyset cursor = the last item's (releasedAt, id): a Message
+   * released again while paging moves to the top (seen on the next refresh), never repeats further down.
+   */
+  async findAll(
+    recipient: RecipientPrincipal,
+    page: RecipientMessagePage = { limit: RECIPIENT_PAGE_DEFAULT },
+  ): Promise<RecipientMessageSummary[]> {
+    const who =
+      'mobile' in recipient
+        ? Prisma.sql`g."recipientMobileNormalized" = ${recipient.mobile}`
+        : Prisma.sql`g."recipientEmailNormalized" = ${recipient.emailNormalized}`;
+    const after = page.cursor
+      ? Prisma.sql`HAVING max(r."releasedAt") < ${page.cursor.releasedAt}
+          OR (max(r."releasedAt") = ${page.cursor.releasedAt} AND g."messageId" > ${page.cursor.id}::uuid)`
+      : Prisma.empty;
+    const ids = await this.prisma.$queryRaw<{ messageId: string }[]>`
+      SELECT g."messageId"
+      FROM "RecipientMessageAccessGrant" g
+      JOIN "MessageRelease" r ON r.id = g."messageReleaseId"
+      JOIN "Message" m ON m.id = g."messageId"
+      WHERE ${who}
+        AND m."deletedAt" IS NULL
+        AND m.status::text IN (${Prisma.join(GRANTABLE_STATUSES)})
+      GROUP BY g."messageId"
+      ${after}
+      ORDER BY max(r."releasedAt") DESC, g."messageId" ASC
+      LIMIT ${page.limit}`;
+    if (!ids.length) return [];
+    // The page's grants only (a few per Message); the newest one per Message gives its date and sender name.
     const grants = await this.prisma.recipientMessageAccessGrant.findMany({
-      where: grantFor(recipient),
-      orderBy: [
-        { messageRelease: { releasedAt: 'desc' } },
-        { messageId: 'asc' },
-      ],
+      where: { ...grantFor(recipient), messageId: { in: ids.map((r) => r.messageId) } },
+      orderBy: [{ messageRelease: { releasedAt: 'desc' } }, { messageId: 'asc' }],
       select: {
         messageRelease: { select: { releasedAt: true } },
         senderDisplayNameSnapshot: true,
-        message: { select: messageSelect },
+        message: { select: summarySelect },
       },
     });
-    const seen = new Set<string>();
-    return grants
-      .filter(({ message }) => !seen.has(message.id) && seen.add(message.id))
-      .map((grant) => {
-        const { textContent: _omit, ...summary } = toDetail(grant);
-        return summary;
-      });
+    const newest = new Map<string, (typeof grants)[number]>();
+    for (const g of grants) if (!newest.has(g.message.id)) newest.set(g.message.id, g);
+    return ids.flatMap(({ messageId }) => {
+      const g = newest.get(messageId);
+      if (!g) return []; // deleted between the two reads
+      // Named fields only: the summary can never carry the text, whatever the select holds.
+      const { id, title, contentType, _count } = g.message;
+      return [{ id, title, contentType, releasedAt: g.messageRelease.releasedAt, hasMedia: _count.mediaAssets > 0, senderDisplayName: g.senderDisplayNameSnapshot }];
+    });
   }
 
   async findOne(
