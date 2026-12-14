@@ -102,9 +102,9 @@ export const FAKE_PROVIDER_FILE_ID = 'provider-file-1';
 /**
  * Browser → media provider (ImageKit) upload stub: records each request (the
  * multipart body is a FormData), reports progress, then answers `status`
- * with ImageKit's JSON ({ fileId }) on success.
+ * with ImageKit's JSON ({ fileId }) on success, or `okBody` (null: a bucket's empty reply).
  */
-export function fakeStorage(status = 200) {
+export function fakeStorage(status = 200, okBody: unknown = { fileId: FAKE_PROVIDER_FILE_ID }) {
   const puts: { method: string; url: string; headers: Record<string, string>; body: unknown }[] = [];
   class FakeXHR {
     upload: { onprogress?: (e: { lengthComputable: boolean; loaded: number; total: number }) => void } = {};
@@ -132,7 +132,7 @@ export function fakeStorage(status = 200) {
       queueMicrotask(() => {
         this.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
         this.status = status;
-        this.response = status >= 200 && status < 300 ? { fileId: FAKE_PROVIDER_FILE_ID } : { message: 'refused' };
+        this.response = status >= 200 && status < 300 ? okBody : { message: 'refused' };
         if (status === 0) this.onerror?.();
         else this.onload?.();
       });
