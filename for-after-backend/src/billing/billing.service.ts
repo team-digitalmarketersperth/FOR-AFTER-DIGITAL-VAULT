@@ -48,19 +48,16 @@ export const NOT_AVAILABLE = 'Plans and free trials aren’t available yet.';
 const isUniqueViolation = (err: unknown) => err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 const stripeId = (v: unknown) => (typeof v === 'string' ? v : v && typeof v === 'object' && typeof (v as { id?: unknown }).id === 'string' ? (v as { id: string }).id : null);
 /**
- * S2-002: the stored period end is how far payment supports access. A failed renewal advances current_period_end to
- * the end of the unpaid period; that period is not paid, so access runs only to its start (no grace is approved).
- * A failed mid-period invoice (e.g. a proration) does not cut the period already paid. Without an expanded
- * latest_invoice nothing is inferred.
+ * S2-002: a renewal whose invoice is unpaid. Stripe has already advanced current_period_end to the end of the unpaid
+ * period, so that date says nothing about payment. A failed mid-period invoice (e.g. a proration) is not a renewal and
+ * leaves the paid period alone. An unexpanded latest_invoice infers nothing.
  */
-export function paidThrough(sub: Stripe.Subscription, periodEnds: number[]): Date | null {
-  if (!periodEnds.length) return null;
+export function failedRenewal(sub: Stripe.Subscription) {
   const inv = sub.latest_invoice;
-  const failedRenewal =
+  return (
     (sub.status === 'past_due' || sub.status === 'unpaid') &&
-    !!inv && typeof inv === 'object' && inv.billing_reason === 'subscription_cycle' && inv.status !== 'paid' && inv.status !== 'void';
-  const starts = (sub.items?.data ?? []).map((i) => i.current_period_start).filter((n): n is number => typeof n === 'number');
-  return new Date((failedRenewal && starts.length ? Math.min(...starts) : Math.max(...periodEnds)) * 1000);
+    !!inv && typeof inv === 'object' && inv.billing_reason === 'subscription_cycle' && inv.status !== 'paid' && inv.status !== 'void'
+  );
 }
 type BillingAccount = Prisma.BillingAccountGetPayload<object>;
 type CheckoutAttempt = Prisma.CheckoutAttemptGetPayload<object>;
@@ -668,7 +665,19 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       throw new BadRequestException('Subscription does not belong to this customer.');
     }
     const now = new Date();
-    const candidates = (listed.includes(named) ? listed : [...listed, named]).filter((s) => s.livemode === account.livemode).map((s) => this.snapshot(s));
+    const candidates = await Promise.all(
+      (listed.includes(named) ? listed : [...listed, named])
+        .filter((s) => s.livemode === account.livemode)
+        .map(async (s) => {
+          const snap = this.snapshot(s);
+          if (!failedRenewal(s)) return snap;
+          // S2-002: access is what was paid for: the newest paid invoice's service period, never the unpaid period's
+          // end, and never more than the subscription's own period. No grace is applied (none is approved).
+          const paid = await this.stripe.lastPaidServiceEnd(s.id);
+          const end = paid && snap.currentPeriodEnd && paid > snap.currentPeriodEnd ? snap.currentPeriodEnd : paid;
+          return { ...snap, currentPeriodEnd: end };
+        }),
+    );
     const best = candidates.reduce((a, b) => {
       const rank = subscriptionRank(b, now) - subscriptionRank(a, now);
       const newer = (b.currentPeriodEnd?.getTime() ?? 0) - (a.currentPeriodEnd?.getTime() ?? 0) || b.created - a.created;
@@ -774,7 +783,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       price: this.prices.resolve(items),
       status: sub.status as string,
       cancelAtPeriodEnd: sub.cancel_at_period_end,
-      currentPeriodEnd: paidThrough(sub, periodEnds),
+      currentPeriodEnd: periodEnds.length ? new Date(Math.max(...periodEnds) * 1000) : null,
     };
   }
 
