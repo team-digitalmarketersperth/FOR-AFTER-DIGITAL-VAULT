@@ -5,33 +5,44 @@
 //
 // Consistency: the dump runs on a snapshot exported from a REPEATABLE READ transaction, and the same transaction
 // records row counts and every live object reference, so the manifest and the dump describe one database state.
-// The backup fails if a referenced RAILWAY object is missing from the bucket. Rows on other providers (IMAGEKIT, B2)
-// are counted as not covered, never silently passed.
+// Every table in the public schema is counted in the same snapshot, and the drill compares every one after restore.
+// The backup fails if a referenced RAILWAY object is missing from the bucket, unless its row was deleted after the
+// snapshot (recorded as deletedDuringBackup). Rows on other providers (IMAGEKIT, B2) are counted as not covered.
+// A manifest is written last, so an interrupted run leaves no manifest and the drill uses the previous complete one.
 // Encryption: AES-256-GCM per file (12-byte IV | ciphertext | 16-byte tag) with BACKUP_ENCRYPTION_KEY (32 bytes,
 // base64), kept outside the destination. Nothing here prints a secret, a key, or any content.
 //
 // Source env: DATABASE_URL, MEDIA_BUCKET_{ENDPOINT,NAME,REGION,ACCESS_KEY_ID,SECRET_ACCESS_KEY}.
 // Destination: BACKUP_DEST_DIR (a local folder) or BACKUP_S3_{ENDPOINT,BUCKET,REGION,ACCESS_KEY_ID,SECRET_ACCESS_KEY}
-// (any S3-compatible private bucket with a key scoped to that bucket). BACKUP_KEEP_DAYS (default 30): older dumps
-// and manifests are pruned after a successful backup.
+// (any S3-compatible private bucket with a key scoped to that bucket). BACKUP_KEEP_DAYS (default 30): manifests older
+// than that are pruned after a successful backup (the newest always stays), then the dumps and media copies that no
+// kept manifest needs. BACKUP_HEARTBEAT_URL (optional): requested after a complete backup only, so a dead-man's-switch
+// monitor alerts on a failed or missed run alike.
 // Restore drill env: RESTORE_DATABASE_URL (localhost, database name must end in _restore_drill) and RESTORE_MEDIA_DIR.
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { execFileSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import pg from 'pg';
 
 const env = process.env;
 const need = (k) => env[k] || fail(`${k} is not set`);
+// Thrown, not exit(): the finally blocks still remove the plaintext dump.
 function fail(msg) {
-  console.error(`[backup] FAILED: ${msg}`);
-  process.exit(1);
+  throw new Error(msg);
 }
+// libpq settings from a URL, passed in the environment: a password never appears in a command line or process list.
+const pgEnv = (url) => {
+  const u = new URL(url);
+  const ssl = u.searchParams.get('sslmode');
+  return { ...env, PGHOST: u.hostname.replace(/^\[|\]$/g, ''), PGPORT: u.port || '5432', PGUSER: decodeURIComponent(u.username), PGPASSWORD: decodeURIComponent(u.password), PGDATABASE: decodeURIComponent(u.pathname.slice(1)), ...(ssl && { PGSSLMODE: ssl }) };
+};
 
+// Every column that holds a storage key (prisma/schema.prisma: storageKey + storageProvider).
 const MEDIA_TABLES = ['MediaAsset', 'MemoryVaultMediaAsset', 'MyStoryMediaAsset', 'MyWishMediaAsset', 'RecipientPhoto', 'DeathVerificationEvidence'];
-const COUNT_TABLES = ['User', 'Message', 'Recipient', 'TrustedContact', 'MemoryVaultItem', 'MyStoryResponse', 'MyWishResponse', 'BillingAccount', 'StripeEvent', 'AuditLog', ...MEDIA_TABLES];
+const tablesSql = `SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1`;
 // Live objects a restore must be able to serve: READY, not deleted.
 const refsSql = MEDIA_TABLES.map((t) => `SELECT '${t}' AS "table", "storageProvider"::text AS provider, "storageKey" AS key, "sizeBytes" AS size FROM "${t}" WHERE status = 'READY' AND "deletedAt" IS NULL`).join(' UNION ALL ');
 
@@ -51,7 +62,8 @@ const decrypt = (buf, k) => {
   return Buffer.concat([d.update(buf.subarray(12, buf.length - 16)), d.final()]); // throws if tampered or wrong key
 };
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
-const s3 = (p) => new S3Client({ endpoint: need(`${p}_ENDPOINT`), region: env[`${p}_REGION`] || 'auto', requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED', credentials: { accessKeyId: need(`${p}_ACCESS_KEY_ID`), secretAccessKey: need(`${p}_SECRET_ACCESS_KEY`) } });
+// <prefix>_FORCE_PATH_STYLE=true for S3-compatible stores without virtual-host buckets (MinIO, some self-hosted).
+const s3 = (p) => new S3Client({ endpoint: need(`${p}_ENDPOINT`), region: env[`${p}_REGION`] || 'auto', forcePathStyle: env[`${p}_FORCE_PATH_STYLE`] === 'true', requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED', credentials: { accessKeyId: need(`${p}_ACCESS_KEY_ID`), secretAccessKey: need(`${p}_SECRET_ACCESS_KEY`) } });
 const body = async (res) => Buffer.from(await res.Body.transformToByteArray());
 
 /** The destination: a local folder or an S3-compatible bucket, same four operations. */
@@ -60,11 +72,16 @@ function destination() {
     const root = env.BACKUP_DEST_DIR;
     const p = (k) => join(root, ...k.split('/'));
     return {
-      put: async (k, b) => (mkdirSync(dirname(p(k)), { recursive: true }), writeFileSync(p(k), b)),
+      // Written beside, then renamed: a run killed mid-write never leaves a truncated file that has() would trust.
+      put: async (k, b) => {
+        mkdirSync(dirname(p(k)), { recursive: true });
+        writeFileSync(`${p(k)}.partial`, b);
+        renameSync(`${p(k)}.partial`, p(k));
+      },
       get: async (k) => readFileSync(p(k)),
       has: async (k) => existsSync(p(k)),
-      list: async (prefix) => (existsSync(p(prefix)) ? readdirSync(p(prefix)).map((f) => `${prefix}/${f}`) : []),
-      del: async (k) => unlinkSync(p(k)),
+      list: async (prefix) => (existsSync(p(prefix)) ? readdirSync(p(prefix)).filter((f) => !f.endsWith('.partial')).map((f) => `${prefix}/${f}`) : []),
+      del: async (k) => rmSync(p(k), { force: true }),
     };
   }
   const c = s3('BACKUP_S3');
@@ -101,14 +118,14 @@ async function backup() {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const [{ snapshot }] = (await db.query('SELECT pg_export_snapshot() AS snapshot')).rows;
     const counts = {};
-    for (const t of COUNT_TABLES) counts[t] = (await db.query(`SELECT count(*)::int AS n FROM "${t}"`)).rows[0].n;
+    for (const { t } of (await db.query(tablesSql)).rows) counts[t] = (await db.query(`SELECT count(*)::int AS n FROM "${t}"`)).rows[0].n;
     const refs = (await db.query(refsSql)).rows;
     const dumpFile = join(work, 'db.dump');
     // Same snapshot as the counts and references above (the transaction stays open until the dump ends).
-    execFileSync('pg_dump', ['--format=custom', '--no-owner', '--no-acl', `--snapshot=${snapshot}`, '--file', dumpFile, need('DATABASE_URL')], { stdio: ['ignore', 'ignore', 'inherit'] });
+    execFileSync('pg_dump', ['--format=custom', '--no-owner', '--no-acl', `--snapshot=${snapshot}`, '--file', dumpFile], { env: pgEnv(need('DATABASE_URL')), stdio: ['ignore', 'ignore', 'inherit'] });
     await db.query('COMMIT');
     const dump = readFileSync(dumpFile);
-    manifest = { createdAt: new Date().toISOString(), dump: { name: `db/${stamp}.dump.enc`, sha256: sha256(dump), bytes: dump.length }, counts, objects: [], notCovered: {} };
+    manifest = { createdAt: new Date().toISOString(), dump: { name: `db/${stamp}.dump.enc`, sha256: sha256(dump), bytes: dump.length }, counts, objects: [], notCovered: {}, deletedDuringBackup: [] };
     await dest.put(manifest.dump.name, encrypt(dump, k));
 
     const src = s3('MEDIA_BUCKET');
@@ -120,7 +137,13 @@ async function backup() {
         continue;
       }
       const head = await src.send(new HeadObjectCommand({ Bucket, Key: r.key })).catch((e) => (e.$metadata?.httpStatusCode === 404 ? null : Promise.reject(e)));
-      if (!head) fail(`a live ${r.table} row references an object missing from the bucket (backup not marked complete)`);
+      if (!head) {
+        // Deleted after the snapshot (the row is no longer live now): the dump still has the row, the object is gone.
+        const live = await db.query(`SELECT 1 FROM "${r.table}" WHERE "storageKey" = $1 AND status = 'READY' AND "deletedAt" IS NULL`, [r.key]);
+        if (live.rowCount) fail(`a live ${r.table} row references an object missing from the bucket (backup not marked complete)`);
+        manifest.deletedDuringBackup.push(r.key);
+        continue;
+      }
       const name = mediaName(r.key, head.ETag);
       let digest;
       if (!(await dest.has(name))) {
@@ -140,18 +163,44 @@ async function backup() {
       for (const o of manifest.objects) o.sha256 ??= known.get(o.name) ?? null;
     }
     await dest.put(`manifests/${stamp}.json.enc`, encrypt(Buffer.from(JSON.stringify(manifest)), k));
-    console.log(`[backup] complete ${stamp}: dump ${manifest.dump.bytes} bytes; ${manifest.objects.length} live objects (${copied} new); not covered ${JSON.stringify(manifest.notCovered)}`);
+    console.log(`[backup] complete ${stamp}: ${Object.keys(counts).length} tables; dump ${manifest.dump.bytes} bytes; ${manifest.objects.length} live objects (${copied} new); deleted during backup ${manifest.deletedDuringBackup.length}; not covered ${JSON.stringify(manifest.notCovered)}`);
   } finally {
     await db.end().catch(() => {});
     rmSync(work, { recursive: true, force: true });
   }
-  // Retention, only after a complete backup. Media copies are kept (still referenced by kept manifests).
-  const keepMs = Number(env.BACKUP_KEEP_DAYS || 30) * 86_400_000;
-  const cutoff = Date.now() - keepMs;
+  await prune(dest, k);
+  if (env.BACKUP_HEARTBEAT_URL) {
+    const res = await fetch(env.BACKUP_HEARTBEAT_URL).catch(() => null);
+    if (!res?.ok) fail('backup complete, but the heartbeat monitor was not reached'); // the URL itself is not printed
+  }
+}
+
+/**
+ * Retention after a complete backup. Manifests older than BACKUP_KEEP_DAYS go (the newest always stays); then each
+ * dump or media copy that a pruned manifest named and no kept manifest needs. Files no manifest ever named (an
+ * interrupted or concurrent run) are left alone, except dumps older than the cutoff. Manifests are deleted first, so
+ * a crash here leaves only unneeded files, never a manifest without its data.
+ */
+async function prune(dest, k) {
+  const cutoff = Date.now() - Number(env.BACKUP_KEEP_DAYS || 30) * 86_400_000;
   const age = (name) => Date.parse(name.replace(/^.*\/(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d+)Z.*$/, '$1:$2:$3.$4Z'));
-  const manifests = (await dest.list('manifests')).sort();
-  for (const m of manifests.slice(0, -1)) if (age(m) < cutoff) await dest.del(m); // the newest is always kept
-  for (const d of (await dest.list('db')).sort().slice(0, -1)) if (age(d) < cutoff) await dest.del(d);
+  const all = (await dest.list('manifests')).sort();
+  const pruned = all.slice(0, -1).filter((m) => age(m) < cutoff);
+  const files = async (names) => {
+    const out = new Set();
+    for (const m of names) {
+      const x = JSON.parse(decrypt(await dest.get(m), k)); // unreadable: the run fails before anything is deleted
+      out.add(x.dump.name);
+      for (const o of x.objects) out.add(o.name);
+    }
+    return out;
+  };
+  const needed = await files(all.filter((m) => !pruned.includes(m)));
+  const named = await files(pruned);
+  for (const m of pruned) await dest.del(m);
+  for (const f of named) if (!needed.has(f)) await dest.del(f);
+  for (const d of await dest.list('db')) if (!needed.has(d) && age(d) < cutoff) await dest.del(d);
+  if (pruned.length) console.log(`[backup] retention: ${pruned.length} manifests pruned, ${all.length - pruned.length} kept`);
 }
 
 async function restoreDrill() {
@@ -178,13 +227,18 @@ async function restoreDrill() {
   await a.end();
   const work = mkdtempSync(join(tmpdir(), 'vault-restore-'));
   const dumpFile = join(work, 'db.dump');
-  writeFileSync(dumpFile, dump);
-  execFileSync('pg_restore', ['--no-owner', '--no-acl', '--exit-on-error', '--dbname', target.toString(), dumpFile], { stdio: ['ignore', 'ignore', 'inherit'] });
-  rmSync(work, { recursive: true, force: true });
+  try {
+    writeFileSync(dumpFile, dump);
+    execFileSync('pg_restore', ['--no-owner', '--no-acl', '--exit-on-error', '--dbname', name, dumpFile], { env: pgEnv(target.toString()), stdio: ['ignore', 'ignore', 'inherit'] });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 
   const db = new pg.Client({ connectionString: target.toString() });
   await db.connect();
   const problems = [];
+  const restoredTables = (await db.query(tablesSql)).rows.map((r) => r.t);
+  for (const t of restoredTables) if (!(t in manifest.counts)) problems.push(`${t}: restored but not in the backup's table list`);
   for (const [t, n] of Object.entries(manifest.counts)) {
     const got = (await db.query(`SELECT count(*)::int AS n FROM "${t}"`)).rows[0].n;
     if (got !== n) problems.push(`${t}: restored ${got}, backed up ${n}`);
@@ -194,9 +248,11 @@ async function restoreDrill() {
   rmSync(mediaDir, { recursive: true, force: true });
   mkdirSync(mediaDir, { recursive: true });
   const byKey = new Map(manifest.objects.map((o) => [o.key, o]));
+  const deletedDuring = new Set(manifest.deletedDuringBackup ?? []);
   let served = 0;
   for (const r of refs) {
     const o = byKey.get(r.key);
+    if (!o && deletedDuring.has(r.key)) continue; // the owner deleted it while the backup ran: no object to restore
     if (!o) {
       problems.push(`a restored ${r.table} row has no backed-up object`);
       continue;
@@ -206,7 +262,7 @@ async function restoreDrill() {
     writeFileSync(join(mediaDir, o.name.slice('media/'.length, -'.enc'.length)), bytes);
     served++;
   }
-  const summary = `${Object.keys(manifest.counts).length} tables, ${refs.length} live media rows, ${served} objects restored and checked; not covered ${JSON.stringify(manifest.notCovered)}`;
+  const summary = `${Object.keys(manifest.counts).length} tables (all row counts match), ${refs.length} live media rows, ${served} objects restored and checked, ${deletedDuring.size} deleted during backup; not covered ${JSON.stringify(manifest.notCovered)}`;
   if (problems.length) fail(`${summary}\n  ${problems.join('\n  ')}`);
   console.log(`[restore-drill] OK from ${latest}: ${summary}`);
 }
@@ -214,4 +270,7 @@ async function restoreDrill() {
 const commands = { backup, 'restore-drill': restoreDrill };
 const run = commands[process.argv[2]] ?? (() => fail('usage: vault-backup.mjs backup | restore-drill'));
 // GCM refuses a tampered file or a wrong key here too; only the error class and message are shown (no data).
-await run().catch((e) => fail(`${e.name}: ${e.message}`));
+await run().catch((e) => {
+  console.error(`[backup] FAILED: ${e.name === 'Error' ? '' : `${e.name}: `}${e.message}`);
+  process.exit(1);
+});
