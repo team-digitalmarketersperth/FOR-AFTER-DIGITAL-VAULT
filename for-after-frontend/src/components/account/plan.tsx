@@ -52,6 +52,10 @@ const PAID = ["paid_active", "cancellation_scheduled", "payment_issue"];
 // Updated Plans Step 7: states that already hold a subscription. No second one is offered from here (tier switching and
 // proration aren't built; the API also refuses a second Checkout).
 const HOLDS_SUBSCRIPTION = [...PAID, "payment_pending", "plan_unresolved"];
+/** Grace is over but Stripe still retries the payment: the subscription is live, so the fix is a card update, not a new plan. */
+const retrying = (b: BillingStatus) =>
+  b.state === "access_ended" &&
+  ["past_due", "unpaid"].includes(b.subscription?.status ?? "");
 const CONFIRM_TRIES = 10; // ~30 s of checks after returning from checkout, then a Refresh button
 
 // Ignores a second click before the first request has even re-rendered the button.
@@ -356,6 +360,14 @@ function Current({ b }: { b: BillingStatus }) {
             change anything.
           </Note>
         ))}
+      {retrying(b) && (
+        <Note tone="warning">
+          Your payment still hasn’t gone through. Update your payment details
+          with Manage billing to restore your plan. Until then you can still
+          view, download and delete what you’ve saved, but not add or change
+          anything.
+        </Note>
+      )}
       {b.state === "payment_pending" && (
         <Note tone="warning">
           Your payment hasn’t been confirmed yet. Adding and changing unlock as
@@ -381,7 +393,8 @@ function Current({ b }: { b: BillingStatus }) {
       {b.enforced &&
         !b.hasAccess &&
         b.state !== "plan_unresolved" &&
-        b.state !== "payment_pending" && (
+        b.state !== "payment_pending" &&
+        !retrying(b) && (
         <Note tone="warning">
           Choose a plan to keep adding and changing your messages, memories,
           story and wishes. You can still read everything you’ve saved, and
@@ -685,8 +698,9 @@ function purchase(b: BillingStatus) {
   // No second subscription and no tier switching (not built); the API also refuses a second Checkout.
   // Grace after Stripe cancelled the subscription: nothing is held, so a new plan can be chosen.
   const holds =
-    HOLDS_SUBSCRIPTION.includes(b.state) &&
-    !(b.state === "payment_issue" && b.subscription?.status === "canceled");
+    (HOLDS_SUBSCRIPTION.includes(b.state) &&
+      !(b.state === "payment_issue" && b.subscription?.status === "canceled")) ||
+    retrying(b); // a second Checkout would be refused (409): the live subscription only needs its payment
   const tiers =
     b.enabled && !holds
       ? PAID_TIERS.filter((t) => options.some((o) => o.tier === t))

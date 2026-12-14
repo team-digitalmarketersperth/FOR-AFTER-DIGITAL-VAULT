@@ -52,7 +52,16 @@ const FALLBACK: LockCopy = {
   title: 'Your plan needs attention',
   description: 'Creating and editing need an active plan. You can still view, download and delete your existing content.',
 };
-export const planLockCopy = (state: AccessState | undefined) => (state && PLAN_LOCK_COPY[state]) || FALLBACK;
+// Grace over while Stripe still retries the payment (past_due/unpaid): a new plan would be refused; the card needs updating.
+const PAYMENT_RETRYING: LockCopy = {
+  title: 'Your payment didn’t go through',
+  description: 'Update your payment details from your plan page to keep creating and editing. You can still view, download and delete your existing content.',
+  action: { label: 'Update payment', href: '/settings/plan' },
+};
+export const planLockCopy = (state: AccessState | undefined, subscriptionStatus?: string | null) =>
+  state === 'access_ended' && (subscriptionStatus === 'past_due' || subscriptionStatus === 'unpaid')
+    ? PAYMENT_RETRYING
+    : (state && PLAN_LOCK_COPY[state]) || FALLBACK;
 
 /**
  * Whether creating and editing are locked, from the API's own answer (GET /billing). Paid states (even with old trial
@@ -63,7 +72,7 @@ export function usePlanLock() {
   const billing = useBilling(false);
   const d = billing.data;
   const locked = !!d && d.enabled && !d.hasAccess;
-  return { locked, state: d?.state, copy: planLockCopy(d?.state), billing };
+  return { locked, state: d?.state, copy: planLockCopy(d?.state, d?.subscription?.status), billing };
 }
 
 /** A create/edit control while locked: its own label, opening the shared plan dialog. Changes nothing. */

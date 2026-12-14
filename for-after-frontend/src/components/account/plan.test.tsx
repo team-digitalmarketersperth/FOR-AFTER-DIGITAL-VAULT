@@ -397,6 +397,23 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     expect(screen.getByText(/won’t renew. You keep full access until the date above/)).toBeInTheDocument();
   });
 
+  it('grace over while Stripe still retries: update payment via Manage billing, never a second plan (Checkout would 409)', async () => {
+    const past = '2026-01-01T00:00:00.000Z';
+    routes(status({ ...PREMIUM, state: 'access_ended', hasAccess: false, canManageSubscription: true, subscription: { plan: 'monthly', cancelAtPeriodEnd: false, currentPeriodEnd: past, graceEndsAt: past, status: 'past_due', mapping: 'mapped' } }));
+    const { unmount } = renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/Your payment still hasn’t gone through\. Update your payment details with Manage billing/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Manage billing/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Choose a plan to keep adding/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /View plans|Choose a plan/ })).not.toBeInTheDocument();
+    unmount();
+    // Retries exhausted (canceled): nothing is held, so choosing a plan again is right; no retrying note.
+    routes(status({ ...PREMIUM, state: 'access_ended', hasAccess: false, canManageSubscription: true, subscription: { plan: 'monthly', cancelAtPeriodEnd: false, currentPeriodEnd: past, graceEndsAt: past, status: 'canceled', mapping: 'mapped' } }));
+    renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/Choose a plan to keep adding/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View plans' })).toBeInTheDocument();
+    expect(screen.queryByText(/still hasn’t gone through/)).not.toBeInTheDocument();
+  });
+
   it('purchase route: no comparison or feature lists; the external "Compare plans" link only for a configured https URL', async () => {
     routes(status({ state: 'trial_expired', trialEligible: false }));
     const { unmount } = renderWithClient(<ChoosePlanPage />);
