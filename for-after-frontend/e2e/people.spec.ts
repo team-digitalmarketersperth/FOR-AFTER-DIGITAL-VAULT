@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './media-files';
-import { API, newAccount, signIn } from './helpers';
+import { API, newAccount, registerViaApi, signIn } from './helpers';
 
 // Phase 09: People I Love pages and a Recipient's private photo, through the
 // real UI, API, PostgreSQL and the local API's private media bucket (browser
@@ -32,8 +32,7 @@ async function signedIn(page: Page) {
 }
 
 test('26 people: 25 on the first page, the 26th on the next', async ({ page }) => {
-  const res = await page.request.post(toEmailApi(`${API}/auth/register`), { data: account });
-  expect(res.status()).toBe(201);
+  await registerViaApi(page.request, account, toEmailApi(API));
   await signedIn(page);
   for (let i = 1; i <= 26; i++) {
     const created = await page.request.post(toEmailApi(`${API}/recipients`), {
@@ -91,7 +90,9 @@ test('editing a person keeps their place and details', async ({ page }) => {
   const edit = await page.getByRole('link', { name: 'Edit' }).getAttribute('href');
   // A full navigation: next dev can stall a first client-side RSC fetch.
   await page.goto(edit!);
-  await page.getByLabel('Relationship').fill('Mother');
+  // A fixed list plus Other with free text: "Mother" is an Other relationship.
+  await page.getByRole('combobox', { name: /^Relationship/ }).selectOption('Other');
+  await page.getByPlaceholder('e.g. Godmother, Oldest friend').fill('Mother');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Mother').first()).toBeVisible();
 });

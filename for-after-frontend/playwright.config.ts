@@ -8,8 +8,10 @@ import { defineConfig, devices } from '@playwright/test';
 // vault.setup). Wait a minute or two between runs.
 //
 // vault, portals and people specs upload a few tiny synthetic files to the
-// local API's private media bucket (the backend's "complete" step checks the
-// real file); e2e/media-files.ts deletes exactly those objects after each test.
+// media bucket of the API under test (the backend's "complete" step checks the
+// real file); e2e/media-files.ts deletes exactly those objects after each test,
+// from the bucket named by E2E_MEDIA_BUCKET_* (a disposable test bucket, the same
+// settings the API uses). Registering needs E2E_BACKEND_LOG (console email).
 // Never point E2E at a deployed app or API (e.g. the hosted demo): local only.
 const APP = process.env.E2E_BASE_URL ?? 'http://localhost:3000';
 for (const url of [APP, process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000']) {

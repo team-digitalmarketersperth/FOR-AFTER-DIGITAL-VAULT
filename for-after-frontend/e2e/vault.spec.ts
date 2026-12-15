@@ -137,13 +137,14 @@ test('PHOTO, AUDIO and MIXED messages upload to the bucket, reach READY and sche
   await schedule(page, 'On a date you choose');
 });
 
-test('a failed upload stays unfinished and blocks scheduling; retry and the browser recorder reach READY', async ({ page }) => {
+test('a failed upload leaves nothing behind and cannot be scheduled; retry and the browser recorder reach READY', async ({ page }) => {
   await addPerson(page, 'Rory');
   await newDraft(page, 'Voice', 'Rory');
   const id = page.url().split('/').pop();
   const media = async () => (await (await page.request.get(`${API}/messages/${id}/media`)).json()) as { status: string }[];
 
-  // The upload to the bucket fails (as with a dropped connection): the asset never looks READY.
+  // The upload to the bucket fails (as with a dropped connection): the client removes the unconfirmed asset, so it
+  // neither blocks scheduling nor keeps storage reserved; an AUDIO draft with no audio still cannot be scheduled.
   const toBucket = (url: URL) => isBucketUpload(url.href);
   await page.route(toBucket, (route) => (route.request().method() === 'POST' ? route.abort() : route.fallback()));
   const chooser = page.waitForEvent('filechooser');
@@ -151,20 +152,11 @@ test('a failed upload stays unfinished and blocks scheduling; retry and the brow
   await (await chooser).setFiles({ name: 'hello.wav', mimeType: 'audio/wav', buffer: WAV });
   const failed = page.getByRole('alert').filter({ hasText: 'Upload failed' });
   await expect(failed).toBeVisible();
-  expect((await media()).map((m) => m.status)).toEqual(['PENDING_UPLOAD']);
+  await expect.poll(async () => (await media()).map((m) => m.status)).toEqual([]);
   expect((await page.request.post(`${API}/messages/${id}/schedule`, { data: { triggerType: 'ON_DEATH' } })).status()).toBe(409);
   await page.unroute(toBucket);
   await failed.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByText('Audio added')).toBeVisible();
-
-  // The unfinished attempt is shown as such and can be removed; the Draft is untouched.
-  await page.reload();
-  await page
-    .getByRole('listitem')
-    .filter({ hasText: 'Upload not finished' })
-    .getByRole('button', { name: 'Remove hello.wav' })
-    .click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
   await expect.poll(async () => (await media()).map((m) => m.status)).toEqual(['READY']);
 
   // Browser recording (Chromium's fake microphone, see playwright.config.ts).

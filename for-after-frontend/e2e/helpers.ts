@@ -14,11 +14,23 @@ export const newAccount = () => ({
 
 export type Account = ReturnType<typeof newAccount>;
 
-export async function registerViaApi(request: APIRequestContext, account: Account) {
-  const response = await request.post(`${API}/auth/register`, { data: account });
-  if (response.status() !== 201) {
+/**
+ * PROD-006: registration answers 202 with no session, and a Customer signs in only once the
+ * address is verified. So this registers, then verifies with the emailed link, read from the
+ * console-email API log (E2E_BACKEND_LOG). `api` is the API base to call (default API).
+ */
+export async function registerViaApi(request: APIRequestContext, account: Account, api = API) {
+  const log = process.env.E2E_BACKEND_LOG;
+  if (!log) throw new Error('Set E2E_BACKEND_LOG (an API with EMAIL_PROVIDER=console): new Customers must verify their email to sign in.');
+  const from = fs.statSync(log).size;
+  const response = await request.post(`${api}/auth/register`, { data: account });
+  if (response.status() !== 202) {
     throw new Error(`Register failed with ${response.status()} (throttled? wait a minute)`);
   }
+  const token = (await emailFromLog(log, 'verify-email', account.email, from)).match(/token=([A-Za-z0-9_-]{43})/)?.[1];
+  if (!token) throw new Error('No verification token in the verify-email line');
+  const verified = await request.post(`${api}/auth/verify-email`, { data: { token } });
+  if (verified.status() !== 200) throw new Error(`Email verification failed with ${verified.status()}`);
 }
 
 const masked = (email: string) => email.replace(/^(.)[^@]*@/, '$1***@').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

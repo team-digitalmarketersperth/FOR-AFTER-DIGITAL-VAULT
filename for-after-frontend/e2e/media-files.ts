@@ -1,35 +1,38 @@
-import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { parseEnv } from 'node:util';
 import { test as base, type Response } from '@playwright/test';
 
 export { expect } from '@playwright/test';
 
-// The local API stores media in its private Railway bucket (ImageKit and B2 are retired), so every test that uploads
-// leaves synthetic objects there. This fixture records the staged key of each upload the current test was issued
-// (the `upload.fields.key` of every `.../upload-url` response the browser receives; Chromium does not expose file
-// upload bodies, so the POST itself cannot be read) and deletes exactly those objects afterwards: the staged object
-// and the final one the API copied it to. It never lists or enumerates the bucket. For uploads made with
-// page.request (no browser event), pass the upload target to `bucketFiles.track(target.upload)`.
+// The API under test stores media in an S3-compatible bucket, so every test that uploads leaves synthetic objects
+// there. This fixture records the staged key of each upload the current test was issued (the `upload.fields.key` of
+// every `.../upload-url` response the browser receives; Chromium does not expose file upload bodies, so the POST
+// itself cannot be read) and deletes exactly those objects afterwards: the staged object and the final one the API
+// copied it to. It never lists or enumerates the bucket. For uploads made with page.request (no browser event), pass
+// the upload target to `bucketFiles.track(target.upload)`.
+//
+// Which bucket is explicit: E2E_MEDIA_BUCKET_{ENDPOINT,NAME,REGION,ACCESS_KEY_ID,SECRET_ACCESS_KEY}, the same values
+// given to the API under test (a disposable test bucket). Never read from the backend .env: that bucket may be shared
+// with a hosted environment, and deletes aimed at the wrong bucket "succeed" without removing anything.
 
 const BACKEND = '../for-after-backend';
 const STAGING = 'staging/';
+const BUCKET_VARS = ['ENDPOINT', 'NAME', 'REGION', 'ACCESS_KEY_ID', 'SECRET_ACCESS_KEY'] as const;
 
-// Same bucket settings the local API uses; read only, never printed.
-function backendEnv(): Record<string, string | undefined> {
-  const file = `${BACKEND}/.env`;
-  return { ...(fs.existsSync(file) ? parseEnv(fs.readFileSync(file, 'utf8')) : {}), ...process.env };
+/** The test bucket's settings, or null when not all are set. Read only, never printed. */
+function testBucket() {
+  const v = Object.fromEntries(BUCKET_VARS.map((k) => [k, process.env[`E2E_MEDIA_BUCKET_${k}`]?.trim() ?? '']));
+  return BUCKET_VARS.every((k) => v[k]) ? (v as Record<(typeof BUCKET_VARS)[number], string>) : null;
 }
 
 const bucketHost = () => {
   try {
-    return new URL(backendEnv().MEDIA_BUCKET_ENDPOINT ?? '').host;
+    return new URL(testBucket()?.ENDPOINT ?? '').host;
   } catch {
     return '';
   }
 };
 
-/** A browser upload to the bucket: a POST whose host is (or ends with) the bucket endpoint's host. */
+/** A browser upload to the test bucket: a POST whose host is (or ends with) the bucket endpoint's host. */
 export function isBucketUpload(url: string, method = 'POST') {
   const host = bucketHost();
   if (method !== 'POST' || !host) return false;
@@ -49,23 +52,31 @@ export async function issuedKey(response: Response): Promise<string | null> {
   return typeof key === 'string' && key.startsWith(STAGING) ? key : null;
 }
 
-/** Deletes these keys (staged and final); returns the keys that could not be deleted. A missing object counts as deleted. */
+/**
+ * Deletes these keys (staged and final) from the test bucket, then checks each is gone; returns the keys not
+ * confirmed deleted. A missing object counts as deleted. Without the test bucket settings nothing is deleted.
+ */
 export async function deleteBucketObjects(stagedKeys: string[]) {
   if (!stagedKeys.length) return [];
-  const env = backendEnv();
-  const need = ['MEDIA_BUCKET_ENDPOINT', 'MEDIA_BUCKET_NAME', 'MEDIA_BUCKET_REGION', 'MEDIA_BUCKET_ACCESS_KEY_ID', 'MEDIA_BUCKET_SECRET_ACCESS_KEY'];
-  if (need.some((k) => !env[k])) return stagedKeys;
-  const { S3Client, DeleteObjectCommand } = createRequire(`${process.cwd()}/${BACKEND}/package.json`)('@aws-sdk/client-s3');
+  const bucket = testBucket();
+  if (!bucket) return stagedKeys;
+  const { S3Client, DeleteObjectCommand, HeadObjectCommand } = createRequire(`${process.cwd()}/${BACKEND}/package.json`)('@aws-sdk/client-s3');
   const s3 = new S3Client({
-    endpoint: env.MEDIA_BUCKET_ENDPOINT,
-    region: env.MEDIA_BUCKET_REGION,
-    credentials: { accessKeyId: env.MEDIA_BUCKET_ACCESS_KEY_ID, secretAccessKey: env.MEDIA_BUCKET_SECRET_ACCESS_KEY },
+    endpoint: bucket.ENDPOINT,
+    region: bucket.REGION,
+    credentials: { accessKeyId: bucket.ACCESS_KEY_ID, secretAccessKey: bucket.SECRET_ACCESS_KEY },
   });
+  const gone = (Key: string) =>
+    s3.send(new HeadObjectCommand({ Bucket: bucket.NAME, Key })).then(
+      () => false,
+      (e: { $metadata?: { httpStatusCode?: number } }) => e.$metadata?.httpStatusCode === 404,
+    );
   const failed: string[] = [];
   for (const staged of stagedKeys) {
     const final = staged.startsWith(STAGING) ? staged.slice(STAGING.length) : staged;
     for (const Key of new Set([staged, final])) {
-      await s3.send(new DeleteObjectCommand({ Bucket: env.MEDIA_BUCKET_NAME, Key })).catch(() => failed.push(Key));
+      const deleted = await s3.send(new DeleteObjectCommand({ Bucket: bucket.NAME, Key })).then(() => gone(Key), () => false);
+      if (!deleted) failed.push(Key);
     }
   }
   return failed;
@@ -73,10 +84,12 @@ export async function deleteBucketObjects(stagedKeys: string[]) {
 
 /**
  * Phase 13B: files the API copies server-side (a message made from a memory) never pass through the browser, so
- * their keys come from the local database: exactly these messages' bucket media rows, nothing listed. Test-only.
+ * their keys come from the database of the API under test (E2E_DATABASE_URL): exactly these messages' bucket media
+ * rows, nothing listed. Test-only.
  */
 export async function messageMediaKeys(messageIds: string[]): Promise<string[]> {
-  const url = process.env.DATABASE_URL ?? parseEnv(fs.readFileSync(`${BACKEND}/.env`, 'utf8')).DATABASE_URL;
+  const url = process.env.E2E_DATABASE_URL;
+  if (!url) throw new Error('Set E2E_DATABASE_URL (the database of the API under test) to clean up copied message media.');
   const { Client } = createRequire(`${process.cwd()}/${BACKEND}/package.json`)('pg');
   const db = new Client({ connectionString: url });
   await db.connect();
@@ -109,7 +122,8 @@ export const test = base.extend<{ bucketFiles: Tracker }>({
       // otherwise passing test, without replacing the test's own error.
       const failed = await deleteBucketObjects([...keys]);
       if (!failed.length) return;
-      const message = `Bucket cleanup: ${failed.length} synthetic object(s) not deleted (${failed.join(', ')})`;
+      const why = testBucket() ? 'not confirmed deleted' : 'not deleted: set E2E_MEDIA_BUCKET_* to the test bucket';
+      const message = `Bucket cleanup: ${failed.length} synthetic object(s) ${why} (${failed.join(', ')})`;
       testInfo.annotations.push({ type: 'bucket-cleanup-failed', description: message });
       if (testInfo.status === testInfo.expectedStatus) throw new Error(message);
       console.error(message);
