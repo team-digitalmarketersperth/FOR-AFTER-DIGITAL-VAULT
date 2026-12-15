@@ -13,7 +13,7 @@ const revision = (() => {
 })();
 
 // Conservative headers only. A Content-Security-Policy is deferred until the
-// staging domains are known (it must allow api.forafter.com.au and B2 media);
+// staging domains are known (it must allow api.forafter.com.au and the media bucket);
 // an untested CSP would silently break API calls. The API has its own Helmet.
 const nextConfig: NextConfig = {
   poweredByHeader: false,

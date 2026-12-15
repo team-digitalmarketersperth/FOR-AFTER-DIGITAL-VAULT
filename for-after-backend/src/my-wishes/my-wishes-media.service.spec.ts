@@ -52,7 +52,7 @@ const pendingRow = {
 const ref = {
   id: 'a1',
   storageKey: KEY,
-  storageProvider: 'IMAGEKIT',
+  storageProvider: 'RAILWAY',
   providerFileId: 'file1',
   createdAt: new Date(),
 };
@@ -359,7 +359,7 @@ describe('WishToMessageService (Phase 15B)', () => {
     sizeBytes: 10,
     originalFileName: 'f',
     storageKey: `/for-after/users/${OWNER}/my-wishes/r1/x/${id}`,
-    storageProvider: 'IMAGEKIT',
+    storageProvider: 'RAILWAY',
     providerFileId: `src-${id}`,
     createdAt: new Date(),
   });

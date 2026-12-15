@@ -595,8 +595,8 @@ model DeathVerificationEvidence {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
-  // Provider's own id, set once the upload is verified (ImageKit fileId).
+  storageProvider  MediaStorageProvider @default(RAILWAY)
+  // Provider's own id, set once the upload is verified (bucket ETag; ImageKit fileId on retired rows).
   providerFileId   String?
   // Set once the provider object is gone; a soft-deleted row without it is
   // retried by the media cleanup reconciler.
@@ -941,11 +941,11 @@ enum MediaAssetStatus {
   FAILED
 }
 
-// Where a media file's bytes live. New uploads go to MEDIA_STORAGE_PROVIDER
-// (IMAGEKIT since Phase 12; RAILWAY, a private Railway Storage Bucket, after the
-// 2026-12 move). B2 and IMAGEKIT rows stay readable through their adapters.
-// storageKey is the provider path either way, never reinterpreted, and a
-// providerFileId is only meaningful to the provider that issued it.
+// Where a media file's bytes live. RAILWAY (the private Railway Storage Bucket)
+// is the only active provider. B2 and IMAGEKIT are retired (Step 3): kept as
+// values for historical rows and applied migrations; such rows are not served
+// and their files are never deleted by the app. storageKey is the provider path,
+// never reinterpreted, and a providerFileId is only meaningful to its provider.
 enum MediaStorageProvider {
   B2
   IMAGEKIT
@@ -955,8 +955,8 @@ enum MediaStorageProvider {
 // One file copied to the Railway bucket by the ImageKit migration: the source
 // reference it replaced (enough to switch the row back), and the integrity
 // evidence. Written in the same transaction as the row switch. The source file
-// is kept; it is deleted with the row (customer delete) or by a reviewed
-// decommission, never by the migration.
+// is kept and the app never deletes it (Step 3: provider files are removed only
+// by a separately approved decommission). History: the migration code is retired.
 model MediaStorageMigration {
   id              String               @id @default(uuid()) @db.Uuid
   mediaTable      String
@@ -974,8 +974,8 @@ model MediaStorageMigration {
   @@unique([mediaTable, mediaId])
 }
 
-// A file attached to a draft Message. The bytes live with a private media
-// provider (ImageKit; legacy rows on B2) and never pass through the API; only
+// A file attached to a draft Message. The bytes live in the private media
+// bucket (retired rows: ImageKit or B2) and never pass through the API; only
 // this metadata is stored. storageKey, providerFileId and storageProvider are
 // server-controlled and never leave the API.
 model MediaAsset {
@@ -989,8 +989,8 @@ model MediaAsset {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
-  // Provider's own id, set once the upload is verified (ImageKit fileId).
+  storageProvider  MediaStorageProvider @default(RAILWAY)
+  // Provider's own id, set once the upload is verified (bucket ETag; ImageKit fileId on retired rows).
   providerFileId   String?
   // Set once the provider object is gone; a soft-deleted row without it is
   // retried by the media cleanup reconciler.
@@ -1091,8 +1091,8 @@ model MemoryVaultMediaAsset {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
-  // Provider's own id, set once the upload is verified (ImageKit fileId).
+  storageProvider  MediaStorageProvider @default(RAILWAY)
+  // Provider's own id, set once the upload is verified (bucket ETag; ImageKit fileId on retired rows).
   providerFileId   String?
   // Set once the provider object is gone; a soft-deleted row without it is
   // retried by the media cleanup reconciler.
@@ -1146,7 +1146,7 @@ model MyStoryResponse {
 }
 
 // Phase 14B: PHOTO/AUDIO/VIDEO on a My Story answer. Same storage, rules and
-// lifecycle as MemoryVaultMediaAsset (ImageKit, verification, malware scan,
+// lifecycle as MemoryVaultMediaAsset (private bucket, verification, malware scan,
 // quota, cleanup). Private: only its owner, never Recipients.
 model MyStoryMediaAsset {
   id                String          @id @default(uuid()) @db.Uuid
@@ -1159,7 +1159,7 @@ model MyStoryMediaAsset {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
+  storageProvider  MediaStorageProvider @default(RAILWAY)
   providerFileId   String?
   storageDeletedAt DateTime?
 
@@ -1224,7 +1224,7 @@ model MyWishResponse {
 }
 
 // Phase 15B: PHOTO/AUDIO/VIDEO on a My Wishes answer. Same storage, rules and
-// lifecycle as MyStoryMediaAsset (ImageKit, verification, malware scan,
+// lifecycle as MyStoryMediaAsset (private bucket, verification, malware scan,
 // quota, cleanup). Private: only its owner, never Recipients, Trusted
 // Contacts or admins. Shared only as a copy inside a new Message.
 model MyWishMediaAsset {
@@ -1238,7 +1238,7 @@ model MyWishMediaAsset {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
+  storageProvider  MediaStorageProvider @default(RAILWAY)
   providerFileId   String?
   storageDeletedAt DateTime?
 
@@ -1318,8 +1318,8 @@ model RecipientPhoto {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
-  // Provider's own id, set once the upload is verified (ImageKit fileId).
+  storageProvider  MediaStorageProvider @default(RAILWAY)
+  // Provider's own id, set once the upload is verified (bucket ETag; ImageKit fileId on retired rows).
   providerFileId   String?
   // Set once the provider object is gone; a soft-deleted row without it is
   // retried by the media cleanup reconciler.

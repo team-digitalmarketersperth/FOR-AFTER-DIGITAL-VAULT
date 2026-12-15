@@ -43,7 +43,7 @@ const setup = (env: Record<string, string> = {}, user: object = inTrial()) => {
     update: vi.fn().mockResolvedValue(row),
     count: vi.fn().mockResolvedValue(1),
   };
-  const photo = { id: 'p1', storageKey: 'k', storageProvider: 'IMAGEKIT', providerFileId: 'f1', createdAt: new Date() };
+  const photo = { id: 'p1', storageKey: 'k', storageProvider: 'RAILWAY', providerFileId: 'f1', createdAt: new Date() };
   const recipientPhoto = {
     updateManyAndReturn: vi.fn().mockResolvedValue([photo]),
   };

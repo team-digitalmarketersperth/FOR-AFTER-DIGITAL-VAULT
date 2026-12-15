@@ -22,7 +22,7 @@ import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
 
 // Trial restrictions Step 2: an enforced active trial holds exactly 100,000,000 bytes; every other state keeps the
-// configured limit. Real PostgreSQL (row locks, sums); fake ImageKit and scanner; Stripe unconfigured (never called).
+// configured limit. Real PostgreSQL (row locks, sums); fake media storage and scanner; Stripe unconfigured (never called).
 // Large sizes are synthetic READY rows: nothing is stored anywhere.
 describe('Trial storage allowance (e2e, PostgreSQL)', () => {
   const TRIAL = 100_000_000;

@@ -37,7 +37,7 @@ const pending = {
 const ref = {
   id: PHOTO,
   storageKey: pending.storageKey,
-  storageProvider: 'IMAGEKIT',
+  storageProvider: 'RAILWAY',
   providerFileId: 'file1',
   createdAt: new Date(),
 };

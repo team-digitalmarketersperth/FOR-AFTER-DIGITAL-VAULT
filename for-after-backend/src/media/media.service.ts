@@ -58,8 +58,8 @@ export const storedRefSelect = {
 export type MediaResponse = Prisma.MediaAssetGetPayload<{
   select: typeof mediaSelect;
 }>;
-// The browser POSTs `upload.fields` + the file to `upload.url` (ImageKit),
-// then calls complete with the fileId ImageKit returned.
+// The browser POSTs `upload.fields` + the file to `upload.url` (the bucket's
+// staging path), then calls complete with `upload.fileId`.
 export type UploadUrlResponse = {
   mediaAssetId: string;
   upload: UploadTarget;
@@ -109,9 +109,8 @@ const MB = 1024 * 1024;
 
 // The rules below are shared by every media owner (messages, Memory Vault,
 // Recipient photos), so all follow the same limits, allowlist and checks.
-// Default sizes follow ImageKit's Free plan upload limits (audio 25 MB, video
-// 100 MB; images 25 MB, kept at 20 MB, its image-processing limit). A provider
-// limit, not a product decision: raise with the plan (docs/media-storage.md).
+// Default sizes: photo 20 MB, audio 25 MB, video 100 MB (originally the ImageKit
+// Free plan's limits, kept unchanged for the bucket; docs/media-storage.md).
 export const mediaSettings = (config: ConfigService) => ({
   uploadTtl: positiveInt(config, 'MEDIA_UPLOAD_URL_TTL_SECONDS', 600),
   accessTtl: positiveInt(config, 'MEDIA_ACCESS_URL_TTL_SECONDS', 300),
@@ -277,7 +276,7 @@ export const checkUpload = async (
   const ref = {
     storageKey: row.storageKey,
     // Where verifyUpload looked: the active provider (rows are created with it).
-    storageProvider: storage.uploadProvider ?? MediaStorageProvider.IMAGEKIT,
+    storageProvider: storage.uploadProvider ?? MediaStorageProvider.RAILWAY,
     providerFileId: stored.providerFileId ?? providerFileId,
   };
   if (!matchesUpload(stored, row)) return { status: 'mismatch', ref };
@@ -307,7 +306,7 @@ export const checkUpload = async (
 
 /**
  * Media attached to a customer's own messages. File bytes go straight between
- * the browser and the private provider (ImageKit) via signed upload tokens and
+ * the browser and the private Railway bucket via presigned uploads and
  * short-lived signed URLs; this service only authorizes, records metadata and
  * verifies uploads (type checks, then a malware scan; docs/media-storage.md).
  */

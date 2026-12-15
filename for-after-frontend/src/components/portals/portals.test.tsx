@@ -411,11 +411,11 @@ describe('Released messages (FE-22, FE-23)', () => {
       'GET /recipient/messages/m1/media': json(200, [
         { id: 'v1', kind: 'VIDEO', originalFileName: 'hello.mp4', mimeType: 'video/mp4', sizeBytes: 9000, uploadedAt: null },
       ]),
-      'GET /recipient/messages/m1/media/v1/access-url': json(200, { url: 'https://media.test/v?ik-s=1', expiresAt: '2030-01-01T00:00:00Z' }),
+      'GET /recipient/messages/m1/media/v1/access-url': json(200, { url: 'https://media.test/v?X-Amz-Signature=1', expiresAt: '2030-01-01T00:00:00Z' }),
     });
     renderWithClient(<ReleasedMessageView id="m1" />);
     await userEvent.click(await screen.findByRole('button', { name: 'Watch' }));
-    expect(await screen.findByLabelText('Play hello.mp4')).toHaveAttribute('src', 'https://media.test/v?ik-s=1');
+    expect(await screen.findByLabelText('Play hello.mp4')).toHaveAttribute('src', 'https://media.test/v?X-Amz-Signature=1');
     expect(api.called('GET', '/recipient/messages/m1/media/v1/access-url')).toHaveLength(1);
     expect(screen.queryByText(/can.t be shown here/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Remove|Add a video/ })).not.toBeInTheDocument();
@@ -869,7 +869,7 @@ describe('Trusted Contact supporting evidence (Phase 19A)', () => {
       [`GET ${BASE}`]: () => json(200, list),
       [`POST ${BASE}/upload-url`]: json(201, {
         mediaAssetId: 'e2',
-        upload: { url: 'https://upload.test/files', fields: { token: 'signed' } },
+        upload: { url: 'https://bucket.test/', fields: { key: 'staging/k', Policy: 'signed' }, fileId: FAKE_PROVIDER_FILE_ID },
         expiresAt: '2026-10-13T00:10:00Z',
       }),
       [`POST ${BASE}/e2/complete`]: () => {

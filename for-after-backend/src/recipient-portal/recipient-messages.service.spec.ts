@@ -205,7 +205,7 @@ describe('RecipientMessagesService', () => {
     prisma.recipientMessageAccessGrant.findFirst.mockResolvedValue(grant());
     const file = {
       storageKey: 'k/1.jpg',
-      storageProvider: 'IMAGEKIT',
+      storageProvider: 'RAILWAY',
       providerFileId: 'f1',
     };
     prisma.mediaAsset.findFirst.mockResolvedValue(file);

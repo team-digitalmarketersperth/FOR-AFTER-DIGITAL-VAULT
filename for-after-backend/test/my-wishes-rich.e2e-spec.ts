@@ -43,7 +43,7 @@ import { verifyEmail } from './verify-email.js';
 // workflow (report → safeguard → review → admin verify), BullMQ release,
 // grants and the Recipient Portal. The wish stays private: no Recipient,
 // Trusted Contact or admin access. Real HTTP, PostgreSQL, Redis and both
-// queues; fake ImageKit, scanner, notices and OTPs. Fictional data only;
+// queues; fake media storage, scanner, notices and OTPs. Fictional data only;
 // every test user (and so every case) is deleted afterwards.
 describe('My Wishes rich answers + Wish → Message + verified-death release (e2e, Phase 15B)', () => {
   let app: NestExpressApplication;
@@ -134,7 +134,7 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
       .expect(200);
     return agent;
   };
-  // Upload auth → (fake) direct ImageKit upload → verified complete.
+  // Upload auth → (fake) direct bucket upload → verified complete.
   const attach = async (
     agent: Agent,
     kind: 'PHOTO' | 'AUDIO' | 'VIDEO',

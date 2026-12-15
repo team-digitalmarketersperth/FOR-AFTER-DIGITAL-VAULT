@@ -7,7 +7,6 @@ import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MediaCleanup, UPLOAD_EXPIRED } from '../src/media/media-cleanup.service.js';
 import { MalwareScanner } from '../src/media/scanner/malware-scanner.service.js';
-import type { StoredRef } from '../src/media/storage/media-storage.service.js';
 import { MediaStorage } from '../src/media/storage/media-storage.service.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -15,23 +14,6 @@ import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
 import { verifyEmail } from './verify-email.js';
-
-/**
- * Like ImageKit: a delete with a file id removes that one file; without one,
- * whatever is at the path (the list lookup). The shared fake deletes by path
- * either way, which would hide a re-upload made with an old token.
- */
-class ImageKitLikeStorage extends FakeMediaStorage {
-  override deleteObject = vi.fn(async (ref: StoredRef) => {
-    if (ref.providerFileId) {
-      this.files.delete(ref.providerFileId);
-      return;
-    }
-    for (const [id, file] of this.files) {
-      if (file.key === ref.storageKey) this.files.delete(id);
-    }
-  });
-}
 
 // Storage lifecycle (2026-11-10): token reuse after a delete/failure, cleanup
 // retries, scan lease vs retirement, quota reservations under concurrency and
@@ -41,7 +23,8 @@ class ImageKitLikeStorage extends FakeMediaStorage {
 describe('Storage lifecycle (e2e, PostgreSQL, fake provider)', () => {
   const LIMIT = 5000;
   const PNG = 'image/png';
-  const storage = new ImageKitLikeStorage();
+  // Bucket semantics: a delete removes whatever is at the row's key.
+  const storage = new FakeMediaStorage();
   const scanner = new FakeMalwareScanner();
   let app: NestExpressApplication;
   let prisma: PrismaService;
@@ -134,39 +117,40 @@ describe('Storage lifecycle (e2e, PostgreSQL, fake provider)', () => {
     await clearReservations();
   });
 
-  it('token reuse after a failed upload: the re-uploaded file is found by path once settled, then recorded', async () => {
+  it('token reuse after a failed upload: every pass deletes whatever is at the key; recorded only once settled', async () => {
     const rid = await newRecipient();
     const target = (await requestUpload(rid, 100).expect(201)).body;
     const id = target.mediaAssetId as string;
-    // Wrong size → FAILED; the known file is deleted at once, the row stays unmarked.
+    // Wrong size → FAILED; the file is deleted at once, the row stays unmarked.
     const first = storage.upload(target.upload, { sizeBytes: 99, contentType: PNG });
     await ada.post(photoUrl(rid, `/${id}/complete`)).send({ providerFileId: first }).expect(400);
     const { storageKey } = await rowOf(id);
     expect(storage.files.has(first)).toBe(false);
     expect((await rowOf(id)).storageDeletedAt).toBeNull();
 
-    // The same (still valid) token puts a file at the path again.
+    // The same (still valid) upload policy puts a file at the key again.
     const again = storage.upload(target.upload, { sizeBytes: 100, contentType: PNG });
     expect(filesAt(storageKey)).toBe(1);
     // It can never become READY: the row is FAILED for good.
     await ada.post(photoUrl(rid, `/${id}/complete`)).send({ providerFileId: again }).expect(409);
 
-    // Before settling, a cleanup pass deletes by id only and records nothing.
+    // Before settling, a cleanup pass deletes it and records nothing (the policy may be used again).
     const ref = await refOf(id);
     expect(await cleanup.purge('recipientPhoto', [ref], new Date(ref.createdAt.getTime() + minutes(30)))).toEqual({
       purged: 0,
       failed: 0,
       deferred: 1,
     });
-    expect(filesAt(storageKey)).toBe(1);
-    // Settled (token 10 min + upload in flight 60 min): the path is checked.
+    expect(filesAt(storageKey)).toBe(0);
+    storage.upload(target.upload, { sizeBytes: 100, contentType: PNG });
+    // Settled (policy 10 min + upload in flight 60 min): deleted again, then recorded.
     const settledAt = new Date(ref.createdAt.getTime() + minutes(71));
     expect(await cleanup.purge('recipientPhoto', [ref], settledAt)).toEqual({ purged: 1, failed: 0, deferred: 0 });
     expect(filesAt(storageKey)).toBe(0);
     expect((await rowOf(id)).storageDeletedAt).toEqual(settledAt);
   });
 
-  it('cleanup retries: a provider failure on the path check leaves the row unmarked until a later pass succeeds', async () => {
+  it('cleanup retries: a provider failure leaves the row unmarked until a later pass succeeds', async () => {
     const rid = await newRecipient();
     const target = (await requestUpload(rid, 100).expect(201)).body;
     const id = target.mediaAssetId as string;
@@ -174,11 +158,11 @@ describe('Storage lifecycle (e2e, PostgreSQL, fake provider)', () => {
     await ada.post(photoUrl(rid, `/${id}/complete`)).send({ providerFileId: fileId }).expect(200);
     await ada.delete(photoUrl(rid, `/${id}`)).expect(204);
     expect(storage.files.has(fileId)).toBe(false);
-    // A re-upload with the old token, then the provider fails on the first settled pass.
+    // A late upload with the old policy, then the provider fails on the first settled pass.
     storage.upload(target.upload, { sizeBytes: 100, contentType: PNG });
     const ref = await refOf(id);
     const settledAt = new Date(ref.createdAt.getTime() + minutes(71));
-    storage.deleteObject.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('list API down'));
+    storage.deleteObject.mockRejectedValueOnce(new Error('bucket unavailable'));
     expect(await cleanup.purge('recipientPhoto', [ref], settledAt)).toEqual({ purged: 0, failed: 1, deferred: 0 });
     expect((await rowOf(id)).storageDeletedAt).toBeNull();
     expect(filesAt(ref.storageKey)).toBe(1);

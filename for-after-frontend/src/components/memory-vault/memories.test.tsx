@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { BILLING_OFF, fakeStorage, json, renderWithClient, routeFetch, router } from '@/test/utils';
+import { BILLING_OFF, FAKE_PROVIDER_FILE_ID, fakeStorage, json, renderWithClient, routeFetch, router } from '@/test/utils';
 import { CompanionProvider } from '@/components/companion/companion';
 import { MEMORY_CATEGORIES } from '@/lib/api/memory-vault';
 import { EditMemory, MemoryDetail, MemoryList, NewMemory } from './memories';
@@ -235,7 +235,7 @@ describe('Memory Vault', () => {
       'GET /memory-vault/tags': json(200, tagList),
       'POST /memory-vault/v1/media/upload-url': json(201, {
         mediaAssetId: 'a1',
-        upload: { url: 'https://upload.test/files', fields: { token: 't' } },
+        upload: { url: 'https://bucket.test/', fields: { key: 'staging/k', Policy: 'p' }, fileId: FAKE_PROVIDER_FILE_ID },
         expiresAt: '2030-01-01T00:00:00Z',
       }),
       'POST /memory-vault/v1/media/a1/complete': json(200, { id: 'a1', kind: 'PHOTO', status: 'READY' }),

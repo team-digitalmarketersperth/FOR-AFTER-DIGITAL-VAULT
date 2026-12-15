@@ -20,7 +20,7 @@ import { revisionOf } from './revision.js';
 // Sessions use MemoryStore so Redis is not needed. Fictional data only; the
 // test users are removed afterwards (cascade removes their recipients).
 // Phase 09: the media provider is the shared in-memory fake; a test "browser
-// upload" puts the file straight in. Real ImageKit runs only in the manual
+// upload" puts the file straight in. The real bucket runs only in the manual
 // local test (docs/media-storage.md).
 describe('Recipients (e2e, PostgreSQL)', () => {
   const storage = new FakeMediaStorage();

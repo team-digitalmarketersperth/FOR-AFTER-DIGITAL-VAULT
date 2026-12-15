@@ -53,7 +53,7 @@ const pendingRow = { ...safe, storageKey: KEY, message: { status: 'DRAFT' } };
 const ref = {
   id: 'a1',
   storageKey: KEY,
-  storageProvider: 'IMAGEKIT',
+  storageProvider: 'RAILWAY',
   providerFileId: 'file1',
   createdAt: new Date(),
 };
@@ -232,7 +232,7 @@ describe('CompleteMediaUploadDto', () => {
 });
 
 describe('MediaService.createUploadUrl', () => {
-  it('PHOTO: server-generated ImageKit path, TTL from config, PENDING row, safe response', async () => {
+  it('PHOTO: server-generated storage path, TTL from config, PENDING row, safe response', async () => {
     const { mediaAsset, storage, upload, service } = setup();
     const res = await service.createUploadUrl('owner-a', 'm1', {
       ...photo,
@@ -248,7 +248,7 @@ describe('MediaService.createUploadUrl', () => {
     );
     expect(data.storageKey).not.toContain('passwd');
     expect(data).not.toHaveProperty('status');
-    expect(data.storageProvider).toBeUndefined(); // the fake names no provider: DB default IMAGEKIT
+    expect(data.storageProvider).toBeUndefined(); // the fake names no provider: DB default RAILWAY
     expect(storage.createUpload).toHaveBeenCalledWith(
       data.storageKey,
       'image/jpeg',
@@ -279,7 +279,7 @@ describe('MediaService.createUploadUrl', () => {
     ['AUDIO + image MIME', { ...audio, mimeType: 'image/jpeg' }],
     ['VIDEO + audio MIME', { ...video, mimeType: 'audio/webm' }],
     ['PHOTO over 20 MB', { ...photo, sizeBytes: 20 * MB + 1 }],
-    // ImageKit Free plan limits (provider limits).
+    // Code-default upload limits.
     ['AUDIO over 25 MB', { ...audio, sizeBytes: 25 * MB + 1 }],
     ['VIDEO over 100 MB', { ...video, sizeBytes: 100 * MB + 1 }],
   ])('%s → 400 before any database or storage call', async (_, dto) => {
@@ -396,7 +396,7 @@ describe('MediaService paid-only media (Trial Step 4)', () => {
     t.features.mediaRefusal.mockResolvedValue(paidFeatureError());
     t.features.assertMedia.mockRejectedValue(paidFeatureError());
   };
-  const removedRow = { id: 'a1', storageKey: KEY, storageProvider: 'IMAGEKIT', providerFileId: null, createdAt: new Date(), status: 'PENDING_UPLOAD', deletedAt: new Date() };
+  const removedRow = { id: 'a1', storageKey: KEY, storageProvider: 'RAILWAY', providerFileId: null, createdAt: new Date(), status: 'PENDING_UPLOAD', deletedAt: new Date() };
 
   it('upload refused under the draft lock before the quota, the row and the signature', async () => {
     const t = setup();
@@ -426,7 +426,7 @@ describe('MediaService paid-only media (Trial Step 4)', () => {
   it('existing media stays viewable and deletable whatever the trial says (no check on access or delete)', async () => {
     const t = setup();
     refuse(t);
-    t.mediaAsset.findFirst.mockResolvedValue({ ...pendingRow, status: 'READY', providerFileId: 'file1', storageProvider: 'IMAGEKIT' });
+    t.mediaAsset.findFirst.mockResolvedValue({ ...pendingRow, status: 'READY', providerFileId: 'file1', storageProvider: 'RAILWAY' });
     await t.service.createAccessUrl('owner-a', 'm1', 'a1');
     t.mediaAsset.update.mockResolvedValue({ ...removedRow, status: 'READY', providerFileId: 'file1' });
     await t.service.remove('owner-a', 'm1', 'a1');
@@ -451,7 +451,7 @@ describe('MediaService.complete', () => {
     expect(mediaAsset.findFirst.mock.calls[0][0].where).toEqual(ownedAsset);
     expect(storage.verifyUpload).toHaveBeenCalledWith(KEY, 'file1');
     expect(storage.readStart).toHaveBeenCalledWith(
-      { storageKey: KEY, storageProvider: 'IMAGEKIT', providerFileId: 'file1' },
+      { storageKey: KEY, storageProvider: 'RAILWAY', providerFileId: 'file1' },
       16,
     );
     expect(message.updateMany.mock.calls[0][0].where).toEqual({
@@ -819,7 +819,7 @@ describe('MediaService.complete malware scan', () => {
     await t.service.complete('owner-a', 'm1', 'a1', 'file1');
     expect(t.scanner.scan).toHaveBeenCalledTimes(1);
     expect(t.storage.openRead).toHaveBeenCalledWith(
-      { storageKey: KEY, storageProvider: 'IMAGEKIT', providerFileId: 'file1' },
+      { storageKey: KEY, storageProvider: 'RAILWAY', providerFileId: 'file1' },
       expect.any(AbortSignal),
     );
     expect(t.mediaAsset.update.mock.calls[0][0].data.status).toBe('READY');

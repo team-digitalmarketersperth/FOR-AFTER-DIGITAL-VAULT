@@ -7,7 +7,7 @@ import { API, emailFromLog, newAccount, registerViaApi } from './helpers';
 // Dashboard "Needs your attention", local only, against the isolated
 // console-email API (the Trusted Contact invitation is printed, never sent)
 // started with STORAGE_LIMIT_BYTES=1000, so one synthetic 950-byte READY row
-// makes storage 95% full without touching ImageKit. Fictional data; the
+// makes storage 95% full without touching the bucket. Fictional data; the
 // Customer is deleted afterwards.
 const LOG = process.env.E2E_BACKEND_LOG;
 test.skip(

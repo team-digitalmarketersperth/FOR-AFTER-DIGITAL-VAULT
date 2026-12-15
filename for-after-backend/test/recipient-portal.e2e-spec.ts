@@ -127,7 +127,7 @@ describe('Recipient Portal (e2e, PostgreSQL + Redis)', () => {
     await release(id);
     return id;
   };
-  // upload auth → (fake) direct ImageKit upload → verified complete = READY
+  // upload auth → (fake) direct bucket upload → verified complete = READY
   const attachMedia = async (
     messageId: string,
     kind: 'PHOTO' | 'AUDIO' | 'VIDEO',

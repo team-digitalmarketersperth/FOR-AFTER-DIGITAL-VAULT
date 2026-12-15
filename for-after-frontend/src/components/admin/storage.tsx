@@ -353,7 +353,7 @@ export function StorageDetail({ reference }: { reference: string }) {
                   ['Removal', <DeletionBadge key="d" state={a.deletion} />],
                   ['Deleted', a.deletedAt ? formatDateTime(a.deletedAt) : a.uploadState === 'failed' ? 'Not deleted (failed records are removed by cleanup)' : '—'],
                   ['Removal recorded', a.storageDeletedAt ? formatDateTime(a.storageDeletedAt) : '—'],
-                  ['Storage', a.legacyStorage ? 'Legacy B2 (never removed automatically)' : a.storageProvider === 'RAILWAY' ? 'Railway bucket' : 'ImageKit'],
+                  ['Storage', a.legacyStorage ? `Retired provider ${a.storageProvider === 'B2' ? 'B2' : 'ImageKit'} (not served; never removed automatically)` : 'Railway bucket'],
                   ['Last updated', formatDateTime(a.updatedAt)],
                 ]}
               />

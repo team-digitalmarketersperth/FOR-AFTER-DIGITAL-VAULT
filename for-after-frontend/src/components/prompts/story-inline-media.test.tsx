@@ -48,7 +48,7 @@ const asset = (id: string, kind: string, name: string, status = 'READY') => ({
 });
 const memory = (id: string, title: string) => ({ id, title, category: 'TRAVEL', textContent: null, tags: [], createdAt: '', updatedAt: '' });
 const uploadUrl = (id: string) =>
-  json(201, { mediaAssetId: id, upload: { url: 'https://upload.test/files', fields: { token: 't' } }, expiresAt: '2030-01-01T00:00:00Z' });
+  json(201, { mediaAssetId: id, upload: { url: 'https://bucket.test/', fields: { key: 'staging/k', Policy: 'p' }, fileId: FAKE_PROVIDER_FILE_ID }, expiresAt: '2030-01-01T00:00:00Z' });
 
 type Routes = Parameters<typeof routeFetch>[0];
 const setup = (first: Prompt['response'] = null, extra: Routes = {}) =>

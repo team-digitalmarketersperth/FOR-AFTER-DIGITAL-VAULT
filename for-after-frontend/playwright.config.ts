@@ -8,8 +8,8 @@ import { defineConfig, devices } from '@playwright/test';
 // vault.setup). Wait a minute or two between runs.
 //
 // vault, portals and people specs upload a few tiny synthetic files to the
-// development ImageKit account (the backend's "complete" step checks the real
-// file); e2e/imagekit.ts deletes exactly those files after each test.
+// local API's private media bucket (the backend's "complete" step checks the
+// real file); e2e/media-files.ts deletes exactly those objects after each test.
 // Never point E2E at a deployed app or API (e.g. the hosted demo): local only.
 const APP = process.env.E2E_BASE_URL ?? 'http://localhost:3000';
 for (const url of [APP, process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000']) {
