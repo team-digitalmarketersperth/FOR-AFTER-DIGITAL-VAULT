@@ -52,6 +52,12 @@ describe('RailwayMediaStorage', () => {
     expect(() => new RailwayMediaStorage(new ConfigService({}))).toThrow(/MEDIA_BUCKET_ENDPOINT/);
   });
 
+  it('refuses a region label instead of a region code', () => {
+    const settings = { MEDIA_BUCKET_ENDPOINT: 'https://bucket.test', MEDIA_BUCKET_NAME: 'media-x', MEDIA_BUCKET_ACCESS_KEY_ID: 'id', MEDIA_BUCKET_SECRET_ACCESS_KEY: 'secret' };
+    expect(() => new RailwayMediaStorage(new ConfigService({ ...settings, MEDIA_BUCKET_REGION: 'EU West (Amsterdam, Netherlands)' }))).toThrow(/region code/);
+    expect(() => new RailwayMediaStorage(new ConfigService({ ...settings, MEDIA_BUCKET_REGION: 'auto' }))).not.toThrow();
+  });
+
   it('upload: a presigned POST to the staging key only, capped and typed; complete gets a fixed id', async () => {
     const { storage } = setup();
     const target = await storage.createUpload(KEY, 'image/jpeg', 1234, 600);

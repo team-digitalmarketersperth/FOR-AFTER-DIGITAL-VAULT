@@ -1,6 +1,6 @@
 import { API, newAccount, registerViaApi } from './helpers';
 import { adminSignIn, db, trustedContactSignIn } from './death-helpers';
-import { expect, isBucketUpload, stagedKey, test } from './media-files';
+import { expect, issuedKey, test } from './media-files';
 
 // Phase 19A, local only: a Trusted Contact reports and uploads a synthetic PDF;
 // an admin sees it and opens it through a short-lived signed URL; nothing is
@@ -38,10 +38,8 @@ test('evidence: Trusted Contact uploads a PDF, admin views it securely, nothing 
     // Trusted Contact: report, then add supporting evidence. Its own browser
     // context, so its uploads are handed to the cleanup fixture explicitly.
     const tc = await trustedContactSignIn(browser, contactEmail);
-    tc.on('request', (req) => {
-      const key = isBucketUpload(req.url(), req.method()) ? stagedKey(req) : null;
-      if (key) bucketFiles.add(key);
-    });
+    const tracked: Promise<void>[] = [];
+    tc.on('response', (res) => void tracked.push(issuedKey(res).then((key) => void (key && bucketFiles.add(key)))));
     await tc.getByRole('link', { name: new RegExp(customer.firstName) }).click();
     await tc.getByRole('link', { name: 'Submit a death report' }).click();
     await tc.getByRole('checkbox').check();
@@ -54,6 +52,7 @@ test('evidence: Trusted Contact uploads a PDF, admin views it securely, nothing 
     await expect(tc.getByText("Evidence uploaded. It's ready for review.")).toBeVisible({ timeout: 60_000 });
     await expect(tc.getByText(/PDF · 1 KB/)).toBeVisible();
     await expect(tc.getByText(/verified/i)).toHaveCount(0);
+    await Promise.all(tracked);
 
     // Evidence changed nothing else: the Customer is still active, the case still open.
     expect((await customerContext.request.get(`${API}/auth/me`)).status()).toBe(200);

@@ -1,15 +1,16 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { parseEnv } from 'node:util';
-import { test as base, type Request } from '@playwright/test';
+import { test as base, type Response } from '@playwright/test';
 
 export { expect } from '@playwright/test';
 
 // The local API stores media in its private Railway bucket (ImageKit and B2 are retired), so every test that uploads
-// leaves synthetic objects there. This fixture records the staged key of each upload made by the current test (the
-// presigned POST's `key` field) and deletes exactly those objects afterwards: the staged object and the final one
-// the API copied it to. It never lists or enumerates the bucket. For uploads made with page.request (no browser
-// event), pass the upload target to `bucketFiles.track(target.upload)`.
+// leaves synthetic objects there. This fixture records the staged key of each upload the current test was issued
+// (the `upload.fields.key` of every `.../upload-url` response the browser receives; Chromium does not expose file
+// upload bodies, so the POST itself cannot be read) and deletes exactly those objects afterwards: the staged object
+// and the final one the API copied it to. It never lists or enumerates the bucket. For uploads made with
+// page.request (no browser event), pass the upload target to `bucketFiles.track(target.upload)`.
 
 const BACKEND = '../for-after-backend';
 const STAGING = 'staging/';
@@ -40,12 +41,12 @@ export function isBucketUpload(url: string, method = 'POST') {
   }
 }
 
-/** The `key` field of a presigned POST (fields precede the file part). */
-export function stagedKey(request: Request): string | null {
-  const body = request.postDataBuffer();
-  if (!body) return null;
-  const head = body.subarray(0, 64 * 1024).toString('latin1');
-  return head.match(/name="key"\r\n\r\n([^\r\n]+)/)?.[1] ?? null;
+/** The staged key an API `.../upload-url` response issued, if this is one. */
+export async function issuedKey(response: Response): Promise<string | null> {
+  if (response.request().method() !== 'POST' || !/\/upload-url$/.test(new URL(response.url()).pathname) || !response.ok()) return null;
+  const body = (await response.json().catch(() => null)) as { upload?: { fields?: { key?: unknown } } } | null;
+  const key = body?.upload?.fields?.key;
+  return typeof key === 'string' && key.startsWith(STAGING) ? key : null;
 }
 
 /** Deletes these keys (staged and final); returns the keys that could not be deleted. A missing object counts as deleted. */
@@ -97,14 +98,12 @@ export const test = base.extend<{ bucketFiles: Tracker }>({
     async ({ context }, use, testInfo) => {
       const keys = new Set<string>() as Tracker;
       keys.track = (upload) => void (upload.fields.key && keys.add(upload.fields.key));
-      const record = (req: Request) => {
-        if (!isBucketUpload(req.url(), req.method())) return;
-        const key = stagedKey(req);
-        if (key) keys.add(key);
-      };
-      context.on('request', record);
+      const pending: Promise<void>[] = [];
+      const record = (res: Response) => void pending.push(issuedKey(res).then((key) => void (key && keys.add(key))));
+      context.on('response', record);
       await use(keys);
-      context.off('request', record);
+      context.off('response', record);
+      await Promise.all(pending);
 
       // Runs after a failed test too. A cleanup failure is reported, and fails an
       // otherwise passing test, without replacing the test's own error.
