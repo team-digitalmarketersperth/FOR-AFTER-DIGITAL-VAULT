@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -198,6 +200,21 @@ describe('AuthService', () => {
     });
     expect(user.id).toBe('u1');
     expect(user).not.toHaveProperty('passwordHash');
+  });
+
+  // Step 3 sign-in 500s: argon2's native allocation failed under memory exhaustion and rejected with a bare Error
+  // (no JS stack), logged only as "unhandled_exception Error (code: UNKNOWN)". Reproduced for real here: a stored
+  // hash whose memory parameter (~4 TiB) can never be allocated makes argon2 fail natively in the same way.
+  it('answers a native argon2 allocation failure with a named log line and 503, not an anonymous 500', async () => {
+    const user = await storedUser();
+    user.passwordHash = user.passwordHash.replace(/m=\d+/, 'm=4294967295');
+    const errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const { auth } = serviceWith(user);
+    const err = await auth.validateLogin({ email: 'lisa@example.com', password: PASSWORD }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(errors).toHaveBeenCalledWith('password_hashing_failed (argon2: Memory allocation error)');
+    expect(JSON.stringify(errors.mock.calls)).not.toContain(PASSWORD);
+    errors.mockRestore();
   });
 
   it('gives the same 401 for a wrong password and an unknown email', async () => {
