@@ -28,6 +28,14 @@
 // Restore drill env: RESTORE_DATABASE_URL (localhost, database name must end in _restore_drill) and RESTORE_MEDIA_DIR
 // (restored objects are written there at their bucket paths). RESTORE_MANIFEST (optional): a retained manifest name
 // (manifests/<stamp>.json.enc) instead of the latest.
+//
+//   node scripts/ops/vault-backup.mjs restore        latest (or RESTORE_MANIFEST) backup -> a NEW hosted database + bucket
+//
+// Restore env: RESTORE_TARGET_DATABASE_URL (any host; its public schema must have no tables: nothing is dropped or
+// overwritten), RESTORE_CONFIRM (the target typed back as host:port/database), and one media target:
+// RESTORE_TARGET_S3_{ENDPOINT,BUCKET,REGION,ACCESS_KEY_ID,SECRET_ACCESS_KEY} (must be empty; objects are written with
+// If-None-Match) or RESTORE_TARGET_MEDIA_DIR (absent or empty). Refused when the target is the live source (DATABASE_URL,
+// MEDIA_BUCKET_*) or the backup bucket. The dump is applied in one transaction, so a failure leaves the target empty.
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
@@ -246,6 +254,15 @@ async function prune(dest, k) {
   if (pruned.length) console.log(`[backup] retention: ${pruned.length} manifests pruned, ${all.length - pruned.length} kept`);
 }
 
+// The chosen manifest and its dump, digest-checked.
+async function loadBackup(dest, k) {
+  const latest = env.RESTORE_MANIFEST || ((await dest.list('manifests')).sort().at(-1) ?? fail('no backup manifest at the destination'));
+  const manifest = JSON.parse(decrypt(await dest.get(latest), k));
+  const dump = decrypt(await dest.get(manifest.dump.name), k);
+  if (sha256(dump) !== manifest.dump.sha256) fail('dump digest does not match the manifest');
+  return { latest, manifest, dump };
+}
+
 async function restoreDrill() {
   const k = key();
   const dest = destination();
@@ -254,10 +271,7 @@ async function restoreDrill() {
     fail('RESTORE_DATABASE_URL must be a localhost database whose name ends in _restore_drill');
   }
   const mediaDir = need('RESTORE_MEDIA_DIR');
-  const latest = env.RESTORE_MANIFEST || ((await dest.list('manifests')).sort().at(-1) ?? fail('no backup manifest at the destination'));
-  const manifest = JSON.parse(decrypt(await dest.get(latest), k));
-  const dump = decrypt(await dest.get(manifest.dump.name), k);
-  if (sha256(dump) !== manifest.dump.sha256) fail('dump digest does not match the manifest');
+  const { latest, manifest, dump } = await loadBackup(dest, k);
 
   // A disposable target: recreated from scratch every drill.
   const name = target.pathname.slice(1);
@@ -279,7 +293,21 @@ async function restoreDrill() {
     dropDir(work);
   }
 
-  const db = new pg.Client({ connectionString: target.toString() });
+  rmSync(mediaDir, { recursive: true, force: true });
+  mkdirSync(mediaDir, { recursive: true });
+  await verifyRestored('restore-drill', target.toString(), latest, manifest, dest, k, dirWriter(mediaDir));
+}
+
+// Writes restored objects at their bucket paths, so the folder can be uploaded to a new bucket as is.
+const dirWriter = (root) => async (Key, bytes) => {
+  const file = join(root, ...Key.split('/'));
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, bytes);
+};
+
+/** Row counts of every table against the manifest, then every live bucket media row's object, checked and written. */
+async function verifyRestored(label, targetUrl, latest, manifest, dest, k, writeObject) {
+  const db = new pg.Client({ connectionString: targetUrl });
   await db.connect();
   const problems = [];
   const restoredTables = (await db.query(tablesSql)).rows.map((r) => r.t);
@@ -290,8 +318,6 @@ async function restoreDrill() {
   }
   const refs = (await db.query(refsSql)).rows.filter((r) => r.provider === 'RAILWAY');
   await db.end();
-  rmSync(mediaDir, { recursive: true, force: true });
-  mkdirSync(mediaDir, { recursive: true });
   const byKey = new Map(manifest.objects.map((o) => [o.key, o]));
   let served = 0;
   for (const r of refs) {
@@ -301,20 +327,70 @@ async function restoreDrill() {
       continue;
     }
     const bytes = decrypt(await dest.get(o.name), k);
-    if (bytes.length !== Number(r.size) || !o.sha256 || sha256(bytes) !== o.sha256) problems.push(`a restored ${r.table} object does not match its row`);
-    // At its bucket path, so the folder can be uploaded to a new bucket as is.
-    const file = join(mediaDir, ...objectKey(r.key).split('/'));
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, bytes);
+    if (bytes.length !== Number(r.size) || !o.sha256 || sha256(bytes) !== o.sha256) {
+      problems.push(`a restored ${r.table} object does not match its row`);
+      continue;
+    }
+    await writeObject(objectKey(r.key), bytes);
     served++;
   }
   const summary = `${Object.keys(manifest.counts).length} tables (all row counts match), ${refs.length} live bucket media rows, ${served} objects restored with matching SHA-256; coverage ${manifest.coverage ?? 'unknown'}, not in this backup ${JSON.stringify(manifest.notCovered)}`;
   if (problems.length) fail(`${summary}\n  ${problems.join('\n  ')}`);
-  console.log(`[restore-drill] OK from ${latest}: ${summary}`);
+  console.log(`[${label}] OK from ${latest}: ${summary}`);
 }
 
-const commands = { backup, 'restore-drill': restoreDrill };
-const run = commands[process.argv[2]] ?? (() => fail('usage: vault-backup.mjs backup | restore-drill'));
+const dbIdentity = (url) => {
+  const u = new URL(url);
+  return `${u.hostname.replace(/^\[|\]$/g, '')}:${u.port || '5432'}/${decodeURIComponent(u.pathname.slice(1))}`;
+};
+const bucketIdentity = (endpoint, bucket) => (env[endpoint] && env[bucket] ? `${new URL(env[endpoint]).host}/${env[bucket]}` : null);
+
+/**
+ * Disaster recovery into NEW, EMPTY hosted resources. Every check runs before anything is written: the target is
+ * typed back, is not the live source or the backup, has no tables, and the media target holds no objects.
+ */
+async function restore() {
+  const k = key();
+  const dest = destination();
+  const targetUrl = need('RESTORE_TARGET_DATABASE_URL');
+  const target = dbIdentity(targetUrl);
+  if (need('RESTORE_CONFIRM') !== target) fail(`RESTORE_CONFIRM must be the target typed back as host:port/database (${target})`);
+  if (env.DATABASE_URL && dbIdentity(env.DATABASE_URL) === target) fail('the restore target is the live source database (DATABASE_URL)');
+  const s3Target = env.RESTORE_TARGET_S3_ENDPOINT ? bucketIdentity('RESTORE_TARGET_S3_ENDPOINT', 'RESTORE_TARGET_S3_BUCKET') : null;
+  const dirTarget = env.RESTORE_TARGET_MEDIA_DIR;
+  if (!s3Target === !dirTarget) fail('set exactly one media target: RESTORE_TARGET_S3_* or RESTORE_TARGET_MEDIA_DIR');
+  if (s3Target && [bucketIdentity('MEDIA_BUCKET_ENDPOINT', 'MEDIA_BUCKET_NAME'), bucketIdentity('BACKUP_S3_ENDPOINT', 'BACKUP_S3_BUCKET')].includes(s3Target)) fail('the media target is the live media bucket or the backup bucket');
+  let writeObject;
+  if (s3Target) {
+    const c = s3('RESTORE_TARGET_S3');
+    const Bucket = need('RESTORE_TARGET_S3_BUCKET');
+    if ((await c.send(new ListObjectsV2Command({ Bucket, MaxKeys: 1 }))).KeyCount) fail('the media target bucket is not empty');
+    // If-None-Match: an object that appeared meanwhile is never overwritten (412 fails the restore).
+    writeObject = (Key, Body) => c.send(new PutObjectCommand({ Bucket, Key, Body, IfNoneMatch: '*' }));
+  } else {
+    if (existsSync(dirTarget) && readdirSync(dirTarget).length) fail('RESTORE_TARGET_MEDIA_DIR is not empty');
+    writeObject = dirWriter(dirTarget);
+  }
+  const db = new pg.Client({ connectionString: targetUrl });
+  await db.connect();
+  const [{ n }] = (await db.query(`SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public'`)).rows;
+  await db.end();
+  if (n) fail(`the target database is not empty (${n} tables in public): nothing was changed`);
+
+  const { latest, manifest, dump } = await loadBackup(dest, k);
+  const work = privateDir('vault-restore-');
+  const dumpFile = join(work, 'db.dump');
+  try {
+    writeFileSync(dumpFile, dump, { mode: 0o600 });
+    await pgTool('pg_restore', ['--no-owner', '--no-acl', '--exit-on-error', '--single-transaction', '--dbname', decodeURIComponent(new URL(targetUrl).pathname.slice(1)), dumpFile], targetUrl);
+  } finally {
+    dropDir(work);
+  }
+  await verifyRestored('restore', targetUrl, latest, manifest, dest, k, writeObject);
+}
+
+const commands = { backup, 'restore-drill': restoreDrill, restore };
+const run = commands[process.argv[2]] ?? (() => fail('usage: vault-backup.mjs backup | restore-drill | restore'));
 // GCM refuses a tampered file or a wrong key here too; only the error class and message are shown (no data).
 await run().catch((e) => {
   console.error(`[backup] FAILED: ${e.name === 'Error' ? '' : `${e.name}: `}${e.message}`);
