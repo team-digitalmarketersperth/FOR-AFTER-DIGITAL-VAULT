@@ -65,6 +65,7 @@ export const AUDIT_EVENT_LABEL: Record<AuditEventType, string> = {
   DEAD_LETTER_RETRY_REQUESTED: 'Dead-lettered job retried',
   IP_BLOCK_CREATED: 'Temporary IP block created',
   IP_BLOCK_REVOKED: 'Temporary IP block revoked',
+  BACKUP_COMPLETED: 'Backup completed',
 };
 
 export const AUDIT_ACTOR_LABEL: Record<AuditActorType, string> = {

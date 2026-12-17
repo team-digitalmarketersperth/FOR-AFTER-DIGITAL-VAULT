@@ -297,6 +297,7 @@ export const AUDIT_EVENT_TYPES = [
   'DEAD_LETTER_RETRY_REQUESTED',
   'IP_BLOCK_CREATED',
   'IP_BLOCK_REVOKED',
+  'BACKUP_COMPLETED',
 ] as const;
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
 // CUSTOMER: a Customer acting on their own account (Step 22, PASSWORD_CHANGED).

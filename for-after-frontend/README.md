@@ -46,6 +46,7 @@ npm run dev                                          # http://localhost:3000
 
 | Variable | Default | Notes |
 |---|---|---|
+| `CSP_MEDIA_ORIGINS` | unset | **Build time, production builds only.** Comma-separated https origins of the media bucket (presigned URLs are virtual-hosted: `https://<bucket>.<endpoint host>`). Unset blocks every upload and playback under the CSP, including local production builds used by e2e |
 | `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:4000/api/v1` | Read only in `src/lib/env.ts`; every request is built from it |
 | `NEXT_PUBLIC_APP_ENV` | `development` | `/dev-login` exists only when this is `development` **and** the app is not a production build |
 

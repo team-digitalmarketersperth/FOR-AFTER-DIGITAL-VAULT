@@ -12,9 +12,34 @@ const revision = (() => {
   }
 })();
 
-// Conservative headers only. A Content-Security-Policy is deferred until the
-// staging domains are known (it must allow api.forafter.com.au and the media bucket);
-// an untested CSP would silently break API calls. The API has its own Helmet.
+// Step 3 CSP, production builds only (`next dev` needs eval for HMR). The API is same-origin through the /api/v1
+// proxy; the browser also talks to the media bucket directly (presigned POST uploads, signed playback URLs), whose
+// exact virtual-hosted origin differs per environment: CSP_MEDIA_ORIGINS, read at build time (comma-separated https
+// origins). Scripts keep 'unsafe-inline': the App Router's inline bootstrap needs it unless every page renders
+// dynamically with a per-request nonce. shortcut: no nonce; move to nonces if an XSS sink ever appears.
+const mediaOrigins = (process.env.CSP_MEDIA_ORIGINS ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => /^https:\/\/[a-z0-9.-]+$/i.test(s));
+const csp = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  `img-src 'self' data: blob: ${mediaOrigins.join(' ')}`,
+  `media-src 'self' blob: ${mediaOrigins.join(' ')}`,
+  `connect-src 'self' ${mediaOrigins.join(' ')}`,
+  "font-src 'self' data:",
+  "frame-src 'self'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+].map((d) => d.trim()).join('; ');
+if (process.env.NODE_ENV === 'production' && !mediaOrigins.length) {
+  console.warn('CSP_MEDIA_ORIGINS is empty: this build blocks every media upload and playback (set the bucket origin).');
+}
+
+// The API has its own Helmet.
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   // Staging on two *.up.railway.app hosts: that suffix is a public suffix, so
@@ -36,6 +61,7 @@ const nextConfig: NextConfig = {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           ...(revision ? [{ key: 'X-Revision', value: revision }] : []),
+          ...(process.env.NODE_ENV === 'production' ? [{ key: 'Content-Security-Policy', value: csp }] : []),
         ],
       },
       {
