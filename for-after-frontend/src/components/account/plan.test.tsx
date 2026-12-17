@@ -271,6 +271,15 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     vi.unstubAllGlobals();
   });
 
+  it('a plan chosen on the website preselects its interval and marks its card; checkout still needs the click', async () => {
+    const { called } = routes(status({ state: 'trial_expired', trialEligible: false, trial: { startedAt: T, endsAt: END } }), {});
+    renderWithClient(<ChoosePlanPage intent={{ tier: 'COMPLETE', interval: 'annual' }} />);
+    const complete = await waitFor(() => card('For After Complete'));
+    expect(within(complete).getByRole('radio', { name: 'Annual' })).toBeChecked();
+    expect(within(complete).getByText('The plan you chose on our website.')).toBeInTheDocument();
+    expect(called('POST', '/billing/checkout')).toHaveLength(0);
+  });
+
   it('a 409 from checkout (subscription found before its webhook) re-reads the plan: the purchase controls give way to the subscribed view', async () => {
     let refused = false;
     const before = status({ state: 'trial_expired', trialEligible: false, trial: { startedAt: T, endsAt: END } });

@@ -755,7 +755,7 @@ function PlanActions({ b }: { b: BillingStatus }) {
 }
 
 /** /settings/plan/choose: the app's one authenticated Checkout entry, offering only what Stripe is configured to sell. */
-export function ChoosePlanPage() {
+export function ChoosePlanPage({ intent }: { intent?: CheckoutOption | null }) {
   const query = useBilling(false);
   return (
     <>
@@ -768,7 +768,7 @@ export function ChoosePlanPage() {
       <QueryView query={query} loadingLabel="Loading plans">
         {(b) => (
           <div className="grid max-w-5xl gap-8">
-            <ChooseBody b={b} />
+            <ChooseBody b={b} intent={intent ?? null} />
           </div>
         )}
       </QueryView>
@@ -776,7 +776,7 @@ export function ChoosePlanPage() {
   );
 }
 
-function ChooseBody({ b }: { b: BillingStatus }) {
+function ChooseBody({ b, intent }: { b: BillingStatus; intent: CheckoutOption | null }) {
   const checkout = useBillingRedirect("checkout");
   const { options, holds, tiers, cantBuy } = purchase(b);
   const url = b.enabled ? plansUrl() : null;
@@ -818,12 +818,23 @@ function ChooseBody({ b }: { b: BillingStatus }) {
         {tiers.map((tier) => (
           <li
             key={tier}
-            className="grid content-start gap-4 rounded-xl border border-border bg-surface p-6"
+            className={cn(
+              "grid content-start gap-4 rounded-xl border bg-surface p-6",
+              intent?.tier === tier ? "border-primary ring-1 ring-primary" : "border-border",
+            )}
           >
             <h2 className="font-heading text-[26px] leading-tight">
               {TIER_LABEL[tier]}
             </h2>
-            <TierCheckout tier={tier} options={options} checkout={checkout} />
+            {intent?.tier === tier && (
+              <p className="text-[15px] text-foreground-secondary">The plan you chose on our website.</p>
+            )}
+            <TierCheckout
+              tier={tier}
+              options={options}
+              checkout={checkout}
+              initial={intent?.tier === tier ? intent.interval : undefined}
+            />
           </li>
         ))}
       </ul>
@@ -848,15 +859,17 @@ function TierCheckout({
   tier,
   options,
   checkout,
+  initial,
 }: {
   tier: PaidTier;
   options: CheckoutOption[];
   checkout: ReturnType<typeof useBillingRedirect>;
+  initial?: PlanKey;
 }) {
   const offered = INTERVALS.filter((i) =>
     options.some((o) => o.tier === tier && o.interval === i),
   );
-  const [picked, setPicked] = useState<PlanKey | null>(offered[0] ?? null);
+  const [picked, setPicked] = useState<PlanKey | null>(initial && offered.includes(initial) ? initial : (offered[0] ?? null));
   const once = useOnce();
   const name = useId();
   const chosen = picked && offered.includes(picked) ? picked : offered[0]!;
