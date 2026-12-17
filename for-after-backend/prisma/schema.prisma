@@ -223,6 +223,8 @@ enum AuditEventType {
   // Temporary IP blocks: the block id, masked network and duration only; the exact address stays on IpBlock.
   IP_BLOCK_CREATED
   IP_BLOCK_REVOKED
+  // Step 3: scripts/ops/vault-backup.mjs after a complete backup (manifest stamp only); BackupFreshnessCheck reads it.
+  BACKUP_COMPLETED
 }
 
 // Admin actors (Step 16), the Customer acting on their own account (Step 22)

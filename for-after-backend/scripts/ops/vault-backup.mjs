@@ -220,6 +220,18 @@ async function backup() {
     dropDir(work);
   }
   await prune(dest, k);
+  // Step 3: the worker's BackupFreshnessCheck alerts when the newest of these rows is too old, so a run that never
+  // starts is caught as well as one that fails. Written last: a run that fails before this point records nothing.
+  const rec = new pg.Client({ connectionString: need('DATABASE_URL') });
+  await rec.connect();
+  try {
+    await rec.query(
+      `INSERT INTO "AuditLog" (id, "eventType", "actorType", "subjectType", metadata) VALUES (gen_random_uuid(), 'BACKUP_COMPLETED', 'SYSTEM', 'Backup', $1)`,
+      [JSON.stringify({ manifest: stamp, coverage: manifest.coverage, objects: manifest.objects.length })],
+    );
+  } finally {
+    await rec.end().catch(() => {});
+  }
   if (env.BACKUP_HEARTBEAT_URL) {
     const res = await fetch(env.BACKUP_HEARTBEAT_URL).catch(() => null);
     if (!res?.ok) fail('backup complete, but the heartbeat monitor was not reached'); // the URL itself is not printed

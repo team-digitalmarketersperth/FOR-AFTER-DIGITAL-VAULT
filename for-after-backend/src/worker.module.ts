@@ -9,6 +9,7 @@ import { DeadLetterModule } from './dead-letters/dead-letter.service.js';
 import { DeathVerificationQueueModule } from './death-verification/death-verification.module.js';
 import { DeathVerificationProcessor } from './death-verification/death-verification.processor.js';
 import { CredentialExpiryCheck } from './email/credential-expiry.js';
+import { BackupFreshnessCheck } from './ops/backup-freshness.js';
 import { EmailModule } from './email/email.module.js';
 import { MessageReleaseReconciler } from './message-release/message-release-reconciler.service.js';
 import { MessageReleaseModule } from './message-release/message-release.module.js';
@@ -41,6 +42,7 @@ import { BillingNoticeProcessor } from './billing-notices/billing-notice.process
     ReleaseNotificationProcessor,
     BillingNoticeProcessor,
     CredentialExpiryCheck,
+    BackupFreshnessCheck,
     DeathVerificationProcessor,
     AnnouncementTestQueue,
     AnnouncementTestProcessor,
