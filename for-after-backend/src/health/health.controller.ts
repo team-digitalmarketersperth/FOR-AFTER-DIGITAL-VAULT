@@ -16,6 +16,11 @@ export class HealthController {
   }
 
   /** Step 3 deploy provenance: which commit this process was built from (null outside a git-archive deploy). */
+  @Get('ready')
+  checkReady() {
+    return this.healthService.checkReady();
+  }
+
   @Get('version')
   version() {
     return { revision: REVISION };

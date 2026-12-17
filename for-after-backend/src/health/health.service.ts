@@ -28,6 +28,12 @@ export class HealthService {
     }
   }
 
+  /** Deploy readiness: the API serves nothing useful without both stores, so either failing is 503. */
+  async checkReady(): Promise<{ status: 'ok'; database: 'connected'; redis: 'connected' }> {
+    await Promise.all([this.checkDatabase(), this.checkRedis()]);
+    return { status: 'ok', database: 'connected', redis: 'connected' };
+  }
+
   async checkDatabase(): Promise<{ status: 'ok'; database: 'connected' }> {
     try {
       await this.prisma.$queryRaw`SELECT 1`;
