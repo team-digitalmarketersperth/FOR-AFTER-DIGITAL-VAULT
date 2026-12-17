@@ -330,6 +330,8 @@ describe('Trusted Contact maximum + email invitations (e2e)', () => {
           relationship: null,
           hasPreservedContent: true,
           deathVerificationStatus: null,
+          // The paging cursor since 0f5064d (accounts list pages by namedAt, id).
+          namedAt: expect.any(String),
         },
       ]);
       expect(JSON.stringify(accounts)).not.toContain('Secret');
