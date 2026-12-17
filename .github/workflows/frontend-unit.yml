@@ -1,0 +1,36 @@
+# Frontend typecheck, lint and unit tests on the exact pushed commit. No secrets: the suites fake the API.
+name: frontend-unit
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/frontend-unit.yml
+      - for-after-frontend/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-unit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: for-after-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: for-after-frontend/package-lock.json
+      # Same npm as the backend job: the lockfiles are written by npm 11.
+      - run: npm install -g npm@11.20.0 && npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
