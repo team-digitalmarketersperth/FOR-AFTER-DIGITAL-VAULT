@@ -904,6 +904,30 @@ describe('MediaService.complete malware scan', () => {
     }
   });
 
+  it('deleted while the scan runs: a late CLEAN answer → 409, never READY, nothing else written', async () => {
+    const t = setup();
+    let answer!: (v: 'CLEAN') => void;
+    let scanning!: () => void;
+    const inScan = new Promise<void>((r) => (scanning = r));
+    t.scanner.scan.mockImplementation(() => {
+      scanning();
+      return new Promise((r) => (answer = r));
+    });
+    // The owner's delete lands during the scan: the guarded READY write no longer matches the row.
+    t.mediaAsset.update.mockRejectedValue(noMatch());
+    const completing = t.service.complete('owner-a', 'm1', 'a1', 'file1');
+    await inScan;
+    expect(t.mediaAsset.update).not.toHaveBeenCalled();
+    answer('CLEAN');
+    await expect(completing).rejects.toThrow(NOT_READY);
+    expect(t.mediaAsset.update).toHaveBeenCalledTimes(1);
+    expect(t.mediaAsset.update.mock.calls[0][0]).toMatchObject({
+      where: { id: 'a1', deletedAt: null, status: 'PENDING_UPLOAD' },
+      data: { status: 'READY' },
+    });
+    expect(t.cleanup.purge).not.toHaveBeenCalled();
+  });
+
   it('a stream larger than the verified size is cut off → 503', async () => {
     const t = setup();
     // Provider said 100 kB; the download keeps going.
