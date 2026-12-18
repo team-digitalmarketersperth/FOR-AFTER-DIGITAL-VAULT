@@ -42,7 +42,10 @@ const storedUser = async (
   ...over,
   twoFactorEnabled: false,
   createdAt: new Date(),
-  passwordHash: await argon2.hash(PASSWORD, { type: argon2.argon2id }),
+  // Fixture only: verify follows the hash's own parameters, so a cheap stored hash keeps the ~90-attempt limit tests
+  // off the 20 s budget under a loaded parallel run (production cost made one time out at 20 s locally). Product hashing
+  // is unchanged; the register/reset tests below still verify hashes the service itself produced.
+  passwordHash: await argon2.hash(PASSWORD, { type: argon2.argon2id, memoryCost: 1024, timeCost: 1 }),
 });
 
 // Phase 04 token side: covered by auth-tokens.service.spec and the e2e suite.
