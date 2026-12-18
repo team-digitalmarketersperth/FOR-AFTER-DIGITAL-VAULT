@@ -9,19 +9,43 @@ export { expect } from '@playwright/test';
 // itself cannot be read) and deletes exactly those objects afterwards: the staged object and the final one the API
 // copied it to. It never lists or enumerates the bucket. For uploads made with page.request (no browser event), pass
 // the upload target to `bucketFiles.track(target.upload)`.
-//
+
 // Which bucket is explicit: E2E_MEDIA_BUCKET_{ENDPOINT,NAME,REGION,ACCESS_KEY_ID,SECRET_ACCESS_KEY}, the same values
 // given to the API under test (a disposable test bucket). Never read from the backend .env: that bucket may be shared
 // with a hosted environment, and deletes aimed at the wrong bucket "succeed" without removing anything.
 
 const BACKEND = '../for-after-backend';
+// The hosted demo's bucket(s), from the one e2e isolation gate (never duplicated here).
+const { DEMO_BUCKETS } = createRequire(`${process.cwd()}/${BACKEND}/scripts/e2e/isolation.cjs`)('./isolation.cjs') as {
+  DEMO_BUCKETS: Set<string>;
+};
 const STAGING = 'staging/';
 const BUCKET_VARS = ['ENDPOINT', 'NAME', 'REGION', 'ACCESS_KEY_ID', 'SECRET_ACCESS_KEY'] as const;
 
-/** The test bucket's settings, or null when not all are set. Read only, never printed. */
+/**
+ * The test bucket's settings, or null when not all are set. Read only, never printed.
+ *
+ * Fail closed: if any bucket variable is missing or resolves to the demo bucket,
+ * the fixture aborts before any mutation, preventing accidental writes to shared/demo storage.
+ */
 function testBucket() {
   const v = Object.fromEntries(BUCKET_VARS.map((k) => [k, process.env[`E2E_MEDIA_BUCKET_${k}`]?.trim() ?? '']));
-  return BUCKET_VARS.every((k) => v[k]) ? (v as Record<(typeof BUCKET_VARS)[number], string>) : null;
+
+  // Check that all bucket variables are explicitly set
+  if (!BUCKET_VARS.every((k) => v[k])) {
+    return null;
+  }
+
+  const bucketName = v.NAME;
+
+  // Fail closed: reject if bucket resolves to the known demo bucket
+  if (DEMO_BUCKETS.has(bucketName)) {
+    console.error(`STORAGE ISOLATION FAILURE: E2E_MEDIA_BUCKET_NAME resolves to demo bucket "${bucketName}". ` +
+      'Set E2E_MEDIA_BUCKET_* to an explicitly isolated test bucket, not the shared demo bucket.');
+    return null;
+  }
+
+  return v as Record<(typeof BUCKET_VARS)[number], string>;
 }
 
 const bucketHost = () => {
@@ -55,11 +79,16 @@ export async function issuedKey(response: Response): Promise<string | null> {
 /**
  * Deletes these keys (staged and final) from the test bucket, then checks each is gone; returns the keys not
  * confirmed deleted. A missing object counts as deleted. Without the test bucket settings nothing is deleted.
+ *
+ * Fail closed: if testBucket() returns null (missing settings or demo bucket), no deletion occurs.
  */
 export async function deleteBucketObjects(stagedKeys: string[]) {
   if (!stagedKeys.length) return [];
   const bucket = testBucket();
-  if (!bucket) return stagedKeys;
+  if (!bucket) {
+    // Isolation failure: nothing deleted to prevent accidental writes to wrong bucket
+    return stagedKeys;
+  }
   const { S3Client, DeleteObjectCommand, HeadObjectCommand } = createRequire(`${process.cwd()}/${BACKEND}/package.json`)('@aws-sdk/client-s3');
   const s3 = new S3Client({
     endpoint: bucket.ENDPOINT,
@@ -120,9 +149,11 @@ export const test = base.extend<{ bucketFiles: Tracker }>({
 
       // Runs after a failed test too. A cleanup failure is reported, and fails an
       // otherwise passing test, without replacing the test's own error.
+      // Isolation is already enforced by testBucket() above - if bucket is null/missing,
+      // deleteBucketObjects returns stagedKeys (failure) without attempting deletion.
       const failed = await deleteBucketObjects([...keys]);
       if (!failed.length) return;
-      const why = testBucket() ? 'not confirmed deleted' : 'not deleted: set E2E_MEDIA_BUCKET_* to the test bucket';
+      const why = testBucket() ? 'not confirmed deleted' : 'not deleted: E2E_MEDIA_BUCKET_* not set or resolves to demo bucket';
       const message = `Bucket cleanup: ${failed.length} synthetic object(s) ${why} (${failed.join(', ')})`;
       testInfo.annotations.push({ type: 'bucket-cleanup-failed', description: message });
       if (testInfo.status === testInfo.expectedStatus) throw new Error(message);
