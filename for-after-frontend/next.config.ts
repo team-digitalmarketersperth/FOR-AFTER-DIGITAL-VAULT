@@ -21,13 +21,17 @@ const mediaOrigins = (process.env.CSP_MEDIA_ORIGINS ?? '')
   .split(',')
   .map((s) => s.trim())
   .filter((s) => /^https:\/\/[a-z0-9.-]+$/i.test(s));
+// A direct API origin (NEXT_PUBLIC_API_BASE_URL absolute, no /api/v1 proxy) must be reachable too; '/api/v1' adds none.
+const apiOrigin = /^https?:\/\//.test(process.env.NEXT_PUBLIC_API_BASE_URL ?? '')
+  ? new URL(process.env.NEXT_PUBLIC_API_BASE_URL!).origin
+  : '';
 const csp = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   `img-src 'self' data: blob: ${mediaOrigins.join(' ')}`,
   `media-src 'self' blob: ${mediaOrigins.join(' ')}`,
-  `connect-src 'self' ${mediaOrigins.join(' ')}`,
+  `connect-src 'self' ${[apiOrigin, ...mediaOrigins].filter(Boolean).join(' ')}`,
   "font-src 'self' data:",
   "frame-src 'self'",
   "frame-ancestors 'none'",
