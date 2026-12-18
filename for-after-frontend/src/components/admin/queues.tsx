@@ -36,6 +36,7 @@ const BASE = '/admin/system/queues';
 const QUEUE_COPY: Record<string, string> = {
   'message-release': 'Releases scheduled and death-triggered messages.',
   'death-verification': 'Moves death verification cases on when the safeguard period ends.',
+  'billing-notice': 'Sends renewal payment emails: payment failed, grace reminder and end, recovered, cancelled.',
 };
 
 const COUNTS: (keyof Omit<QueueSummary, 'name'>)[] = ['waiting', 'active', 'delayed', 'prioritized', 'completed', 'failed'];

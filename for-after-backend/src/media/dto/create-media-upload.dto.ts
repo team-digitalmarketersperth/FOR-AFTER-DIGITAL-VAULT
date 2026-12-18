@@ -61,7 +61,7 @@ export class CreateMediaUploadDto {
   sizeBytes: number;
 }
 
-// complete: the id ImageKit returned to the browser. Only a lookup hint: the
+// complete: the upload's file id (the bucket's fixed staged id). Only a hint: the
 // file it names must sit at this asset's own server-chosen path.
 export class CompleteMediaUploadDto {
   @IsString()

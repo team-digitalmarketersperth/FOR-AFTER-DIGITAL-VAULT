@@ -1,0 +1,2 @@
+# git archive (the Railway deploy) writes the commit id into REVISION; a checkout keeps the placeholder.
+REVISION export-subst

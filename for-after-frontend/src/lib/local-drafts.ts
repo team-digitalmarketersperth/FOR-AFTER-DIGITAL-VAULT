@@ -7,7 +7,8 @@
  */
 const PREFIX = 'for-after:unsaved:';
 
-export type LocalDraft<P> = { payload: P; updatedAt: string };
+/** baseRevision: the saved revision these words were typed over, when the editor has one (a stale copy is read-only). */
+export type LocalDraft<P> = { payload: P; updatedAt: string; baseRevision?: string };
 
 export const localDraftKey = (userId: string, type: string, key: string | null) =>
   `${PREFIX}${userId}:${type}:${key ?? 'new'}`;
@@ -22,9 +23,9 @@ export function readLocalDraft<P>(storageKey: string): LocalDraft<P> | null {
 }
 
 /** False when storage is unavailable or full: then nothing was kept, and the app must not say it was. */
-export function writeLocalDraft(storageKey: string, payload: unknown): boolean {
+export function writeLocalDraft(storageKey: string, payload: unknown, baseRevision?: string): boolean {
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify({ payload, updatedAt: new Date().toISOString() }));
+    sessionStorage.setItem(storageKey, JSON.stringify({ payload, updatedAt: new Date().toISOString(), baseRevision }));
     return true;
   } catch {
     // Unavailable or full: the text stays in the open form, as before.

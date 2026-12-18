@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BILLING_OFF, fakeStorage, json, page, renderWithClient, routeFetch as baseRouteFetch, router } from '@/test/utils';
+import { BILLING_OFF, FAKE_PROVIDER_FILE_ID, fakeStorage, json, page, renderWithClient, routeFetch as baseRouteFetch, router } from '@/test/utils';
 
 // Step 7: create pages open once the plan is known; screens that don't test the plan read billing off.
 const routeFetch = (routes: Parameters<typeof baseRouteFetch>[0]) => baseRouteFetch({ 'GET /billing': json(200, BILLING_OFF), ...routes });
@@ -446,7 +446,7 @@ describe('People I Love: photo (Phase 09)', () => {
   const uploadTarget = (id: string) =>
     json(201, {
       mediaAssetId: id,
-      upload: { url: 'https://upload.test/files', fields: { token: 't' } },
+      upload: { url: 'https://bucket.test/', fields: { key: 'staging/k', Policy: 'p' }, fileId: FAKE_PROVIDER_FILE_ID },
       expiresAt: '2030-01-01T00:00:00Z',
     });
 
@@ -484,7 +484,7 @@ describe('People I Love: photo (Phase 09)', () => {
     await screen.findByRole('button', { name: 'Add a photo' });
     await pick(png());
     await waitFor(() => expect(document.querySelector('img')).toHaveAttribute('src', 'https://storage.test/p2'));
-    expect(puts).toEqual([expect.objectContaining({ method: 'POST', url: 'https://upload.test/files' })]);
+    expect(puts).toEqual([expect.objectContaining({ method: 'POST', url: 'https://bucket.test/' })]);
     expect(api.called('POST', '/recipients/r1/photo/p2/complete')[0].body).toEqual({ providerFileId: 'provider-file-1' });
     expect(api.called('POST', '/recipients/r1/photo/upload-url')[0].body).toEqual({
       kind: 'PHOTO',

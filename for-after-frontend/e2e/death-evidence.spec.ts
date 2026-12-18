@@ -1,6 +1,6 @@
 import { API, newAccount, registerViaApi } from './helpers';
 import { adminSignIn, db, trustedContactSignIn } from './death-helpers';
-import { expect, test } from './imagekit';
+import { expect, issuedKey, test } from './media-files';
 
 // Phase 19A, local only: a Trusted Contact reports and uploads a synthetic PDF;
 // an admin sees it and opens it through a short-lived signed URL; nothing is
@@ -9,8 +9,8 @@ import { expect, test } from './imagekit';
 //     (OTP codes and the invitation email are read from / printed to that log,
 //     never sent), its own queue names, and local PostgreSQL/Redis/clamd;
 //   - the app pointed at that API (NEXT_PUBLIC_API_BASE_URL).
-// The uploaded file goes to the development ImageKit account and is deleted by
-// the imagekitFiles fixture; the test users (and so the case and evidence rows)
+// The uploaded file goes to the local API's private bucket and is deleted by
+// the bucketFiles fixture; the test users (and so the case and evidence rows)
 // are deleted from the local database afterwards.
 const LOG = process.env.E2E_BACKEND_LOG;
 test.skip(!LOG, 'Set E2E_BACKEND_LOG to the backend output file to run the evidence flow.');
@@ -20,7 +20,7 @@ const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Roo
 
 test('evidence: Trusted Contact uploads a PDF, admin views it securely, nothing is verified or released', async ({
   browser,
-  imagekitFiles,
+  bucketFiles,
 }) => {
   const customer = newAccount();
   const admin = newAccount();
@@ -39,15 +39,7 @@ test('evidence: Trusted Contact uploads a PDF, admin views it securely, nothing 
     // context, so its uploads are handed to the cleanup fixture explicitly.
     const tc = await trustedContactSignIn(browser, contactEmail);
     const tracked: Promise<void>[] = [];
-    tc.on('response', (r) => {
-      if (r.request().method() !== 'POST' || !/^https:\/\/upload\.imagekit\.io\//.test(r.url())) return;
-      tracked.push(
-        r
-          .json()
-          .then((b: { fileId?: string }) => void (b.fileId && imagekitFiles.add(b.fileId)))
-          .catch(() => undefined),
-      );
-    });
+    tc.on('response', (res) => void tracked.push(issuedKey(res).then((key) => void (key && bucketFiles.add(key)))));
     await tc.getByRole('link', { name: new RegExp(customer.firstName) }).click();
     await tc.getByRole('link', { name: 'Submit a death report' }).click();
     await tc.getByRole('checkbox').check();
@@ -58,9 +50,9 @@ test('evidence: Trusted Contact uploads a PDF, admin views it securely, nothing 
     await expect(tc.getByText(/Adding evidence doesn't verify the account or release any messages/)).toBeVisible();
     await tc.getByTestId('evidence-file').setInputFiles({ name: 'synthetic-certificate.pdf', mimeType: 'application/pdf', buffer: PDF });
     await expect(tc.getByText("Evidence uploaded. It's ready for review.")).toBeVisible({ timeout: 60_000 });
-    await Promise.all(tracked);
     await expect(tc.getByText(/PDF · 1 KB/)).toBeVisible();
     await expect(tc.getByText(/verified/i)).toHaveCount(0);
+    await Promise.all(tracked);
 
     // Evidence changed nothing else: the Customer is still active, the case still open.
     expect((await customerContext.request.get(`${API}/auth/me`)).status()).toBe(200);
@@ -78,15 +70,15 @@ test('evidence: Trusted Contact uploads a PDF, admin views it securely, nothing 
     await expect(adminPage.getByText('synthetic-certificate.pdf')).toBeVisible();
     // The new tab loads the file from a signed, expiring URL. Headless Chromium
     // has no PDF viewer (it downloads), so the response is checked, not the tab.
-    const served = adminPage.context().waitForEvent('response', (r) => /^https:\/\/ik\.imagekit\.io\/.*ik-s=/.test(r.url()));
+    const served = adminPage.context().waitForEvent('response', (r) => /[?&]X-Amz-Signature=/.test(r.url()));
     const popup = adminPage.waitForEvent('popup');
     await adminPage.getByRole('button', { name: 'View securely' }).click();
     const response = await served;
     expect(response.status()).toBe(200);
     expect(response.headers()['content-type']).toContain('application/pdf');
     const signed = new URL(response.url());
-    expect(signed.searchParams.get('ik-t')).toBeTruthy(); // expiring signature
-    expect(await adminPage.content()).not.toContain(signed.searchParams.get('ik-s')!);
+    expect(signed.searchParams.get('X-Amz-Expires')).toBeTruthy(); // expiring signature
+    expect(await adminPage.content()).not.toContain(signed.searchParams.get('X-Amz-Signature')!);
     await (await popup).close();
     await expect(adminPage.getByText('Supporting evidence viewed by an admin')).toBeVisible();
     // No automatic decision: the case is exactly as open as before.
@@ -94,7 +86,7 @@ test('evidence: Trusted Contact uploads a PDF, admin views it securely, nothing 
     expect(after.status).not.toBe('VERIFIED');
     const [owner] = await db<{ status: string }>(`SELECT status FROM "User" WHERE email = $1`, [customer.email]);
     expect(owner.status).toBe('ACTIVE');
-    expect(imagekitFiles.size).toBe(1);
+    expect(bucketFiles.size).toBe(1);
   } finally {
     await db(`DELETE FROM "User" WHERE email = ANY($1)`, [[customer.email, admin.email]]);
   }

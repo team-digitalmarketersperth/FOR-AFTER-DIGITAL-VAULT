@@ -1,8 +1,8 @@
 import type { APIRequestContext, Page } from '@playwright/test';
-import { expect, test } from './imagekit';
+import { expect, test } from './media-files';
 import fs from 'node:fs';
 import { API, emailFromLog, freshTotp, newAccount, PNG, registerViaApi, signIn, WAV } from './helpers';
-import { messageMediaFileIds } from './imagekit';
+import { messageMediaKeys } from './media-files';
 
 // Step 19: Recipient and Trusted Contact portals, Customer safety banner.
 // Customer B (vault.setup.ts) owns the fictional test data here.
@@ -162,13 +162,13 @@ test.describe('with the dev OTP log', () => {
   test('Recipient: a released VIDEO plays from a short-lived signed URL; an unreleased one stays hidden (Phase 12)', async ({
     page,
     browser,
-    imagekitFiles,
+    bucketFiles,
   }) => {
     test.setTimeout(6 * 60_000); // waits for a real FIXED_DATE release
     const email = `vera@rc-${RUN}.example.com`;
     const recipient = await (await page.request.post(`${API}/recipients`, { data: { firstName: 'Vera', email } })).json();
     const video = fs.readFileSync('e2e/fixtures/synthetic-video.webm');
-    // A VIDEO draft with one verified video: upload auth → direct ImageKit
+    // A VIDEO draft with one verified video: upload auth → direct bucket
     // upload (as the browser does) → complete.
     const videoMessage = async (title: string) => {
       const message = await (
@@ -182,9 +182,9 @@ test.describe('with the dev OTP log', () => {
       const uploaded = await page.request.post(target.upload.url, {
         multipart: { ...target.upload.fields, file: { name: 'hello.webm', mimeType: 'video/webm', buffer: video } },
       });
-      expect(uploaded.status()).toBe(200);
-      const { fileId } = await uploaded.json();
-      imagekitFiles.add(fileId); // page.request: no browser event to track
+      expect(uploaded.ok()).toBe(true);
+      const fileId = target.upload.fileId as string;
+      bucketFiles.track(target.upload); // page.request: no browser event to track
       const done = await page.request.post(`${API}/messages/${message.id}/media/${target.mediaAssetId}/complete`, {
         data: { providerFileId: fileId },
       });
@@ -206,7 +206,7 @@ test.describe('with the dev OTP log', () => {
     await rcPage.getByRole('link', { name: /Released video/ }).click();
     await rcPage.getByRole('button', { name: 'Watch' }).click();
     const player = rcPage.getByLabel('Play hello.webm');
-    await expect(player).toHaveAttribute('src', /ik-s=.+/);
+    await expect(player).toHaveAttribute('src', /X-Amz-Signature=.+/);
     await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(0);
     // The unreleased video: no message, no media list, no signed URL.
     await expect(rcPage.getByText('Unreleased video')).toHaveCount(0);
@@ -216,14 +216,14 @@ test.describe('with the dev OTP log', () => {
   });
 });
 
-// Phase 13B. A memory with text, a photo and a recording (real ImageKit
+// Phase 13B. A memory with text, a photo and a recording (real bucket
 // uploads) becomes a separate MIXED message in the UI; the API copies the
 // files. The message is released for real and the Recipient reads it; the
 // memory is then edited and deleted, and the message stays as it was.
 test('Memory → Message: copy text + media, release, Recipient reads it; the memory stays private and independent', async ({
   page,
   browser,
-  imagekitFiles,
+  bucketFiles,
 }) => {
   test.skip(!LOG, 'Set E2E_BACKEND_LOG to the backend output file to run the OTP flows.');
   test.setTimeout(7 * 60_000); // waits for a real FIXED_DATE release
@@ -234,14 +234,14 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
       data: { title: `Lake house ${RUN}`, category: 'FAMILY', textContent: 'Original memory text.', tags: ['Private tag'] },
     })
   ).json();
-  // Upload auth → direct ImageKit upload (as the browser does) → complete.
+  // Upload auth → direct bucket upload (as the browser does) → complete.
   const add = async (kind: 'PHOTO' | 'AUDIO', name: string, mimeType: string, buffer: Buffer) => {
     const base = `${API}/memory-vault/${memory.id}/media`;
     const target = await (await page.request.post(`${base}/upload-url`, { data: { kind, originalFileName: name, mimeType, sizeBytes: buffer.length } })).json();
     const uploaded = await page.request.post(target.upload.url, { multipart: { ...target.upload.fields, file: { name, mimeType, buffer } } });
-    expect(uploaded.status()).toBe(200);
-    const { fileId } = await uploaded.json();
-    imagekitFiles.add(fileId);
+    expect(uploaded.ok()).toBe(true);
+    const fileId = target.upload.fileId as string;
+    bucketFiles.track(target.upload);
     expect((await page.request.post(`${base}/${target.mediaAssetId}/complete`, { data: { providerFileId: fileId } })).status()).toBe(200);
   };
   await add('PHOTO', 'lake.png', 'image/png', PNG);
@@ -295,7 +295,7 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
     await rc.close();
   } finally {
     // The copies were made by the API, not the browser: add their ids too.
-    if (messageId) for (const id of await messageMediaFileIds([messageId])) imagekitFiles.add(id);
+    if (messageId) for (const id of await messageMediaKeys([messageId])) bucketFiles.add(id);
   }
 });
 
@@ -313,7 +313,7 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
 test('My Wishes → Message: after-death release only after a verified death; the Recipient never reaches the wish', async ({
   browser,
   playwright,
-  imagekitFiles,
+  bucketFiles,
 }) => {
   const ADMIN = { email: process.env.E2E_ADMIN_EMAIL, password: process.env.E2E_ADMIN_PASSWORD, secret: process.env.E2E_ADMIN_TOTP_SECRET };
   test.skip(!LOG || !ADMIN.email || !ADMIN.password || !ADMIN.secret, 'Needs E2E_BACKEND_LOG and a fictional admin (E2E_ADMIN_EMAIL/PASSWORD/TOTP_SECRET).');
@@ -423,7 +423,7 @@ test('My Wishes → Message: after-death release only after a verified death; th
       expect(await status(rcPage.request, path)).toBe(401);
     await rcContext.close();
   } finally {
-    if (messageId) for (const id of await messageMediaFileIds([messageId])) imagekitFiles.add(id);
+    if (messageId) for (const id of await messageMediaKeys([messageId])) bucketFiles.add(id);
     // Only reachable if the test stopped before the death; the delete removes the wish's file too.
     await page.request.delete(`${API}/my-wishes/prompts/${KEY}/response`).catch(() => undefined);
     await admin.dispose();
@@ -432,14 +432,14 @@ test('My Wishes → Message: after-death release only after a verified death; th
 });
 
 // Phase 14B. A My Story answer with text, a photo, audio and a video (real
-// browser uploads to ImageKit) and a linked memory; then a separate MIXED
+// browser uploads to the bucket) and a linked memory; then a separate MIXED
 // message made from it in the UI, released for real and read by the
 // Recipient. The story and the memory stay private; editing and deleting the
 // story afterwards never changes the message.
 test('My Story → Message: rich answer, copy, release, Recipient reads it; the story stays private and independent', async ({
   page,
   browser,
-  imagekitFiles,
+  bucketFiles,
 }) => {
   test.skip(!LOG, 'Set E2E_BACKEND_LOG to the backend output file to run the OTP flows.');
   test.setTimeout(8 * 60_000); // real uploads + a real FIXED_DATE release
@@ -512,14 +512,14 @@ test('My Story → Message: rich answer, copy, release, Recipient reads it; the 
     await rcPage.getByRole('button', { name: 'Listen' }).click();
     await expect(rcPage.getByLabel('Play whistle.wav')).toBeVisible();
     await rcPage.getByRole('button', { name: 'Watch' }).click();
-    await expect(rcPage.getByLabel('Play train.webm')).toHaveAttribute('src', /ik-s=.+/);
+    await expect(rcPage.getByLabel('Play train.webm')).toHaveAttribute('src', /X-Amz-Signature=.+/);
     // Nothing of the story or the linked memory.
     await expect(rcPage.getByText(`Private trip ${RUN}`)).toHaveCount(0);
     for (const path of ['/my-story/prompts', `/my-story/prompts/${KEY}/response/media`, `/memory-vault/${memory.id}`])
       expect(await status(rcPage.request, path)).toBe(401);
     await rc.close();
   } finally {
-    if (messageId) for (const id of await messageMediaFileIds([messageId])) imagekitFiles.add(id);
+    if (messageId) for (const id of await messageMediaKeys([messageId])) bucketFiles.add(id);
     await page.request.delete(`${API}/my-story/prompts/${KEY}/response`);
     await page.request.delete(`${API}/memory-vault/${memory.id}`);
   }

@@ -3,6 +3,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
@@ -19,6 +20,7 @@ import {
   RecipientMessagesService,
 } from './recipient-messages.service.js';
 import { AUTH } from '../config/swagger.js';
+import { RecipientMessagesQueryDto } from './recipient-messages.dto.js';
 
 // Read-only by design: no create, update, delete, upload or schedule routes.
 // Recipient session only; a Customer session is never accepted here.
@@ -32,8 +34,12 @@ export class RecipientMessagesController {
   @Get()
   findAll(
     @CurrentRecipient() recipient: RecipientPrincipal,
+    @Query() q: RecipientMessagesQueryDto,
   ): Promise<RecipientMessageSummary[]> {
-    return this.messages.findAll(recipient);
+    return this.messages.findAll(recipient, {
+      limit: q.limit,
+      cursor: q.cursorId && q.cursorReleasedAt ? { id: q.cursorId, releasedAt: new Date(q.cursorReleasedAt) } : undefined,
+    });
   }
 
   @Get(':messageId')

@@ -33,7 +33,7 @@ import { verifyEmail } from './verify-email.js';
 // Story → Message: an independent DRAFT that goes through the normal
 // recipients, schedule, release, grant and Recipient Portal. The answer and
 // its linked memories stay private. Real HTTP, PostgreSQL and Redis; fake
-// ImageKit, scanner and OTP delivery. Fictional data; test users removed.
+// media storage, scanner and OTP delivery. Fictional data; test users removed.
 describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
@@ -69,7 +69,7 @@ describe('My Story rich answers + Story → Message (e2e, Phase 14B)', () => {
     await agent.post(api('/auth/login')).send({ email, password }).expect(200);
     return agent;
   };
-  // Upload auth → (fake) direct ImageKit upload → verified complete.
+  // Upload auth → (fake) direct bucket upload → verified complete.
   const attach = async (
     agent: Agent,
     kind: 'PHOTO' | 'AUDIO' | 'VIDEO',

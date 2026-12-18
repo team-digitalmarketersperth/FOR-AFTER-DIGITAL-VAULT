@@ -118,7 +118,7 @@ describe('My Wishes editor: rich wishes (Phase 15B)', () => {
       routes(prompt(), {
         [`POST ${base}/response/media/upload-url`]: json(201, {
           mediaAssetId: 'a1',
-          upload: { url: 'https://upload.test/files', fields: { token: 't' } },
+          upload: { url: 'https://bucket.test/', fields: { key: 'staging/k', Policy: 'p' }, fileId: FAKE_PROVIDER_FILE_ID },
           expiresAt: '2030-01-01T00:00:00Z',
         }),
         [`POST ${base}/response/media/a1/complete`]: json(200, asset('a1', 'PHOTO', 'flowers.jpg')),

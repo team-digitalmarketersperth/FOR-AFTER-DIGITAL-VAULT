@@ -354,6 +354,11 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     await renew('canceled', [paidInv(line(covered))], { cancellation_details: { reason: 'payment_failed' } }).expect(200);
     expect(await status(agents.ana)).toMatchObject({ state: 'payment_issue', hasAccess: true });
     expect((await stored()).graceEndsAt).toEqual(new Date((covered + 7 * DAY_S) * 1000));
+    // Step 3: the cancellation notice is recorded with the transition, once; a duplicate event adds nothing.
+    const cancelNotices = () => prisma.billingNotice.findMany({ where: { billingAccount: { userId: ids.ana }, kind: 'CANCELLED_NONPAYMENT' } });
+    expect((await cancelNotices()).map((r) => [r.status, r.periodEnd])).toEqual([['PENDING', new Date(covered * 1000)]]);
+    await renew('canceled', [paidInv(line(covered))], { cancellation_details: { reason: 'payment_failed' } }).expect(200);
+    expect(await cancelNotices()).toHaveLength(1);
     // A cancellation the customer asked for: no grace.
     await renew('canceled', [paidInv(line(covered))], { cancellation_details: { reason: 'cancellation_requested' } }).expect(200);
     expect(await status(agents.ana)).toMatchObject({ state: 'access_ended', hasAccess: false });

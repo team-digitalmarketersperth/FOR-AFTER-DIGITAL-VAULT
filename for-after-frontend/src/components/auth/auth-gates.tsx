@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { useCurrentUser, useLogout } from '@/hooks/use-auth';
 import { queryKeys } from '@/lib/query/query-client';
 import { isApiError } from '@/lib/api/errors';
+import { rememberPlanIntent, takePlanIntent } from '@/lib/plan-intent';
 
 // These gates are UX, not security: they decide what to render from GET
 // /auth/me. The NestJS guards enforce every rule on every API request.
@@ -86,8 +87,10 @@ export function GuestGate({ children }: { children: ReactNode }) {
   const isCustomer = user?.role === 'CUSTOMER' && !LINK_PAGES.has(pathname);
 
   useEffect(() => {
+    // A plan picked on the marketing site (?plan=&interval=) waits here for sign-in.
+    rememberPlanIntent(window.location.search);
     // After an expired session, the same account returns to its page (set at sign-in); otherwise the dashboard.
-    if (isCustomer) router.replace(qc.getQueryData<string>(queryKeys.returnTo) ?? '/dashboard');
+    if (isCustomer) router.replace(takePlanIntent() ?? qc.getQueryData<string>(queryKeys.returnTo) ?? '/dashboard');
   }, [isCustomer, router, qc]);
 
   if (isPending || isCustomer) {

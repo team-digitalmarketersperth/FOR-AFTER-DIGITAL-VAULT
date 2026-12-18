@@ -6,9 +6,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const dir = mkdtempSync(join(tmpdir(), 'supervise-'));
-const supervisor = new URL('./supervise.mjs', import.meta.url).pathname;
+const supervisor = fileURLToPath(new URL('./supervise.mjs', import.meta.url)); // .pathname breaks on Windows (/D:/...)
 // A child that logs its pid, drains for DRAIN ms on SIGTERM (or ignores it), or exits on its own after CRASH ms.
 const child = (name, { drain = 100, crash, ignore = false } = {}) => {
   const file = join(dir, `${name}.mjs`);
@@ -26,10 +27,18 @@ const run = (children, { signalAfter, grace = 2000 } = {}) =>
   new Promise((resolve) => {
     const p = spawn(process.execPath, [supervisor, ...children], { env: { ...process.env, SUPERVISOR_GRACE_MS: String(grace) } });
     let out = '';
-    p.stdout.on('data', (d) => (out += d));
-    p.stderr.on('data', (d) => (out += d));
     const t0 = Date.now();
-    if (signalAfter) setTimeout(() => p.kill('SIGTERM'), signalAfter);
+    let signalled = false;
+    // Counted from when every child is up (has its SIGTERM handler): a slow start must not race the signal.
+    const onData = (d) => {
+      out += d;
+      if (signalAfter && !signalled && (out.match(/ up \d+/g) ?? []).length === children.length) {
+        signalled = true;
+        setTimeout(() => p.kill('SIGTERM'), signalAfter);
+      }
+    };
+    p.stdout.on('data', onData);
+    p.stderr.on('data', onData);
     p.on('exit', (code) => resolve({ code, out, ms: Date.now() - t0 }));
   });
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };

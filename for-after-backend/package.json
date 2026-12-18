@@ -24,16 +24,13 @@
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "backfill:access-grants": "node dist/message-release/backfill-access-grants.js",
     "email:send-test": "node dist/email/send-test-email.js",
-    "migrate:b2-to-imagekit": "node dist/media/migrate-b2-to-imagekit.js",
-    "migrate:imagekit-to-railway": "node dist/media/migrate-imagekit-to-railway.js",
-    "storage:reconcile-report": "node dist/media/storage-reconciliation.js"
+    "media:legacy-check": "node dist/media/legacy-media-check.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1140.0",
     "@aws-sdk/s3-presigned-post": "^3.1140.0",
     "@aws-sdk/s3-request-presigner": "^3.1140.0",
     "@azure/msal-node": "^7.1.0",
-    "@imagekit/nodejs": "^7.12.1",
     "@nestjs/common": "^12.0.1",
     "@nestjs/config": "^12.0.1",
     "@nestjs/core": "^12.0.1",
@@ -64,7 +61,6 @@
   },
   "devDependencies": {
     "@nestjs/cli": "^12.0.0",
-    "@nestjs/mau": "^0.2.6",
     "@nestjs/schematics": "^12.0.0",
     "@nestjs/testing": "^12.0.1",
     "@types/express": "^5.0.0",
@@ -73,15 +69,14 @@
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.0.0",
-    "@vitest/coverage-v8": "^4.1.2",
+    "@vitest/coverage-v8": "^4.1.12",
     "oxlint": "^1.58.0",
     "oxlint-tsgolint": "^7.0.2001",
     "prettier": "^3.4.2",
     "prisma": "^7.10.0",
-    "source-map-support": "^0.5.21",
     "supertest": "^7.0.0",
     "typescript": "^6.0.2",
     "vite-tsconfig-paths": "^5.1.4",
-    "vitest": "^4.1.2"
+    "vitest": "^4.1.12"
   }
 }

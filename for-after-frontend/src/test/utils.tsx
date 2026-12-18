@@ -100,11 +100,11 @@ export function routeFetch(routes: Record<string, Handler>) {
 export const FAKE_PROVIDER_FILE_ID = 'provider-file-1';
 
 /**
- * Browser → media provider (ImageKit) upload stub: records each request (the
- * multipart body is a FormData), reports progress, then answers `status`
- * with ImageKit's JSON ({ fileId }) on success, or `okBody` (null: a bucket's empty reply).
+ * Browser → media bucket upload stub: records each request (the multipart body
+ * is a FormData), reports progress, then answers `status` with an empty body
+ * (as S3 does). Targets carry `fileId: FAKE_PROVIDER_FILE_ID`, the id the client reports.
  */
-export function fakeStorage(status = 200, okBody: unknown = { fileId: FAKE_PROVIDER_FILE_ID }) {
+export function fakeStorage(status = 200) {
   const puts: { method: string; url: string; headers: Record<string, string>; body: unknown }[] = [];
   class FakeXHR {
     upload: { onprogress?: (e: { lengthComputable: boolean; loaded: number; total: number }) => void } = {};
@@ -132,7 +132,7 @@ export function fakeStorage(status = 200, okBody: unknown = { fileId: FAKE_PROVI
       queueMicrotask(() => {
         this.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
         this.status = status;
-        this.response = status >= 200 && status < 300 ? okBody : { message: 'refused' };
+        this.response = status >= 200 && status < 300 ? null : { message: 'refused' };
         if (status === 0) this.onerror?.();
         else this.onload?.();
       });

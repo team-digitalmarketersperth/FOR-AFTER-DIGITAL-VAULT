@@ -223,6 +223,8 @@ enum AuditEventType {
   // Temporary IP blocks: the block id, masked network and duration only; the exact address stays on IpBlock.
   IP_BLOCK_CREATED
   IP_BLOCK_REVOKED
+  // Step 3: scripts/ops/vault-backup.mjs after a complete backup (manifest stamp only); BackupFreshnessCheck reads it.
+  BACKUP_COMPLETED
 }
 
 // Admin actors (Step 16), the Customer acting on their own account (Step 22)
@@ -349,6 +351,8 @@ model TrustedContact {
   @@index([ownerUserId])
   // Trusted Contact OTP eligibility and account lookup by signed-in email.
   @@index([email])
+  // The same after SMS sign-in (by mobile).
+  @@index([mobile])
 }
 
 // Stored states only. EXPIRED is not stored: a PENDING row past expiresAt.
@@ -593,8 +597,8 @@ model DeathVerificationEvidence {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
-  // Provider's own id, set once the upload is verified (ImageKit fileId).
+  storageProvider  MediaStorageProvider @default(RAILWAY)
+  // Provider's own id, set once the upload is verified (bucket ETag; ImageKit fileId on retired rows).
   providerFileId   String?
   // Set once the provider object is gone; a soft-deleted row without it is
   // retried by the media cleanup reconciler.
@@ -939,11 +943,11 @@ enum MediaAssetStatus {
   FAILED
 }
 
-// Where a media file's bytes live. New uploads go to MEDIA_STORAGE_PROVIDER
-// (IMAGEKIT since Phase 12; RAILWAY, a private Railway Storage Bucket, after the
-// 2026-12 move). B2 and IMAGEKIT rows stay readable through their adapters.
-// storageKey is the provider path either way, never reinterpreted, and a
-// providerFileId is only meaningful to the provider that issued it.
+// Where a media file's bytes live. RAILWAY (the private Railway Storage Bucket)
+// is the only active provider. B2 and IMAGEKIT are retired (Step 3): kept as
+// values for historical rows and applied migrations; such rows are not served
+// and their files are never deleted by the app. storageKey is the provider path,
+// never reinterpreted, and a providerFileId is only meaningful to its provider.
 enum MediaStorageProvider {
   B2
   IMAGEKIT
@@ -953,8 +957,8 @@ enum MediaStorageProvider {
 // One file copied to the Railway bucket by the ImageKit migration: the source
 // reference it replaced (enough to switch the row back), and the integrity
 // evidence. Written in the same transaction as the row switch. The source file
-// is kept; it is deleted with the row (customer delete) or by a reviewed
-// decommission, never by the migration.
+// is kept and the app never deletes it (Step 3: provider files are removed only
+// by a separately approved decommission). History: the migration code is retired.
 model MediaStorageMigration {
   id              String               @id @default(uuid()) @db.Uuid
   mediaTable      String
@@ -972,8 +976,8 @@ model MediaStorageMigration {
   @@unique([mediaTable, mediaId])
 }
 
-// A file attached to a draft Message. The bytes live with a private media
-// provider (ImageKit; legacy rows on B2) and never pass through the API; only
+// A file attached to a draft Message. The bytes live in the private media
+// bucket (retired rows: ImageKit or B2) and never pass through the API; only
 // this metadata is stored. storageKey, providerFileId and storageProvider are
 // server-controlled and never leave the API.
 model MediaAsset {
@@ -987,8 +991,8 @@ model MediaAsset {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
-  // Provider's own id, set once the upload is verified (ImageKit fileId).
+  storageProvider  MediaStorageProvider @default(RAILWAY)
+  // Provider's own id, set once the upload is verified (bucket ETag; ImageKit fileId on retired rows).
   providerFileId   String?
   // Set once the provider object is gone; a soft-deleted row without it is
   // retried by the media cleanup reconciler.
@@ -1089,8 +1093,8 @@ model MemoryVaultMediaAsset {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
-  // Provider's own id, set once the upload is verified (ImageKit fileId).
+  storageProvider  MediaStorageProvider @default(RAILWAY)
+  // Provider's own id, set once the upload is verified (bucket ETag; ImageKit fileId on retired rows).
   providerFileId   String?
   // Set once the provider object is gone; a soft-deleted row without it is
   // retried by the media cleanup reconciler.
@@ -1144,7 +1148,7 @@ model MyStoryResponse {
 }
 
 // Phase 14B: PHOTO/AUDIO/VIDEO on a My Story answer. Same storage, rules and
-// lifecycle as MemoryVaultMediaAsset (ImageKit, verification, malware scan,
+// lifecycle as MemoryVaultMediaAsset (private bucket, verification, malware scan,
 // quota, cleanup). Private: only its owner, never Recipients.
 model MyStoryMediaAsset {
   id                String          @id @default(uuid()) @db.Uuid
@@ -1157,7 +1161,7 @@ model MyStoryMediaAsset {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
+  storageProvider  MediaStorageProvider @default(RAILWAY)
   providerFileId   String?
   storageDeletedAt DateTime?
 
@@ -1222,7 +1226,7 @@ model MyWishResponse {
 }
 
 // Phase 15B: PHOTO/AUDIO/VIDEO on a My Wishes answer. Same storage, rules and
-// lifecycle as MyStoryMediaAsset (ImageKit, verification, malware scan,
+// lifecycle as MyStoryMediaAsset (private bucket, verification, malware scan,
 // quota, cleanup). Private: only its owner, never Recipients, Trusted
 // Contacts or admins. Shared only as a copy inside a new Message.
 model MyWishMediaAsset {
@@ -1236,7 +1240,7 @@ model MyWishMediaAsset {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
+  storageProvider  MediaStorageProvider @default(RAILWAY)
   providerFileId   String?
   storageDeletedAt DateTime?
 
@@ -1316,8 +1320,8 @@ model RecipientPhoto {
   status     MediaAssetStatus @default(PENDING_UPLOAD)
   storageKey String           @unique
 
-  storageProvider  MediaStorageProvider @default(IMAGEKIT)
-  // Provider's own id, set once the upload is verified (ImageKit fileId).
+  storageProvider  MediaStorageProvider @default(RAILWAY)
+  // Provider's own id, set once the upload is verified (bucket ETag; ImageKit fileId on retired rows).
   providerFileId   String?
   // Set once the provider object is gone; a soft-deleted row without it is
   // retried by the media cleanup reconciler.
@@ -1576,10 +1580,62 @@ model BillingAccount {
   // sync. Non-empty = an admin alert: they may be charging. Never cancelled or refunded automatically.
   additionalSubscriptionIds String[]  @default([])
   syncedAt             DateTime?
+  // Periodic reconciliation (BillingService.reconcileAccounts): last successful re-read from Stripe; a claim lease (also
+  // the retry backoff after a failure); and, while reads keep failing, since when and how often (shown to admins).
+  reconciledAt          DateTime?
+  reconcileClaimedUntil DateTime?
+  reconcileFailingSince DateTime?
+  reconcileFailures     Int       @default(0)
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
+  billingNotices       BillingNotice[]
 
   @@index([subscriptionStatus, currentPeriodEnd])
+  @@index([reconciledAt])
+}
+
+// Step 3 billing emails. One row per (account, kind, unpaid renewal): periodEnd is the end of paid coverage, i.e. the
+// start of the renewal that failed, so repeated failures and Stripe retries of that invoice share one row. Rows are
+// planned from the account's stored state (never from event order) and every send re-checks that state first.
+enum BillingNoticeKind {
+  PAYMENT_FAILED
+  GRACE_REMINDER
+  GRACE_ENDED
+  PAYMENT_RECOVERED
+  CANCELLED_NONPAYMENT
+}
+
+enum BillingNoticeStatus {
+  PENDING
+  SENT
+  // No longer true or no longer useful when its turn came (recovered, cancelled, too late): never sent.
+  SUPPRESSED
+  FAILED
+}
+
+model BillingNotice {
+  id               String              @id @default(uuid()) @db.Uuid
+  billingAccountId String              @db.Uuid
+  billingAccount   BillingAccount      @relation(fields: [billingAccountId], references: [id], onDelete: Cascade)
+  kind             BillingNoticeKind
+  periodEnd        DateTime
+  // Not sent before this time (the reminder and grace-end rows are planned with the failure notice).
+  dueAt            DateTime
+  status           BillingNoticeStatus @default(PENDING)
+  // A safe category (recovered, cancelled, expired, ...), never customer data.
+  suppressedReason String?
+  attemptCount     Int                 @default(0)
+  lastErrorCode    String?
+  providerMessageId String?
+  // Send lease, as ReleaseNotification.claimedAt.
+  claimedAt        DateTime?
+  sentAt           DateTime?
+  failedAt         DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@unique([billingAccountId, kind, periodEnd])
+  @@index([status, dueAt])
 }
 
 // Readiness S2-001: one purchase attempt per Checkout. At most one PENDING or OPEN per account, enforced by the partial

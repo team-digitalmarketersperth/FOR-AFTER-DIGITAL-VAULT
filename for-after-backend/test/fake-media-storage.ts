@@ -37,7 +37,7 @@ type StoredFile = {
 };
 
 /**
- * In-memory stand-in for the media provider (ImageKit in the app). No network,
+ * In-memory stand-in for the media provider (the Railway bucket in the app). No network,
  * no credentials. Every method is a vi.fn, so tests can assert calls or make
  * one fail. `upload` plays the browser's direct upload to the provider.
  */

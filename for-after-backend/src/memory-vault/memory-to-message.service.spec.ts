@@ -35,7 +35,7 @@ const source = (id: string, kind: string, mimeType: string, key: string) => ({
   sizeBytes: 6,
   originalFileName: `${kind.toLowerCase()}.bin`,
   storageKey: key,
-  storageProvider: 'IMAGEKIT',
+  storageProvider: 'RAILWAY',
   providerFileId: `src-${id}`,
   createdAt: new Date(),
 });
@@ -88,7 +88,7 @@ const setup = () => {
       }) => ({
         id: where.id,
         storageKey: 'k',
-        storageProvider: 'IMAGEKIT',
+        storageProvider: 'RAILWAY',
         providerFileId: null,
         createdAt: new Date(),
       }),

@@ -1,6 +1,9 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
+// Date fixtures are written for Australian users' local dates; without this, CI (UTC) shows the previous day.
+process.env.TZ = 'Australia/Perth';
+
 export default defineConfig({
   plugins: [react()],
   resolve: { tsconfigPaths: true },

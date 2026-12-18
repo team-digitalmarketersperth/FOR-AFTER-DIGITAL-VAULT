@@ -267,7 +267,7 @@ describe('Memory Vault (e2e, PostgreSQL, mocked storage)', () => {
     ).toBe(0);
   });
 
-  it('PHOTO: upload auth → ImageKit upload → complete → READY → list → access URL', async () => {
+  it('PHOTO: upload auth → bucket upload → complete → READY → list → access URL', async () => {
     const res = await lisa.post(`${media}/upload-url`).send(photo).expect(201);
     expect(Object.keys(res.body).sort()).toEqual([
       'expiresAt',

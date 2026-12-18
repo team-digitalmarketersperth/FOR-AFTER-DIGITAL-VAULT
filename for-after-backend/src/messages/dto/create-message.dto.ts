@@ -51,7 +51,7 @@ export const PrivateNote = () =>
     MaxLength(PRIVATE_NOTE_MAX),
   );
 
-// VIDEO since Phase 12 (ImageKit video pipeline); see message-composition.ts.
+// VIDEO since Phase 12; see message-composition.ts.
 export const SUPPORTED_CONTENT_TYPES = [
   MessageContentType.TEXT,
   MessageContentType.PHOTO,

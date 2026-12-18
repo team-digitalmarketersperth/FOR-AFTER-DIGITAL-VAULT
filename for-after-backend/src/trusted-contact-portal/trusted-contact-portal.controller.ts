@@ -6,6 +6,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
@@ -35,6 +36,7 @@ import {
   TrustedContactPortalService,
 } from './trusted-contact-portal.service.js';
 import { AUTH } from '../config/swagger.js';
+import { TrustedAccountsQueryDto } from './trusted-accounts.dto.js';
 
 // Trusted Contact session only; Customer and Recipient sessions get 401.
 // No route here reads Messages, media, Memory Vault, My Story or My Wishes;
@@ -53,8 +55,20 @@ export class TrustedContactPortalController {
   @Get()
   findAll(
     @CurrentTrustedContact() contact: TrustedContactPrincipal,
+    @Query() q: TrustedAccountsQueryDto,
   ): Promise<TrustedAccount[]> {
-    return this.portal.findAccounts(contact);
+    return this.portal.findAccounts(contact, {
+      limit: q.limit,
+      cursor: q.cursorId && q.cursorNamedAt ? { namedAt: new Date(q.cursorNamedAt), id: q.cursorId } : undefined,
+    });
+  }
+
+  @Get(':trustedContactId')
+  findOne(
+    @CurrentTrustedContact() contact: TrustedContactPrincipal,
+    @Param('trustedContactId', ParseUUIDPipe) id: string,
+  ): Promise<TrustedAccount> {
+    return this.portal.findAccount(contact, id);
   }
 
   @Post(':trustedContactId/death-reports')

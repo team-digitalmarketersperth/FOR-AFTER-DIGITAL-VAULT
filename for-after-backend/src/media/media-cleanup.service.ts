@@ -64,6 +64,8 @@ export const SCAN_MARGIN_MS = 10 * MINUTE;
 // reserves its declared size; the browser removes a failed upload at once.
 export const COMPLETION_WINDOW_MS = 24 * 60 * MINUTE;
 const BATCH = 100;
+// Shared with scripts/ops/vault-backup.mjs (BACKUP_MEDIA_FENCE there): the backup's media deletion fence.
+export const BACKUP_MEDIA_FENCE = 7_046_150_001;
 
 export const UPLOAD_EXPIRED =
   'This upload expired before it was confirmed. Please upload the file again.';
@@ -91,8 +93,8 @@ export type PurgeResult = { purged: number; failed: number; deferred: number };
  * - + scanLeaseMs: a verification started in the window holds the row this
  *   long; only then may `reconcile` retire the row (soft delete) and purge it.
  *
- * Only ImageKit and bucket files are ever deleted automatically. A legacy B2 file is
- * deleted only by its owner's own delete request, never by the reconciler.
+ * Only bucket files are ever deleted. Files of rows still on a retired provider
+ * (ImageKit, B2) are left where they are: never deleted or marked deleted here.
  */
 @Injectable()
 export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
@@ -185,27 +187,12 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /**
-   * A re-upload with a row's old token needs its path free while the token
-   * is still usable. Ruled out when the known file was removed only once the
-   * path had settled: a READY row deleted after settleMs (the file stayed at
-   * the path until then). Unknown status or deletion time counts as possible.
-   */
-  private mayHoldReupload(row: PurgeRow) {
-    return !(
-      row.providerFileId &&
-      row.status === MediaAssetStatus.READY &&
-      row.deletedAt &&
-      row.deletedAt.getTime() - row.createdAt.getTime() >= this.settleMs
-    );
-  }
-
-  /**
-   * Deletes each row's file, best effort. A legacy B2 row, or an ImageKit row
-   * whose path has settled, is then marked storage-deleted; an unsettled
-   * ImageKit row only has its known file deleted and stays unmarked
-   * (`deferred`) for reconcile. Missing files count as deleted. A failure is
-   * logged by id only and retried; after a throttled call the rest of the
-   * batch waits for the next run (`deferred`).
+   * Deletes each row's bucket file (final and staged object), best effort, then marks it storage-deleted; a row whose
+   * upload policy may still be used is deleted now but marked only by reconcile after settling (`deferred`), so a late
+   * staged upload is removed too. Missing files count as deleted. A row
+   * still on a retired provider (ImageKit, B2) is skipped and never marked: its file stays where it is until the
+   * owner decides (it is never deleted from here). A failure is logged by id only and retried; after a throttled call
+   * the rest of the batch waits for the next run (`deferred`).
    */
   async purge(
     table: MediaTable,
@@ -213,28 +200,24 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
     now = new Date(),
   ): Promise<PurgeResult> {
     const result: PurgeResult = { purged: 0, failed: 0, deferred: 0 };
+    const fenced =
+      rows.some((r) => r.storageProvider === MediaStorageProvider.RAILWAY) &&
+      !(await this.backupAllowsBucketDeletes());
     for (const [i, row] of rows.entries()) {
-      const imageKit = row.storageProvider === MediaStorageProvider.IMAGEKIT;
-      const settled = now.getTime() - row.createdAt.getTime() >= this.settleMs;
+      if (row.storageProvider !== MediaStorageProvider.RAILWAY) {
+        this.logger.log(`media_legacy_file_retained ${table} ${row.id}`);
+        continue;
+      }
+      if (fenced) {
+        result.deferred++; // unmarked: the next reconcile deletes it
+        continue;
+      }
       try {
-        if (!imageKit) {
-          await this.storage.deleteObject(row);
-          if (row.storageProvider === MediaStorageProvider.RAILWAY) {
-            await this.deleteMigratedSource(table, row.id, now);
-          }
-        } else {
-          // The known file goes at once (privacy); a lookup by path waits for
-          // settling, as the list API lags behind uploads by a few seconds.
-          if (row.providerFileId) await this.storage.deleteObject(row);
-          if (!settled) {
-            result.deferred++;
-            continue;
-          }
-          // Whatever is at the path now: the original if it had no id, or a
-          // re-upload made with the old token after the known file was deleted.
-          if (!row.providerFileId || this.mayHoldReupload(row)) {
-            await this.storage.deleteObject({ ...row, providerFileId: null });
-          }
+        await this.storage.deleteObject(row);
+        // Its upload policy may still be used (a late POST to staging/): deleted again by reconcile once settled.
+        if (now.getTime() - row.createdAt.getTime() < this.settleMs) {
+          result.deferred++;
+          continue;
         }
         await this.table(table).updateMany({
           where: { id: row.id, storageDeletedAt: null },
@@ -254,27 +237,21 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /**
-   * A row moved to the bucket by the ImageKit migration still has its source
-   * file there (kept for rollback). Deleting the row deletes that copy too.
+   * scripts/ops/vault-backup.mjs holds this advisory lock (exclusive) from before its database snapshot until every
+   * bucket object that snapshot references is copied. Every row handed to purge is already non-live (its delete
+   * committed before the call), so a snapshot taken after this check never needs its file; one taken before it
+   * makes this check fail and the file stays until the backup ends. Checked, not held: nothing waits on the backup.
+   * A database error also defers (never delete what a running backup may still need).
    */
-  private async deleteMigratedSource(
-    table: MediaTable,
-    mediaId: string,
-    now: Date,
-  ) {
-    const source = await this.prisma.mediaStorageMigration.findUnique({
-      where: { mediaTable_mediaId: { mediaTable: table, mediaId } },
-    });
-    if (!source || source.sourceDeletedAt) return;
-    await this.storage.deleteObject({
-      storageKey: source.sourceKey,
-      storageProvider: source.sourceProvider,
-      providerFileId: source.sourceFileId,
-    });
-    await this.prisma.mediaStorageMigration.update({
-      where: { id: source.id },
-      data: { sourceDeletedAt: now },
-    });
+  private async backupAllowsBucketDeletes(): Promise<boolean> {
+    try {
+      const [row] = await this.prisma.$queryRaw<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock_shared(${BACKUP_MEDIA_FENCE}::bigint) AS ok`;
+      if (row?.ok) return true;
+      this.logger.log('media_cleanup_deferred_backup_running');
+    } catch {
+      this.logger.warn('media_cleanup_deferred_fence_unreadable');
+    }
+    return false;
   }
 
   // One run at a time per instance; a call during a run joins it.
@@ -304,8 +281,8 @@ export class MediaCleanup implements OnApplicationBootstrap, OnModuleDestroy {
         // Bounded: the next run continues where this one stopped.
         const rows = await this.table(name).findMany({
           where: {
-            // Bucket rows too; legacy B2 files are never deleted automatically.
-            storageProvider: { not: MediaStorageProvider.B2 },
+            // Bucket rows only: files on a retired provider are never deleted from here.
+            storageProvider: MediaStorageProvider.RAILWAY,
             storageDeletedAt: null,
             createdAt: { lt: ago(this.settleMs) },
             OR: [

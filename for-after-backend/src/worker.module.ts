@@ -8,6 +8,8 @@ import { AnnouncementTestQueue } from './announcements/announcement-test-queue.s
 import { DeadLetterModule } from './dead-letters/dead-letter.service.js';
 import { DeathVerificationQueueModule } from './death-verification/death-verification.module.js';
 import { DeathVerificationProcessor } from './death-verification/death-verification.processor.js';
+import { CredentialExpiryCheck } from './email/credential-expiry.js';
+import { BackupFreshnessCheck } from './ops/backup-freshness.js';
 import { EmailModule } from './email/email.module.js';
 import { MessageReleaseReconciler } from './message-release/message-release-reconciler.service.js';
 import { MessageReleaseModule } from './message-release/message-release.module.js';
@@ -16,6 +18,8 @@ import { WorkerHeartbeat } from './health/worker-heartbeat.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ReleaseNotificationModule } from './release-notifications/release-notification.module.js';
 import { ReleaseNotificationProcessor } from './release-notifications/release-notification.processor.js';
+import { BillingNoticeModule } from './billing-notices/billing-notice.module.js';
+import { BillingNoticeProcessor } from './billing-notices/billing-notice.processor.js';
 
 /**
  * Phase 17B. Every BullMQ consumer and queue reconciler, and nothing else: no
@@ -29,12 +33,16 @@ import { ReleaseNotificationProcessor } from './release-notifications/release-no
     DeadLetterModule,
     MessageReleaseModule,
     ReleaseNotificationModule,
+    BillingNoticeModule,
     DeathVerificationQueueModule,
   ],
   providers: [
     MessageReleaseProcessor,
     MessageReleaseReconciler,
     ReleaseNotificationProcessor,
+    BillingNoticeProcessor,
+    CredentialExpiryCheck,
+    BackupFreshnessCheck,
     DeathVerificationProcessor,
     AnnouncementTestQueue,
     AnnouncementTestProcessor,

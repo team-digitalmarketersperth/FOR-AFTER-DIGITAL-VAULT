@@ -22,7 +22,7 @@ import { FakeMediaStorage } from './fake-media-storage.js';
 import { verifyEmail } from './verify-email.js';
 
 // Phase 12C: storage quota against real PostgreSQL (row locks, sums), with a
-// tiny limit so nothing large is ever stored. Fake ImageKit and scanner.
+// tiny limit so nothing large is ever stored. Fake media storage and scanner.
 describe('Storage quota (e2e, PostgreSQL)', () => {
   const LIMIT = 10_000;
   let app: NestExpressApplication;

@@ -12,7 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type Stripe from 'stripe';
 import { paginate, writeAuditLog, type AuditActor } from '../audit/audit-log.service.js';
-import { AuditActorType, AuditEventType, CheckoutAttemptStatus, type PaidTier, Prisma, UserRole } from '../generated/prisma/client.js';
+import { AuditActorType, AuditEventType, BillingNoticeKind, CheckoutAttemptStatus, type PaidTier, Prisma, UserRole } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   ACCESS_STATES,
@@ -116,6 +116,7 @@ const billingSelect = {
       stripeSubscriptionId: true,
       additionalSubscriptionIds: true,
       syncedAt: true,
+      reconcileFailingSince: true,
     },
   },
 } satisfies Prisma.UserSelect;
@@ -125,6 +126,12 @@ const DAY = 24 * 60 * 60 * 1000;
 // Sync attempts for one event when another sync commits first; then Stripe's own retry takes over.
 const SYNC_ATTEMPTS = 3;
 class SyncConflict extends Error {}
+// Reconciliation: every account is re-read from Stripe at least this often, a bounded batch per tick (Stripe reads per
+// tick: about 2 per account). A claim is a lease, so a crashed process's accounts come back when it lapses.
+// shortcut: fixed values (10 accounts a minute covers 14,400 accounts in 6 hours); make them config if that is outgrown.
+const RECONCILE_EVERY_MS = 6 * 60 * 60 * 1000;
+const RECONCILE_BATCH = 10;
+const RECONCILE_LEASE_MS = 10 * 60 * 1000;
 
 @Injectable()
 export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -134,6 +141,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly appUrl: string;
   private readonly reconcileMs: number;
   private timer?: NodeJS.Timeout;
+  private ticking?: Promise<unknown>;
   // Webhook syncs for one Stripe customer, one at a time in this process (the tail of each customer's chain).
   private readonly customerSyncs = new Map<string, Promise<unknown>>();
 
@@ -163,7 +171,13 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   // Same pattern as the media cleanup: a tick only re-reads PostgreSQL and Stripe, so a missed one loses nothing.
   onApplicationBootstrap(): void {
     if (!this.reconcileMs || !this.policy.enabled || !this.stripe.configured) return;
-    this.timer = setInterval(() => void this.reconcileOpenCheckouts().catch(() => undefined), this.reconcileMs);
+    // One tick at a time in this process: a slow Stripe never stacks ticks.
+    this.timer = setInterval(() => {
+      this.ticking ??= this.reconcileOpenCheckouts()
+        .then(() => this.reconcileAccounts())
+        .catch(() => undefined)
+        .finally(() => (this.ticking = undefined));
+    }, this.reconcileMs);
     this.timer.unref();
   }
 
@@ -194,6 +208,61 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       });
     }
     await this.settleExpiredAttempts();
+  }
+
+  /**
+   * Durable reconciliation. A webhook Stripe stopped retrying (or never sent) leaves stale state that can grant too much
+   * (a missed cancellation or downgrade) or too little (a missed renewal failure loses the grace; a missed recovery or
+   * Checkout leaves a payer without their plan). Each account is re-read through the webhook's own versioned sync, so
+   * coverage and grace come from the same paid-invoice rules and a concurrent webhook (any process) wins or retries.
+   * Claimed in batches, least recently reconciled first (none is skipped for good); SKIP LOCKED keeps processes apart.
+   * A failed read changes nothing stored: no coverage granted or removed. It backs off (1, 2, 4 … 60 minutes) and is
+   * shown to admins (syncFailingSince) until a read succeeds.
+   */
+  async reconcileAccounts(now = new Date()) {
+    const at = (ms: number) => Prisma.sql`${new Date(now.getTime() + ms).toISOString()}::timestamp`;
+    const claimed = await this.prisma.$queryRaw<{ id: string }[]>`
+      UPDATE "BillingAccount" SET "reconcileClaimedUntil" = ${at(RECONCILE_LEASE_MS)}
+      WHERE id IN (
+        SELECT id FROM "BillingAccount"
+        WHERE livemode = ${this.stripe.livemode}
+          AND ("reconcileClaimedUntil" IS NULL OR "reconcileClaimedUntil" <= ${at(0)})
+          AND ("reconciledAt" IS NULL OR "reconciledAt" <= ${at(-RECONCILE_EVERY_MS)})
+        ORDER BY "reconciledAt" ASC NULLS FIRST, id
+        LIMIT ${RECONCILE_BATCH}
+        FOR UPDATE SKIP LOCKED)
+      RETURNING id`;
+    for (const { id } of claimed) await this.reconcileAccount(id, now);
+    return claimed.length;
+  }
+
+  private async reconcileAccount(id: string, now: Date) {
+    let userId = '?';
+    try {
+      const account = await this.prisma.billingAccount.findUniqueOrThrow({ where: { id } });
+      userId = account.userId;
+      // No subscription stored yet: a missed Checkout may have created one.
+      const subscriptionId =
+        account.stripeSubscriptionId ??
+        (await this.stripe.listSubscriptions(account.stripeCustomerId)).find((s) => s.livemode === account.livemode)?.id;
+      if (subscriptionId) {
+        await this.sync(null, account, subscriptionId, 'reconciliation').catch((err: unknown) => {
+          if (!(err instanceof SyncConflict)) throw err; // a concurrent sync committed a newer Stripe read
+        });
+      }
+      await this.prisma.billingAccount.update({
+        where: { id },
+        data: { reconciledAt: now, reconcileClaimedUntil: null, reconcileFailingSince: null, reconcileFailures: 0 },
+      });
+    } catch {
+      const failed = await this.prisma.$queryRaw<{ failures: number }[]>`
+        UPDATE "BillingAccount" SET
+          "reconcileFailures" = "reconcileFailures" + 1,
+          "reconcileFailingSince" = COALESCE("reconcileFailingSince", ${now.toISOString()}::timestamp),
+          "reconcileClaimedUntil" = ${now.toISOString()}::timestamp + LEAST(interval '1 minute' * power(2, "reconcileFailures"), interval '60 minutes')
+        WHERE id = ${id}::uuid RETURNING "reconcileFailures" AS failures`.catch(() => []); // database down: the lease lapses
+      this.logger.error(`billing_reconcile_failed user ${userId} failures ${failed[0]?.failures ?? '?'}`);
+    }
   }
 
   /**
@@ -694,9 +763,14 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     return result;
   }
 
-  /** `event` null: a sync started by a Checkout refusal (no Stripe event to record as processed). */
-  private async sync(event: Stripe.Event | null, account: BillingAccount, subscriptionId: string) {
-    const ref = event?.id ?? 'checkout_refusal';
+  /** `event` null: a sync started by a Checkout refusal or by reconciliation (no Stripe event to record as processed). */
+  private async sync(
+    event: Stripe.Event | null,
+    account: BillingAccount,
+    subscriptionId: string,
+    origin: 'checkout_refusal' | 'reconciliation' = 'checkout_refusal',
+  ) {
+    const ref = event?.id ?? origin;
     const listed = await this.stripe.listSubscriptions(account.stripeCustomerId);
     const named = listed.find((s) => s.id === subscriptionId) ?? (await this.stripe.retrieveSubscription(subscriptionId));
     if (stripeId(named.customer) !== account.stripeCustomerId || named.livemode !== account.livemode) {
@@ -752,6 +826,11 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       best.currentPeriodEnd?.getTime() === account.currentPeriodEnd?.getTime() &&
       best.graceEndsAt?.getTime() === account.graceEndsAt?.getTime() &&
       additional.join(',') === [...account.additionalSubscriptionIds].sort().join(',');
+    if (!event && origin === 'reconciliation' && unchanged) return { received: true, unchanged: true }; // nothing missed
+    if (!event && origin === 'reconciliation') {
+      // A correction means a webhook never arrived: worth an operator's look.
+      this.logger.warn(`billing_reconcile_corrected user ${account.userId} status ${account.subscriptionStatus} -> ${best.status}`);
+    }
     if (!current && unchanged) {
       // An event about a subscription the account has moved on from: nothing applied, so no sync audit row.
       if (event) await this.markProcessed(event);
@@ -778,13 +857,21 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         },
       });
       if (!count) throw new SyncConflict(); // rolls back the event id too, so this event is still processed
+      // Step 3 billing emails: cancelled for non-payment is recorded when it happens, in this transaction (the account
+      // stores no cancellation time, so a later planner could not tell a new cancellation from an old one).
+      if (best.status === 'canceled' && best.graceEndsAt && best.currentPeriodEnd && account.subscriptionStatus !== 'canceled') {
+        await tx.billingNotice.createMany({
+          data: [{ billingAccountId: account.id, kind: BillingNoticeKind.CANCELLED_NONPAYMENT, periodEnd: best.currentPeriodEnd, dueAt: now }],
+          skipDuplicates: true,
+        });
+      }
       await writeAuditLog(tx, {
         eventType: AuditEventType.SUBSCRIPTION_SYNCED,
         actor: { type: AuditActorType.SYSTEM, userId: null },
         subjectType: 'User',
         subjectId: account.userId,
         metadata: {
-          stripeEvent: event?.type ?? 'checkout_refusal',
+          stripeEvent: event?.type ?? origin,
           previousStatus: account.subscriptionStatus,
           newStatus: best.status,
           plan: mapped.plan,
@@ -868,6 +955,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       currentPeriodEnd: r.billingAccount?.currentPeriodEnd?.toISOString() ?? null,
       graceEndsAt: r.billingAccount?.graceEndsAt?.toISOString() ?? null,
       lastSyncedAt: r.billingAccount?.syncedAt?.toISOString() ?? null,
+      // Reconciliation reads have failed since then (Stripe unreadable or a mismatch): stored state may be stale.
+      syncFailingSince: r.billingAccount?.reconcileFailingSince?.toISOString() ?? null,
     };
   }
 
@@ -887,6 +976,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
           ? { billingAccount: { is: { OR: [{ stripeSubscriptionId: q.subscriptionReference }, { additionalSubscriptionIds: { has: q.subscriptionReference } }] } } }
           : {},
         q.alert === 'multiple_subscriptions' ? { billingAccount: { is: { NOT: { additionalSubscriptionIds: { isEmpty: true } } } } } : {},
+        q.alert === 'sync_failing' ? { billingAccount: { is: { reconcileFailingSince: { not: null } } } } : {},
         q.from || q.to ? { createdAt: { ...(q.from && { gte: new Date(q.from) }), ...(q.to && { lte: new Date(q.to) }) } } : {},
       ],
     };
@@ -899,6 +989,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       q.accountId && Prisma.sql`u.id = ${q.accountId}::uuid`,
       q.subscriptionReference && Prisma.sql`(b."stripeSubscriptionId" = ${q.subscriptionReference} OR ${q.subscriptionReference} = ANY(b."additionalSubscriptionIds"))`,
       q.alert === 'multiple_subscriptions' && Prisma.sql`cardinality(b."additionalSubscriptionIds") > 0`,
+      q.alert === 'sync_failing' && Prisma.sql`b."reconcileFailingSince" IS NOT NULL`,
       q.from && Prisma.sql`u."createdAt" >= ${ts(q.from)}`,
       q.to && Prisma.sql`u."createdAt" <= ${ts(q.to)}`,
     ].filter((f): f is Prisma.Sql => !!f);

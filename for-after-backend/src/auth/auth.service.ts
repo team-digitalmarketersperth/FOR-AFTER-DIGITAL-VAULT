@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -43,8 +44,27 @@ export const TOO_MANY_SIGN_INS =
   'Too many sign-in attempts. Please wait a few minutes and try again.';
 type RequestMeta = { ip?: string; userAgent?: string };
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+const hashingLog = new Logger('PasswordHashing');
+/**
+ * argon2 runs natively. When the process cannot get memory its allocation fails and it rejects with a bare
+ * Error ("Memory allocation error") carrying no JS stack: that reached sign-in as an anonymous 500 with nothing in
+ * the log. Its messages are fixed library strings (never the password or hash), so the message is logged; an
+ * allocation failure is temporary, so it answers 503. Anything else still fails as before, but named.
+ */
+export async function passwordHashing<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (err) {
+    const message = err instanceof Error ? err.message.slice(0, 80) : typeof err;
+    hashingLog.error(`password_hashing_failed (argon2: ${message})`);
+    if (message === 'Memory allocation error') {
+      throw new ServiceUnavailableException('Service temporarily unavailable. Please try again shortly.');
+    }
+    throw err;
+  }
+}
 const argon2id = (password: string) =>
-  argon2.hash(password, { type: argon2.argon2id });
+  passwordHashing(argon2.hash(password, { type: argon2.argon2id }));
 
 @Injectable()
 export class AuthService {
@@ -245,9 +265,8 @@ export class AuthService {
       throw refuse();
     }
     const found = await this.users.findByEmail(dto.email);
-    const valid = await argon2.verify(
-      found?.passwordHash ?? (await this.dummyHash),
-      dto.password,
+    const valid = await passwordHashing(
+      (async () => argon2.verify(found?.passwordHash ?? (await this.dummyHash), dto.password))(),
     );
     if (!found || !valid) throw new UnauthorizedException(INVALID_CREDENTIALS);
     // PROD-006: no Customer session before the address is verified. Same
@@ -301,7 +320,7 @@ export class AuthService {
    */
   private async verifyCurrentPassword(userId: string, password: string) {
     const hash = await this.users.findPasswordHash(userId);
-    if (!hash || !(await argon2.verify(hash, password))) {
+    if (!hash || !(await passwordHashing(argon2.verify(hash, password)))) {
       throw new BadRequestException('Your current password is incorrect.');
     }
   }

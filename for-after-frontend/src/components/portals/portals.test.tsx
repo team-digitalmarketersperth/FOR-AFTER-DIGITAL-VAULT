@@ -298,6 +298,38 @@ describe('Released messages (FE-22, FE-23)', () => {
     expect(screen.queryByRole('region', { name: 'Earlier messages' })).not.toBeInTheDocument();
   });
 
+  it('pages: a full page offers "Show more", which asks for the page after its last item; a short page ends the list', async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 9, 1) - i * 60_000).toISOString();
+    const first = Array.from({ length: 50 }, (_, i) => msg(`m${i}`, `Message ${i}`, 'TEXT', at(i)));
+    const second = [msg('m50', 'Message 50', 'TEXT', at(50)), msg('m51', 'Message 51', 'TEXT', at(51))];
+    const urls: string[] = [];
+    routeFetch({
+      'GET /recipient/messages': (_b, url) => {
+        urls.push(url!.search);
+        return json(200, url!.searchParams.has('cursorId') ? second : first);
+      },
+    });
+    renderWithClient(<ReleasedMessageList />);
+    expect(await screen.findByText('50 messages shared with you so far')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Show more messages' }));
+    expect(await screen.findByText('52 messages shared with you')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show more messages' })).not.toBeInTheDocument();
+    expect(urls).toEqual(['?limit=50', `?limit=50&cursorReleasedAt=${encodeURIComponent(at(49))}&cursorId=m49`]);
+    const rows = within(screen.getByRole('region', { name: 'Earlier messages' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(51);
+    expect(within(rows[50]).getByRole('heading').textContent).toBe('Message 51');
+  });
+
+  it('a failed next page keeps the messages already shown and says so', async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 9, 1) - i * 60_000).toISOString();
+    const first = Array.from({ length: 50 }, (_, i) => msg(`m${i}`, `Message ${i}`, 'TEXT', at(i)));
+    routeFetch({ 'GET /recipient/messages': (_b, url) => (url!.searchParams.has('cursorId') ? json(500, { statusCode: 500 }) : json(200, first)) });
+    renderWithClient(<ReleasedMessageList />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show more messages' }));
+    expect(await screen.findByText("We couldn't load more messages. Please try again.")).toBeInTheDocument();
+    expect(screen.getByText('50 messages shared with you so far')).toBeInTheDocument();
+  });
+
   it('nothing released yet: a calm empty state that hints at nothing pending', async () => {
     routeFetch({ 'GET /recipient/messages': json(200, []) });
     renderWithClient(<ReleasedMessageList />);
@@ -379,11 +411,11 @@ describe('Released messages (FE-22, FE-23)', () => {
       'GET /recipient/messages/m1/media': json(200, [
         { id: 'v1', kind: 'VIDEO', originalFileName: 'hello.mp4', mimeType: 'video/mp4', sizeBytes: 9000, uploadedAt: null },
       ]),
-      'GET /recipient/messages/m1/media/v1/access-url': json(200, { url: 'https://media.test/v?ik-s=1', expiresAt: '2030-01-01T00:00:00Z' }),
+      'GET /recipient/messages/m1/media/v1/access-url': json(200, { url: 'https://media.test/v?X-Amz-Signature=1', expiresAt: '2030-01-01T00:00:00Z' }),
     });
     renderWithClient(<ReleasedMessageView id="m1" />);
     await userEvent.click(await screen.findByRole('button', { name: 'Watch' }));
-    expect(await screen.findByLabelText('Play hello.mp4')).toHaveAttribute('src', 'https://media.test/v?ik-s=1');
+    expect(await screen.findByLabelText('Play hello.mp4')).toHaveAttribute('src', 'https://media.test/v?X-Amz-Signature=1');
     expect(api.called('GET', '/recipient/messages/m1/media/v1/access-url')).toHaveLength(1);
     expect(screen.queryByText(/can.t be shown here/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Remove|Add a video/ })).not.toBeInTheDocument();
@@ -419,6 +451,7 @@ const account = (over: object = {}) => ({
   relationship: 'Friend',
   hasPreservedContent: true,
   deathVerificationStatus: null,
+  namedAt: '2026-01-01T00:00:00.000Z',
   ...over,
 });
 
@@ -529,9 +562,59 @@ describe('Trusted Contact portal (FE-24 to FE-27)', () => {
     expect(screen.getByText(/you don't confirm the death yourself, and a report never releases any messages/)).toBeInTheDocument();
   });
 
+  it('pages the account list: "Show more accounts" asks for the page after the last one shown', async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString();
+    const people = Array.from({ length: 51 }, (_, i) =>
+      account({ trustedContactId: `t${i}`, accountHolder: { displayName: `Person ${i}` }, namedAt: at(i) }),
+    );
+    const urls: string[] = [];
+    routeFetch({
+      'GET /trusted-contact/accounts': (_b, url) => {
+        urls.push(url!.search);
+        return json(200, url!.searchParams.has('cursorId') ? people.slice(50) : people.slice(0, 50));
+      },
+    });
+    renderWithClient(<AccountList />);
+    expect(await screen.findByRole('link', { name: /Person 49/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Show more accounts' }));
+    expect(await screen.findByRole('link', { name: /Person 50/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show more accounts' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /Person \d+/ })).toHaveLength(51);
+    expect(urls).toEqual(['?limit=50', `?limit=50&cursorNamedAt=${encodeURIComponent(at(49))}&cursorId=t49`]);
+  });
+
+  it('a failed next page of accounts keeps the accounts already shown and says so', async () => {
+    const first = Array.from({ length: 50 }, (_, i) => account({ trustedContactId: `t${i}`, accountHolder: { displayName: `Person ${i}` } }));
+    routeFetch({ 'GET /trusted-contact/accounts': (_b, url) => (url!.searchParams.has('cursorId') ? json(500, { statusCode: 500 }) : json(200, first)) });
+    renderWithClient(<AccountList />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show more accounts' }));
+    expect(await screen.findByText("We couldn't load more accounts. Please try again.")).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /Person \d+/ })).toHaveLength(50);
+  });
+
+  it('an account opens from its own GET, never by searching the paged list', async () => {
+    const api = routeFetch({
+      'GET /trusted-contact/accounts/t77': json(200, account({ trustedContactId: 't77', accountHolder: { displayName: 'Page Two Person' } })),
+      'GET /trusted-contact/accounts/t77/death-verification': json(200, { status: null, reportedByYou: false, openedAt: null, canReport: true }),
+    });
+    renderWithClient(<AccountStatus id="t77" />);
+    expect(await screen.findByRole('heading', { name: 'Page Two Person' })).toBeInTheDocument();
+    expect(api.called('GET', '/trusted-contact/accounts')).toHaveLength(0);
+  });
+
+  it('someone else\'s or a removed account (404) shows not found', async () => {
+    routeFetch({
+      'GET /trusted-contact/accounts/t9': json(404, { statusCode: 404, message: 'Account not found.' }),
+      'GET /trusted-contact/accounts/t9/death-verification': json(404, { statusCode: 404, message: 'Account not found.' }),
+    });
+    renderWithClient(<AccountStatus id="t9" />);
+    expect(await screen.findByRole('heading', { name: 'We couldn’t find this account' })).toBeInTheDocument();
+  });
+
   it.each([...CASE_STATUSES, null] as (CaseStatus | null)[])('describes the %s status humanely', async (status) => {
     routeFetch({
       'GET /trusted-contact/accounts': json(200, [account({ deathVerificationStatus: status })]),
+      'GET /trusted-contact/accounts/t1': json(200, account({ deathVerificationStatus: status })),
       // As the API answers: only a VERIFIED case can never be reported again.
       'GET /trusted-contact/accounts/t1/death-verification': json(200, {
         status,
@@ -555,6 +638,7 @@ describe('Trusted Contact portal (FE-24 to FE-27)', () => {
   it('a contact who reported into a closed case may report again (the API decides)', async () => {
     routeFetch({
       'GET /trusted-contact/accounts': json(200, [account({ deathVerificationStatus: 'CANCELLED' })]),
+      'GET /trusted-contact/accounts/t1': json(200, account({ deathVerificationStatus: 'CANCELLED' })),
       'GET /trusted-contact/accounts/t1/death-verification': json(200, {
         status: 'CANCELLED',
         reportedByYou: true,
@@ -569,6 +653,7 @@ describe('Trusted Contact portal (FE-24 to FE-27)', () => {
   const reportRoutes = (reportResponse: Response) =>
     routeFetch({
       'GET /trusted-contact/accounts': json(200, [account()]),
+      'GET /trusted-contact/accounts/t1': json(200, account()),
       'GET /trusted-contact/accounts/t1/death-verification': json(200, { status: null, reportedByYou: false, openedAt: null, canReport: true }),
       'POST /trusted-contact/accounts/t1/death-reports': reportResponse,
     });
@@ -610,10 +695,10 @@ describe('Trusted Contact portal (FE-24 to FE-27)', () => {
     // mutation is still settling (the order seen in a real browser).
     let reported = false;
     const api = routeFetch({
-      'GET /trusted-contact/accounts': (() =>
+      'GET /trusted-contact/accounts/t1': (() =>
         reported
-          ? new Promise((r) => setTimeout(() => r(json(200, [account()])), 100))
-          : json(200, [account()])) as unknown as Response,
+          ? new Promise((r) => setTimeout(() => r(json(200, account())), 100))
+          : json(200, account())) as unknown as Response,
       'GET /trusted-contact/accounts/t1/death-verification': () =>
         json(200, reported
           ? { status: 'PENDING_VERIFICATION', reportedByYou: true, openedAt: '2026-09-30T00:00:00Z', canReport: false }
@@ -779,11 +864,12 @@ describe('Trusted Contact supporting evidence (Phase 19A)', () => {
     let list: object[] = [];
     return routeFetch({
       'GET /trusted-contact/accounts': json(200, [account({ deathVerificationStatus: 'SAFEGUARD_ACTIVE' })]),
+      'GET /trusted-contact/accounts/t1': json(200, account({ deathVerificationStatus: 'SAFEGUARD_ACTIVE' })),
       'GET /trusted-contact/accounts/t1/death-verification': json(200, status()),
       [`GET ${BASE}`]: () => json(200, list),
       [`POST ${BASE}/upload-url`]: json(201, {
         mediaAssetId: 'e2',
-        upload: { url: 'https://upload.test/files', fields: { token: 'signed' } },
+        upload: { url: 'https://bucket.test/', fields: { key: 'staging/k', Policy: 'signed' }, fileId: FAKE_PROVIDER_FILE_ID },
         expiresAt: '2026-10-13T00:10:00Z',
       }),
       [`POST ${BASE}/e2/complete`]: () => {

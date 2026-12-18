@@ -149,7 +149,8 @@ export function configureApp(
         secure: secureCookies,
         sameSite: 'lax',
         path: '/',
-        // Unset on localhost; .forafter.com.au in production.
+        // Leave unset everywhere: host-only on the app host (the frontend proxies /api/v1). A parent domain such
+        // as .forafter.com.au would also send the session to the marketing site's server.
         domain: config.get<string>('COOKIE_DOMAIN') || undefined,
         maxAge: ttlSeconds * 1000,
       },

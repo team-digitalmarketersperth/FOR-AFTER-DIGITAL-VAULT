@@ -1,9 +1,9 @@
 import type { Page } from '@playwright/test';
 import { API, PNG } from './helpers';
-import { expect, test } from './imagekit';
+import { expect, test } from './media-files';
 
 // Storage Manager against the real local API, PostgreSQL and the development
-// ImageKit account (tiny synthetic PNGs, deleted afterwards by the imagekit
+// media bucket (tiny synthetic PNGs, deleted afterwards by the media-files
 // fixture). Needs an API started with STORAGE_LIMIT_BYTES = 2 × the PNG size,
 // so two pixels fill the quota; skipped otherwise.
 test.use({ storageState: 'e2e/.auth/a.json' });

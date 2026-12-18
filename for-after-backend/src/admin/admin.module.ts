@@ -7,6 +7,7 @@ import { HealthModule } from '../health/health.module.js';
 import { IpBlockModule } from '../ip-blocks/ip-block.module.js';
 import { MessageReleaseModule } from '../message-release/message-release.module.js';
 import { ReleaseNotificationModule } from '../release-notifications/release-notification.module.js';
+import { BillingNoticeModule } from '../billing-notices/billing-notice.module.js';
 import { UsersModule } from '../users/users.module.js';
 import {
   AdminAccessController,
@@ -44,6 +45,7 @@ import { SystemHealthService } from './system-health.service.js';
     MessageReleaseModule,
     DeathVerificationModule,
     ReleaseNotificationModule,
+    BillingNoticeModule,
     HealthModule,
     AssistantModule,
     AuthModule,

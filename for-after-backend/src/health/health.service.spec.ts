@@ -46,4 +46,12 @@ describe('HealthService', () => {
       ).checkRedis(),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
+
+  it('ready needs both stores: either one down answers 503', async () => {
+    const ok = () => Promise.resolve([{ '?column?': 1 }]);
+    const down = () => Promise.reject(new Error('down'));
+    await expect(serviceWith(ok).checkReady()).resolves.toEqual({ status: 'ok', database: 'connected', redis: 'connected' });
+    await expect(serviceWith(down).checkReady()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(serviceWith(ok, down).checkReady()).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
 });

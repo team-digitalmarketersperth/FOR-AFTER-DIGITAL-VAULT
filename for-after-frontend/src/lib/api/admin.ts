@@ -297,6 +297,7 @@ export const AUDIT_EVENT_TYPES = [
   'DEAD_LETTER_RETRY_REQUESTED',
   'IP_BLOCK_CREATED',
   'IP_BLOCK_REVOKED',
+  'BACKUP_COMPLETED',
 ] as const;
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
 // CUSTOMER: a Customer acting on their own account (Step 22, PASSWORD_CHANGED).
@@ -656,6 +657,8 @@ export type BillingSummary = {
   /** S2-002: end of the 7-day renewal grace after a failed payment; null = none. */
   graceEndsAt?: string | null;
   lastSyncedAt: string | null;
+  /** Periodic Stripe reconciliation has failed since then (stored state may be stale); null = last read succeeded. */
+  syncFailingSince?: string | null;
 };
 export const BILLING_FILTERS = ['trial_active', 'trial_expired', 'paid_active', 'cancellation_scheduled', 'payment_issue', 'payment_pending', 'plan_unresolved', 'access_ended'] as const;
 export type BillingFilters = {
@@ -717,7 +720,7 @@ export type FailedJob = {
 };
 
 // Phase 17A: durable dead letters (PostgreSQL). Ids and safe categories only.
-export const DEAD_LETTER_QUEUES = ['message-release', 'death-verification', 'email-delivery'] as const;
+export const DEAD_LETTER_QUEUES = ['message-release', 'death-verification', 'email-delivery', 'billing-notice'] as const;
 export const DEAD_LETTER_STATUSES = ['OPEN', 'REQUEUED', 'RESOLVED'] as const;
 export type DeadLetterStatus = (typeof DEAD_LETTER_STATUSES)[number];
 export type OpsAlertStatus = 'PENDING' | 'SENT' | 'FAILED' | 'NOT_CONFIGURED';

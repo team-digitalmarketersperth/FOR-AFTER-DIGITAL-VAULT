@@ -38,7 +38,7 @@ import { answerRevisionOf, revisionOf } from './revision.js';
 // Trial restrictions Step 6: after an enforced trial ends (no paid entitlement), creating and editing content is refused
 // with 402 and a reason code; reading, existing downloads and deleting stay open. Controlled clock: only `Date` is faked,
 // pinned around a fixed trial end (END), so the boundary never depends on the machine clock. Real PostgreSQL; fake
-// ImageKit, scanner, email and SMS; Stripe unconfigured (never called).
+// media storage, scanner, email and SMS; Stripe unconfigured (never called).
 describe('Expired trial: read-only access (e2e, PostgreSQL)', () => {
   const DAY = 86_400_000;
   const END = new Date('2030-01-01T00:00:00.000Z');

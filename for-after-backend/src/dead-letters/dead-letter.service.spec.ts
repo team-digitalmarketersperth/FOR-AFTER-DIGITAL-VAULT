@@ -1,3 +1,4 @@
+import type { BillingNoticeQueue } from '../billing-notices/billing-notice-queue.service.js';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
@@ -424,6 +425,7 @@ describe('AdminQueuesService dead letters', () => {
       releases as unknown as MessageReleaseQueue,
       deaths as unknown as DeathVerificationQueue,
       emails as unknown as ReleaseNotificationQueue,
+      { queue: {}, requeue: vi.fn(async () => undefined) } as unknown as BillingNoticeQueue,
     );
     return { ...ctx, admin: service, releases, deaths, emails };
   };

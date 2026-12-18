@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
-import { expect, messageMediaFileIds, test } from './imagekit';
+import { expect, isBucketUpload, messageMediaKeys, test } from './media-files';
 import { API, PNG, WAV } from './helpers';
 
 // Customer A's session (from vault.setup.ts). Runs against the real local API,
-// PostgreSQL, Redis and the development ImageKit account (Phase 12). Uploads are
-// real browser POSTs to ImageKit with the API's signed upload token; only
+// PostgreSQL, Redis and the local API's private media bucket. Uploads are
+// real browser POSTs to the bucket with the API's presigned policy; only
 // synthetic files are used, and the backend verifies every one.
 test.use({ storageState: 'e2e/.auth/a.json' });
 
@@ -119,7 +119,7 @@ test('TEXT message: draft → edit → FIXED_DATE → locked → unschedule → 
   await expect(page.getByRole('link', { name: 'Edit' })).toBeVisible();
 });
 
-test('PHOTO, AUDIO and MIXED messages upload to ImageKit, reach READY and schedule', async ({ page }) => {
+test('PHOTO, AUDIO and MIXED messages upload to the bucket, reach READY and schedule', async ({ page }) => {
   await addPerson(page, 'Pia');
 
   await newDraft(page, 'Photos', 'Pia');
@@ -137,33 +137,26 @@ test('PHOTO, AUDIO and MIXED messages upload to ImageKit, reach READY and schedu
   await schedule(page, 'On a date you choose');
 });
 
-test('a failed upload stays unfinished and blocks scheduling; retry and the browser recorder reach READY', async ({ page }) => {
+test('a failed upload leaves nothing behind and cannot be scheduled; retry and the browser recorder reach READY', async ({ page }) => {
   await addPerson(page, 'Rory');
   await newDraft(page, 'Voice', 'Rory');
   const id = page.url().split('/').pop();
   const media = async () => (await (await page.request.get(`${API}/messages/${id}/media`)).json()) as { status: string }[];
 
-  // The upload to ImageKit fails (as with a dropped connection): the asset never looks READY.
-  await page.route(/upload\.imagekit\.io/, (route) => (route.request().method() === 'POST' ? route.abort() : route.fallback()));
+  // The upload to the bucket fails (as with a dropped connection): the client removes the unconfirmed asset, so it
+  // neither blocks scheduling nor keeps storage reserved; an AUDIO draft with no audio still cannot be scheduled.
+  const toBucket = (url: URL) => isBucketUpload(url.href);
+  await page.route(toBucket, (route) => (route.request().method() === 'POST' ? route.abort() : route.fallback()));
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Upload audio' }).click();
   await (await chooser).setFiles({ name: 'hello.wav', mimeType: 'audio/wav', buffer: WAV });
   const failed = page.getByRole('alert').filter({ hasText: 'Upload failed' });
   await expect(failed).toBeVisible();
-  expect((await media()).map((m) => m.status)).toEqual(['PENDING_UPLOAD']);
+  await expect.poll(async () => (await media()).map((m) => m.status)).toEqual([]);
   expect((await page.request.post(`${API}/messages/${id}/schedule`, { data: { triggerType: 'ON_DEATH' } })).status()).toBe(409);
-  await page.unroute(/upload\.imagekit\.io/);
+  await page.unroute(toBucket);
   await failed.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByText('Audio added')).toBeVisible();
-
-  // The unfinished attempt is shown as such and can be removed; the Draft is untouched.
-  await page.reload();
-  await page
-    .getByRole('listitem')
-    .filter({ hasText: 'Upload not finished' })
-    .getByRole('button', { name: 'Remove hello.wav' })
-    .click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
   await expect.poll(async () => (await media()).map((m) => m.status)).toEqual(['READY']);
 
   // Browser recording (Chromium's fake microphone, see playwright.config.ts).
@@ -175,7 +168,7 @@ test('a failed upload stays unfinished and blocks scheduling; retry and the brow
   await schedule(page, 'After my passing');
 });
 
-test('VIDEO message: upload to ImageKit, READY, signed preview, schedule (Phase 12)', async ({ page }) => {
+test('VIDEO message: upload to the bucket, READY, signed preview, schedule (Phase 12)', async ({ page }) => {
   await addPerson(page, 'Vera');
   await newDraft(page, 'Video', 'Vera');
   await expect(page.getByText('Add at least one video.')).toBeVisible();
@@ -183,7 +176,7 @@ test('VIDEO message: upload to ImageKit, READY, signed preview, schedule (Phase 
   await page.getByRole('button', { name: 'Watch' }).click();
   // A short-lived signed URL of the private original, never a public link.
   const player = page.getByLabel('Play hello.webm');
-  await expect(player).toHaveAttribute('src', /ik-s=.+/);
+  await expect(player).toHaveAttribute('src', /X-Amz-Signature=.+/);
   await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(0);
   await schedule(page, 'After my passing');
 });
@@ -202,7 +195,7 @@ test('VIDEO recorder: camera preview → record → play back → use → READY 
   await expect(page.getByLabel('Your recording')).toHaveCount(0);
   await page.getByRole('button', { name: 'Watch' }).click();
   const player = page.getByLabel(/^Play recording-.*\.(webm|mp4)$/);
-  await expect(player).toHaveAttribute('src', /ik-s=.+/); // signed provider URL, not the local blob
+  await expect(player).toHaveAttribute('src', /X-Amz-Signature=.+/); // signed provider URL, not the local blob
   await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(0);
   await schedule(page, 'After my passing');
 });
@@ -423,13 +416,13 @@ for (const area of ['my-wishes'] as const) {
 }
 
 // Phase 15B (approved policy), scenarios A + B. A wish with words, a photo, a
-// recording and a video (real browser uploads to ImageKit, verified, scanned),
+// recording and a video (real browser uploads to the bucket, verified, scanned),
 // kept across a reload; then a separate message made from chosen parts, with
 // a person and "After my passing" timing in the normal message page. Nothing
 // is released here (scenario C, portals.spec.ts, covers the verified death).
 test('My Wishes: words + photo/audio/video → reload → create message for loved ones → person → ON_DEATH', async ({
   page,
-  imagekitFiles,
+  bucketFiles,
 }) => {
   test.setTimeout(4 * 60_000);
   const KEY = 'music-and-readings.readings';
@@ -476,7 +469,7 @@ test('My Wishes: words + photo/audio/video → reload → create message for lov
     await expect(page.getByLabel('Your answer')).toHaveValue(text);
   } finally {
     if (messageId) {
-      for (const id of await messageMediaFileIds([messageId])) imagekitFiles.add(id);
+      for (const id of await messageMediaKeys([messageId])) bucketFiles.add(id);
       await page.request.delete(`${API}/messages/${messageId}/schedule`);
       await page.request.delete(`${API}/messages/${messageId}`);
     }

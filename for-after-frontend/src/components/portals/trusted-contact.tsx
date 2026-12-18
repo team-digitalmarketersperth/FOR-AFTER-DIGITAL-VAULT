@@ -38,6 +38,7 @@ import {
   useEvidenceUpload,
   useInvitation,
   useOpenSignedFile,
+  useTrustedAccount,
   useTrustedAccounts,
 } from "@/hooks/use-portals";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
@@ -119,6 +120,8 @@ export function StatusPill({ status }: { status: CaseStatus | null }) {
 
 export function AccountList() {
   const list = useTrustedAccounts();
+  // A failed next page keeps the accounts already shown; only a failed first page is the error state.
+  const accounts = list.data?.pages.flat();
   return (
     <>
       <PageHeader
@@ -132,7 +135,10 @@ export function AccountList() {
       <div className="mb-8">
         <RoleNote />
       </div>
-      <QueryView query={list} loadingLabel="Loading accounts">
+      <QueryView
+        query={{ data: accounts, error: accounts ? null : list.error, isPending: list.isPending, refetch: list.refetch }}
+        loadingLabel="Loading accounts"
+      >
         {(accounts) =>
           accounts.length === 0 ? (
             <EmptyState
@@ -169,6 +175,18 @@ export function AccountList() {
                   </Link>
                 </li>
               ))}
+              {list.hasNextPage && (
+                <li>
+                  <Button type="button" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
+                    {list.isFetchingNextPage ? "Loading…" : "Show more accounts"}
+                  </Button>
+                </li>
+              )}
+              {list.isFetchNextPageError && (
+                <li role="alert" className="text-sm text-danger">
+                  We couldn&apos;t load more accounts. Please try again.
+                </li>
+              )}
             </ul>
           )
         }
@@ -183,11 +201,10 @@ const NOT_FOUND = {
   backLabel: "Back to accounts",
 };
 
-/** The account from the signed-in contact's own list (there is no per-account GET). */
+/** One of the signed-in contact's own accounts (GET /trusted-contact/accounts/:id; the list is paged). */
 function useAccount(id: string) {
-  const list = useTrustedAccounts();
-  const account = list.data?.find((a) => a.trustedContactId === id);
-  return { list, account };
+  const list = useTrustedAccount(id);
+  return { list, account: list.data };
 }
 
 // A CANCELLED or REJECTED case is closed history: a new report starts a new

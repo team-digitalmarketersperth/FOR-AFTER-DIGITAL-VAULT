@@ -22,8 +22,9 @@ const asset = (over: Partial<MediaAsset> = {}): MediaAsset => ({
 const uploadTarget = {
   mediaAssetId: 'a9',
   upload: {
-    url: 'https://upload.test/files',
-    fields: { token: 'signed-token', fileName: 'a9.png', folder: '/for-after/x/photo/' },
+    url: 'https://bucket.test/',
+    fields: { key: 'staging/x/photo/a9.png', Policy: 'signed-policy' },
+    fileId: FAKE_PROVIDER_FILE_ID,
   },
   expiresAt: '2030-01-01T00:00:00Z',
 };
@@ -74,8 +75,8 @@ describe('MediaManager (direct uploads)', () => {
     expect(puts).toHaveLength(1);
     expect(puts[0]).toMatchObject({ method: 'POST', url: uploadTarget.upload.url });
     const form = puts[0].body as FormData;
-    expect(form.get('token')).toBe('signed-token');
-    expect(form.get('folder')).toBe('/for-after/x/photo/');
+    expect(form.get('key')).toBe('staging/x/photo/a9.png');
+    expect(form.get('Policy')).toBe('signed-policy');
     expect((form.get('file') as File).name).toBe('beach.png');
     expect(api.called('POST', '/messages/m1/media/a9/complete')[0].body).toEqual({
       providerFileId: FAKE_PROVIDER_FILE_ID,
@@ -182,7 +183,7 @@ describe('MediaManager (direct uploads)', () => {
         media = [asset({ id: 'a9', kind: 'VIDEO', originalFileName: 'hello.mp4', mimeType: 'video/mp4' })];
         return json(200, media[0]);
       },
-      'GET /messages/m1/media/a9/access-url': json(200, { url: 'https://media.test/v?ik-s=1', expiresAt: '2030-01-01T00:00:00Z' }),
+      'GET /messages/m1/media/a9/access-url': json(200, { url: 'https://media.test/v?X-Amz-Signature=1', expiresAt: '2030-01-01T00:00:00Z' }),
     });
     fakeStorage(200);
     renderWithClient(<MediaManager scope={scope} kinds={['VIDEO']} editable />);
@@ -195,7 +196,7 @@ describe('MediaManager (direct uploads)', () => {
 
     await userEvent.upload(input, new File([new Uint8Array(10)], 'hello.mp4', { type: 'video/mp4' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Watch' }));
-    expect(await screen.findByLabelText('Play hello.mp4')).toHaveAttribute('src', 'https://media.test/v?ik-s=1');
+    expect(await screen.findByLabelText('Play hello.mp4')).toHaveAttribute('src', 'https://media.test/v?X-Amz-Signature=1');
     expect(api.called('POST', '/messages/m1/media/upload-url')[0].body).toMatchObject({ kind: 'VIDEO', mimeType: 'video/mp4' });
   });
 
@@ -477,7 +478,7 @@ describe('Recorder (audio and video)', () => {
           media = [asset({ id: 'a9', kind: 'VIDEO', originalFileName: 'recording.webm', mimeType: 'video/webm' })];
           return json(200, media[0]);
         },
-        'GET /messages/m1/media/a9/access-url': json(200, { url: 'https://media.test/v?ik-s=1', expiresAt: '2030-01-01T00:00:00Z' }),
+        'GET /messages/m1/media/a9/access-url': json(200, { url: 'https://media.test/v?X-Amz-Signature=1', expiresAt: '2030-01-01T00:00:00Z' }),
       });
       const puts = fakeStorage(200);
       renderWithClient(<MediaManager scope={scope} kinds={['VIDEO']} editable />);
@@ -498,7 +499,7 @@ describe('Recorder (audio and video)', () => {
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
       expect(screen.getByRole('button', { name: 'Record a video' })).toBeInTheDocument();
       await userEvent.click(screen.getByRole('button', { name: 'Watch' }));
-      expect(await screen.findByLabelText('Play recording.webm')).toHaveAttribute('src', 'https://media.test/v?ik-s=1');
+      expect(await screen.findByLabelText('Play recording.webm')).toHaveAttribute('src', 'https://media.test/v?X-Amz-Signature=1');
     });
 
     it('a failed upload keeps the recording and offers "Try again"', async () => {

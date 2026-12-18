@@ -32,7 +32,7 @@ import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Updated Plans Step 4: new content media by kind for an entitled, explicitly mapped tier (synthetic tiers set on
 // BillingAccount rows; nothing maps real Stripe subscriptions yet). Premium adds photos and audio, never new video;
-// Complete adds all three; existing files are untouched. Real PostgreSQL; fake ImageKit, scanner, email and SMS.
+// Complete adds all three; existing files are untouched. Real PostgreSQL; fake media storage, scanner, email and SMS.
 describe('Media capabilities by tier (e2e, PostgreSQL)', () => {
   const DAY = 86_400_000;
   let app: NestExpressApplication;

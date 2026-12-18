@@ -30,7 +30,7 @@ import { verifyEmail } from './verify-email.js';
 
 // Phase 13B: a memory becomes an independent DRAFT Message, which then goes
 // through the normal Recipient assignment, schedule, release, grant and
-// Recipient Portal. Real HTTP, PostgreSQL and Redis; fake ImageKit, scanner
+// Recipient Portal. Real HTTP, PostgreSQL and Redis; fake media storage, scanner
 // and OTP delivery. Fictional data only; test users are removed.
 describe('Memory → Message (e2e, Phase 13B)', () => {
   let app: NestExpressApplication;
@@ -62,7 +62,7 @@ describe('Memory → Message (e2e, Phase 13B)', () => {
     await agent.post(api('/auth/login')).send({ email, password }).expect(200);
     return agent;
   };
-  // Upload auth → (fake) direct ImageKit upload → verified complete = READY.
+  // Upload auth → (fake) direct bucket upload → verified complete = READY.
   const attach = async (
     agent: Agent,
     memoryId: string,

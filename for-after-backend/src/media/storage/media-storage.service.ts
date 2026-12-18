@@ -37,13 +37,12 @@ export type UploadTarget = {
 
 /**
  * Provider-neutral media storage used by every media service. Also the DI
- * token: MediaModule binds it to RoutingMediaStorage, tests bind a fake.
- * New uploads always go to the active provider; reads and deletes follow the
- * row's storageProvider. Implementations must never let credentials, signed
+ * token: MediaModule binds it to BucketMediaStorage, tests bind a fake.
+ * Implementations must never let credentials, signed
  * URLs or raw provider errors escape (throw a sanitized error instead).
  */
 export abstract class MediaStorage {
-  /** Where new uploads and copies go; stored on each new row. Absent: the column default (IMAGEKIT). */
+  /** Where new uploads and copies go; stored on each new row. Absent: the column default (RAILWAY). */
   readonly uploadProvider?: MediaStorageProvider;
 
   /** Signed direct-upload instructions for exactly this key, type and size. */

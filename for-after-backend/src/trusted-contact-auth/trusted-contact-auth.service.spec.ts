@@ -55,13 +55,13 @@ const setup = (
   // count: how many candidate rows match; declined: the relationship's decline stands (PROD-001, persisted).
   const count = vi.fn().mockResolvedValue(contacts);
   const declined = { value: false };
-  const findMany = vi.fn(async (args: unknown) =>
-    Array.from({ length: (await count(args)) as number }, () => ({
-      email: DAVID,
-      mobile: MAYA,
-      declinedAt: declined.value ? new Date('2026-11-01T00:00:00Z') : null,
-    })),
-  );
+  // Behaves like PostgreSQL: a declined row only drops out if the query itself filters declinedAt (the SQL form of
+  // declinedRole), so the PROD-001 tests below also pin that filter.
+  const findFirst = vi.fn(async (args: { where: { declinedAt?: null } }) => {
+    if (!((await count(args)) as number)) return null;
+    if (declined.value && 'declinedAt' in args.where) return null;
+    return { email: DAVID, mobile: MAYA, declinedAt: declined.value ? new Date('2026-11-01T00:00:00Z') : null };
+  });
   // Twilio Verify stand-in: approves SMS_CODE only.
   const sms = {
     name: 'fake',
@@ -69,7 +69,7 @@ const setup = (
     check: vi.fn(async (_to: string, code: string) => code === SMS_CODE),
   };
   const service = new TrustedContactAuthService(
-    { trustedContact: { findMany } } as unknown as PrismaService,
+    { trustedContact: { findFirst } } as unknown as PrismaService,
     { client: redis.client } as unknown as RedisService,
     delivery,
     new ConfigService({
@@ -110,6 +110,7 @@ describe('TrustedContactAuthService: request OTP', () => {
         email: DAVID,
         deletedAt: null,
         owner: { deletedAt: null },
+        declinedAt: null,
       },
       select: relationshipAuthority,
     });
@@ -288,7 +289,7 @@ describe('TrustedContactAuthService: SMS sign-in (shared Twilio Verify service)'
     const { service, count } = setup();
     await service.requestSmsOtp(MAYA, 'ip');
     expect(count).toHaveBeenCalledWith({
-      where: { mobile: MAYA, deletedAt: null, owner: { deletedAt: null } },
+      where: { mobile: MAYA, deletedAt: null, owner: { deletedAt: null }, declinedAt: null },
       select: relationshipAuthority,
     });
   });

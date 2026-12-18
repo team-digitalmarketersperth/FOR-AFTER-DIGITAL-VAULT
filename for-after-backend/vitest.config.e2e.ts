@@ -52,6 +52,10 @@ const RELEASE_WORKER_SUITES = [
 const EXCLUSIVE_SUITES = [
   'test/revision-fence-cutover.e2e-spec.ts',
   'test/announcement-audience.e2e-spec.ts',
+  // BillingService.reconcileAccounts claims every billing account in the database.
+  'test/stripe-reconciliation.e2e-spec.ts',
+  // Holds the database-wide backup fence: any suite purging bucket rows meanwhile would see its deletes deferred.
+  'test/backup-fence.e2e-spec.ts',
 ];
 
 export default defineConfig({
@@ -86,7 +90,7 @@ export default defineConfig({
       ADMIN_TOTP_VERIFY_IP_LIMIT: '10000',
       // Phase 12: no periodic media cleanup in tests. Suites share the dev
       // database and use a fake provider, which must never mark real rows'
-      // ImageKit files as deleted.
+      // files as deleted.
       MEDIA_CLEANUP_INTERVAL_SECONDS: '0',
       // Phase 17: no periodic ops-alert retries against the shared dev database.
       OPS_ALERT_RECONCILE_INTERVAL_SECONDS: '0',
@@ -96,7 +100,7 @@ export default defineConfig({
       // fake. Anything else reaches this closed port and fails closed.
       CLAMAV_HOST: '127.0.0.1',
       CLAMAV_PORT: '1',
-      // The ImageKit Free plan limits (code defaults), whatever .env says.
+      // The code-default upload limits, whatever .env says.
       MEDIA_PHOTO_MAX_BYTES: String(20 * 1024 * 1024),
       MEDIA_AUDIO_MAX_BYTES: String(25 * 1024 * 1024),
       MEDIA_VIDEO_MAX_BYTES: String(100 * 1024 * 1024),

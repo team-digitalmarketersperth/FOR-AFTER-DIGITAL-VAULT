@@ -52,6 +52,10 @@ const PAID = ["paid_active", "cancellation_scheduled", "payment_issue"];
 // Updated Plans Step 7: states that already hold a subscription. No second one is offered from here (tier switching and
 // proration aren't built; the API also refuses a second Checkout).
 const HOLDS_SUBSCRIPTION = [...PAID, "payment_pending", "plan_unresolved"];
+/** Grace is over but Stripe still retries the payment: the subscription is live, so the fix is a card update, not a new plan. */
+const retrying = (b: BillingStatus) =>
+  b.state === "access_ended" &&
+  ["past_due", "unpaid"].includes(b.subscription?.status ?? "");
 const CONFIRM_TRIES = 10; // ~30 s of checks after returning from checkout, then a Refresh button
 
 // Ignores a second click before the first request has even re-rendered the button.
@@ -356,6 +360,14 @@ function Current({ b }: { b: BillingStatus }) {
             change anything.
           </Note>
         ))}
+      {retrying(b) && (
+        <Note tone="warning">
+          Your payment still hasn’t gone through. Update your payment details
+          with Manage billing to restore your plan. Until then you can still
+          view, download and delete what you’ve saved, but not add or change
+          anything.
+        </Note>
+      )}
       {b.state === "payment_pending" && (
         <Note tone="warning">
           Your payment hasn’t been confirmed yet. Adding and changing unlock as
@@ -381,7 +393,8 @@ function Current({ b }: { b: BillingStatus }) {
       {b.enforced &&
         !b.hasAccess &&
         b.state !== "plan_unresolved" &&
-        b.state !== "payment_pending" && (
+        b.state !== "payment_pending" &&
+        !retrying(b) && (
         <Note tone="warning">
           Choose a plan to keep adding and changing your messages, memories,
           story and wishes. You can still read everything you’ve saved, and
@@ -685,8 +698,9 @@ function purchase(b: BillingStatus) {
   // No second subscription and no tier switching (not built); the API also refuses a second Checkout.
   // Grace after Stripe cancelled the subscription: nothing is held, so a new plan can be chosen.
   const holds =
-    HOLDS_SUBSCRIPTION.includes(b.state) &&
-    !(b.state === "payment_issue" && b.subscription?.status === "canceled");
+    (HOLDS_SUBSCRIPTION.includes(b.state) &&
+      !(b.state === "payment_issue" && b.subscription?.status === "canceled")) ||
+    retrying(b); // a second Checkout would be refused (409): the live subscription only needs its payment
   const tiers =
     b.enabled && !holds
       ? PAID_TIERS.filter((t) => options.some((o) => o.tier === t))
@@ -741,7 +755,7 @@ function PlanActions({ b }: { b: BillingStatus }) {
 }
 
 /** /settings/plan/choose: the app's one authenticated Checkout entry, offering only what Stripe is configured to sell. */
-export function ChoosePlanPage() {
+export function ChoosePlanPage({ intent }: { intent?: CheckoutOption | null }) {
   const query = useBilling(false);
   return (
     <>
@@ -754,7 +768,7 @@ export function ChoosePlanPage() {
       <QueryView query={query} loadingLabel="Loading plans">
         {(b) => (
           <div className="grid max-w-5xl gap-8">
-            <ChooseBody b={b} />
+            <ChooseBody b={b} intent={intent ?? null} />
           </div>
         )}
       </QueryView>
@@ -762,7 +776,7 @@ export function ChoosePlanPage() {
   );
 }
 
-function ChooseBody({ b }: { b: BillingStatus }) {
+function ChooseBody({ b, intent }: { b: BillingStatus; intent: CheckoutOption | null }) {
   const checkout = useBillingRedirect("checkout");
   const { options, holds, tiers, cantBuy } = purchase(b);
   const url = b.enabled ? plansUrl() : null;
@@ -804,12 +818,23 @@ function ChooseBody({ b }: { b: BillingStatus }) {
         {tiers.map((tier) => (
           <li
             key={tier}
-            className="grid content-start gap-4 rounded-xl border border-border bg-surface p-6"
+            className={cn(
+              "grid content-start gap-4 rounded-xl border bg-surface p-6",
+              intent?.tier === tier ? "border-primary ring-1 ring-primary" : "border-border",
+            )}
           >
             <h2 className="font-heading text-[26px] leading-tight">
               {TIER_LABEL[tier]}
             </h2>
-            <TierCheckout tier={tier} options={options} checkout={checkout} />
+            {intent?.tier === tier && (
+              <p className="text-[15px] text-foreground-secondary">The plan you chose on our website.</p>
+            )}
+            <TierCheckout
+              tier={tier}
+              options={options}
+              checkout={checkout}
+              initial={intent?.tier === tier ? intent.interval : undefined}
+            />
           </li>
         ))}
       </ul>
@@ -834,15 +859,17 @@ function TierCheckout({
   tier,
   options,
   checkout,
+  initial,
 }: {
   tier: PaidTier;
   options: CheckoutOption[];
   checkout: ReturnType<typeof useBillingRedirect>;
+  initial?: PlanKey;
 }) {
   const offered = INTERVALS.filter((i) =>
     options.some((o) => o.tier === tier && o.interval === i),
   );
-  const [picked, setPicked] = useState<PlanKey | null>(offered[0] ?? null);
+  const [picked, setPicked] = useState<PlanKey | null>(initial && offered.includes(initial) ? initial : (offered[0] ?? null));
   const once = useOnce();
   const name = useId();
   const chosen = picked && offered.includes(picked) ? picked : offered[0]!;

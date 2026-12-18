@@ -37,7 +37,7 @@ import { QueueWorkersModule } from '../src/worker.module.js';
 import { verifyEmail } from './verify-email.js';
 
 // Phase 19A end to end: real HTTP, guards, PostgreSQL, Redis and the safeguard
-// worker; the media provider and clamd are in-memory fakes (no ImageKit, no
+// worker; the media provider and clamd are in-memory fakes (no bucket, no
 // network). Evidence is supporting material only: these tests prove it never
 // verifies a case or releases anything. Fictional people and synthetic files
 // only; every test user (and so every case and evidence row) is deleted after.

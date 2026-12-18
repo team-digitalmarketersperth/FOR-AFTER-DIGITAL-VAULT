@@ -47,7 +47,7 @@ const storageKey = '/for-after/users/owner-a/memory-vault/v1/photo/a1.jpg';
 const ref = {
   id: 'a1',
   storageKey,
-  storageProvider: 'IMAGEKIT',
+  storageProvider: 'RAILWAY',
   providerFileId: 'file1',
   createdAt: new Date(),
 };
@@ -151,7 +151,7 @@ describe('MemoryVaultMediaService.createUploadUrl', () => {
     [photo, 'photo', 'jpg'],
     [audio, 'audio', 'mp3'],
   ])(
-    '%o: server-generated ImageKit path, PENDING row, safe response',
+    '%o: server-generated storage path, PENDING row, safe response',
     async (dto, folder, ext) => {
       const { memoryVaultItem, asset, storage, upload, service } = setup();
       const res = await service.createUploadUrl('owner-a', 'v1', {

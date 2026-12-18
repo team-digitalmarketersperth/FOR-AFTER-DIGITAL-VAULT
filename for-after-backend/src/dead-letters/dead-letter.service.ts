@@ -22,6 +22,7 @@ export const DEAD_LETTER_QUEUES = [
   'message-release',
   'death-verification',
   'email-delivery',
+  'billing-notice',
 ] as const;
 export type DeadLetterQueue = (typeof DEAD_LETTER_QUEUES)[number];
 
@@ -60,7 +61,7 @@ export const isTerminalFailure = (job: Job, err: Error | undefined) =>
   job.attemptsMade >= (job.opts.attempts ?? 1);
 
 type JobIds = Partial<
-  Record<'messageId' | 'occurrenceId' | 'caseId' | 'notificationId', unknown>
+  Record<'messageId' | 'occurrenceId' | 'caseId' | 'notificationId' | 'noticeId', unknown>
 >;
 // The canonical business entity behind each queue's id-only payload.
 const ENTITY: Record<DeadLetterQueue, (d: JobIds) => [string, unknown]> = {
@@ -70,6 +71,7 @@ const ENTITY: Record<DeadLetterQueue, (d: JobIds) => [string, unknown]> = {
       : ['Message', d.messageId],
   'death-verification': (d) => ['DeathVerificationCase', d.caseId],
   'email-delivery': (d) => ['ReleaseNotification', d.notificationId],
+  'billing-notice': (d) => ['BillingNotice', d.noticeId],
 };
 
 // Worker outcomes are short categories (released, stale, already_sent, …).

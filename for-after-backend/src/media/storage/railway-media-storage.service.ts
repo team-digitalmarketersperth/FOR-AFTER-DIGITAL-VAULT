@@ -76,6 +76,10 @@ export class RailwayMediaStorage {
     }
     const get = (key: (typeof REQUIRED)[number]) =>
       config.get<string>(key)!.trim();
+    // A dashboard label (e.g. "EU West (Amsterdam, Netherlands)") makes the SDK refuse every request: fail at startup.
+    if (!/^[a-z0-9-]+$/.test(get('MEDIA_BUCKET_REGION'))) {
+      throw new Error('MEDIA_BUCKET_REGION must be a region code such as auto (the bucket REGION variable), not a label.');
+    }
     this.bucket = get('MEDIA_BUCKET_NAME');
     this.client ??= new S3Client({
       region: get('MEDIA_BUCKET_REGION'),

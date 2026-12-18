@@ -31,6 +31,8 @@ const grant = (
 
 const setup = () => {
   const prisma = {
+    // The page's Message ids, in order (GROUP BY + keyset in PostgreSQL; see the e2e suite for the SQL itself).
+    $queryRaw: vi.fn().mockResolvedValue([] as { messageId: string }[]),
     recipientMessageAccessGrant: {
       findMany: vi.fn().mockResolvedValue([]),
       findFirst: vi.fn().mockResolvedValue(null),
@@ -65,6 +67,7 @@ const visibleMedia = {
 describe('RecipientMessagesService', () => {
   it('lists only granted, released, live messages, newest release first', async () => {
     const { prisma, service } = setup();
+    prisma.$queryRaw.mockResolvedValue([{ messageId: MSG2 }, { messageId: MSG }]);
     prisma.recipientMessageAccessGrant.findMany.mockResolvedValue([
       grant(MSG2, LATE, 2),
       grant(MSG, EARLY),
@@ -88,8 +91,26 @@ describe('RecipientMessagesService', () => {
       },
     ]);
     const args = prisma.recipientMessageAccessGrant.findMany.mock.calls[0][0];
-    expect(args.where).toEqual(eligible);
+    expect(args.where).toEqual({ ...eligible, messageId: { in: [MSG2, MSG] } });
     expect(args.orderBy[0]).toEqual({ messageRelease: { releasedAt: 'desc' } });
+    // The page query is bound to this address and the default page size; the list never reads the text.
+    const [, ...values] = prisma.$queryRaw.mock.calls[0] as [unknown, ...unknown[]];
+    expect(JSON.stringify(values)).toContain(SOFIA.emailNormalized);
+    expect(JSON.stringify(values)).toContain('50');
+    expect(args.select.message.select.textContent).toBeUndefined();
+  });
+
+  it('a Message deleted between the page query and the grant read is left out, not shown empty', async () => {
+    const { prisma, service } = setup();
+    prisma.$queryRaw.mockResolvedValue([{ messageId: MSG2 }, { messageId: MSG }]);
+    prisma.recipientMessageAccessGrant.findMany.mockResolvedValue([grant(MSG, EARLY)]);
+    expect((await service.findAll(SOFIA)).map((m) => m.id)).toEqual([MSG]);
+  });
+
+  it('an empty page makes no second query', async () => {
+    const { prisma, service } = setup();
+    expect(await service.findAll(SOFIA)).toEqual([]);
+    expect(prisma.recipientMessageAccessGrant.findMany).not.toHaveBeenCalled();
   });
 
   it('the sender name comes only from the grant snapshot; a legacy grant without one is null', async () => {
@@ -107,6 +128,7 @@ describe('RecipientMessagesService', () => {
 
   it('a message granted twice to the same email (two Recipient rows) is listed once', async () => {
     const { prisma, service } = setup();
+    prisma.$queryRaw.mockResolvedValue([{ messageId: MSG }]);
     prisma.recipientMessageAccessGrant.findMany.mockResolvedValue([
       grant(),
       grant(),
@@ -117,6 +139,8 @@ describe('RecipientMessagesService', () => {
   it('never selects owner, schedule, status, recipients, grant ids or storage keys', async () => {
     const { prisma, service } = setup();
     prisma.recipientMessageAccessGrant.findFirst.mockResolvedValue(grant());
+    prisma.$queryRaw.mockResolvedValue([{ messageId: MSG }]);
+    prisma.recipientMessageAccessGrant.findMany.mockResolvedValue([grant()]);
     await service.findAll(SOFIA);
     await service.findOne(SOFIA, MSG);
     await service.findMedia(SOFIA, MSG);
@@ -181,7 +205,7 @@ describe('RecipientMessagesService', () => {
     prisma.recipientMessageAccessGrant.findFirst.mockResolvedValue(grant());
     const file = {
       storageKey: 'k/1.jpg',
-      storageProvider: 'IMAGEKIT',
+      storageProvider: 'RAILWAY',
       providerFileId: 'f1',
     };
     prisma.mediaAsset.findFirst.mockResolvedValue(file);

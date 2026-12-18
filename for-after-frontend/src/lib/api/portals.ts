@@ -56,8 +56,20 @@ export type ReleasedMessage = {
 };
 export type ReleasedMessageDetail = ReleasedMessage & { textContent: string | null };
 
+/** A shorter page than this is the last one. */
+export const RECIPIENT_PAGE_SIZE = 50;
+export const TRUSTED_ACCOUNTS_PAGE_SIZE = 50;
+
 export const recipientApi = {
-  messages: (signal?: AbortSignal) => apiRequest<ReleasedMessage[]>('/recipient/messages', { signal }),
+  /** One page, newest first; `after` (the previous page's last item) asks for the next one. */
+  messages: (signal?: AbortSignal, after?: Pick<ReleasedMessage, 'id' | 'releasedAt'> | null) => {
+    const q = new URLSearchParams({ limit: String(RECIPIENT_PAGE_SIZE) });
+    if (after) {
+      q.set('cursorReleasedAt', after.releasedAt);
+      q.set('cursorId', after.id);
+    }
+    return apiRequest<ReleasedMessage[]>(`/recipient/messages?${q}`, { signal });
+  },
   message: (id: string, signal?: AbortSignal) =>
     apiRequest<ReleasedMessageDetail>(`/recipient/messages/${id}`, { signal }),
   // Media: mediaApi with scope { kind: 'recipient/messages', id }.
@@ -74,7 +86,6 @@ export const CASE_STATUSES = [
   'CANCELLED',
 ] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
-export const OPEN_CASE_STATUSES: readonly CaseStatus[] = ['PENDING_VERIFICATION', 'SAFEGUARD_ACTIVE', 'READY_FOR_REVIEW'];
 
 export type TrustedAccount = {
   trustedContactId: string;
@@ -82,6 +93,8 @@ export type TrustedAccount = {
   relationship: string | null;
   hasPreservedContent: boolean;
   deathVerificationStatus: CaseStatus | null;
+  /** When the account holder named this contact: the list's order and its page cursor. */
+  namedAt: string;
 };
 
 /** About the account holder's current (newest) case. */
@@ -144,7 +157,16 @@ export type DeathReportReceipt = {
 export const REPORT_NOTE_MAX = 2000;
 
 export const trustedContactApi = {
-  accounts: (signal?: AbortSignal) => apiRequest<TrustedAccount[]>('/trusted-contact/accounts', { signal }),
+  accounts: (signal?: AbortSignal, after?: Pick<TrustedAccount, 'trustedContactId' | 'namedAt'> | null) => {
+    const q = new URLSearchParams({ limit: String(TRUSTED_ACCOUNTS_PAGE_SIZE) });
+    if (after) {
+      q.set('cursorNamedAt', after.namedAt);
+      q.set('cursorId', after.trustedContactId);
+    }
+    return apiRequest<TrustedAccount[]>(`/trusted-contact/accounts?${q}`, { signal });
+  },
+  account: (trustedContactId: string, signal?: AbortSignal) =>
+    apiRequest<TrustedAccount>(`/trusted-contact/accounts/${trustedContactId}`, { signal }),
   status: (trustedContactId: string, signal?: AbortSignal) =>
     apiRequest<CaseStatusForReporter>(`/trusted-contact/accounts/${trustedContactId}/death-verification`, { signal }),
   report: (trustedContactId: string, input: DeathReportInput) =>

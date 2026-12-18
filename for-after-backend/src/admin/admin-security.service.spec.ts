@@ -53,6 +53,8 @@ const setup = (rows = [row()], verifiedFrom: Date | null = null) => {
   const db = {
     auditLog,
     $queryRaw: vi.fn(async (..._a: unknown[]) => [{ bin: '2026-10-30T00:00', signIn: 1, mfaFailure: 2 }]),
+    // The zones PostgreSQL knows, as on Railway's image (Debian trixie system tzdata: no legacy aliases).
+    $queryRawUnsafe: vi.fn(async (_sql: string) => ['UTC', 'Australia/Perth', 'Australia/Sydney', 'Asia/Kolkata', 'America/New_York'].map((name) => ({ name }))),
     $transaction: (ops: Promise<unknown>[]) => Promise.all(ops),
   };
   return {
@@ -144,6 +146,18 @@ describe('AdminSecurityService', () => {
     expect(db.$queryRaw.mock.calls[0]).toContain('Australia/Perth');
     expect((db.$queryRaw.mock.calls[0]![0] as string[]).join('')).not.toContain('Australia/Perth');
     expect(res.series).toEqual({ unit: 'day', timeZone: 'Australia/Perth', bins: [{ bin: '2026-10-30T00:00', signIn: 1, mfaFailure: 2 }] });
+  });
+
+  it('a legacy zone name the browser reports (Asia/Calcutta) is binned under the name PostgreSQL knows for that zone', async () => {
+    const { service, db } = setup();
+    for (const [asked, used] of [['Asia/Calcutta', 'Asia/Kolkata'], ['US/Eastern', 'America/New_York'], ['Australia/ACT', 'Australia/Sydney'], ['Australia/Perth', 'Australia/Perth']]) {
+      db.$queryRaw.mockClear();
+      const res = await service.list(q({ tz: asked }), NOW);
+      expect(db.$queryRaw.mock.calls[0]).toContain(used);
+      if (asked !== used) expect(db.$queryRaw.mock.calls[0]).not.toContain(asked);
+      expect(res.series.timeZone).toBe(used);
+    }
+    expect(db.$queryRawUnsafe).toHaveBeenCalledTimes(1); // the zone list is read once
   });
 
   it('hourly bins up to 2 days, daily beyond; UTC without a zone', async () => {

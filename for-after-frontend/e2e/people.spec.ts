@@ -1,9 +1,9 @@
 import type { Page } from '@playwright/test';
-import { expect, test } from './imagekit';
-import { API, newAccount, signIn } from './helpers';
+import { expect, test } from './media-files';
+import { API, newAccount, registerViaApi, signIn } from './helpers';
 
 // Phase 09: People I Love pages and a Recipient's private photo, through the
-// real UI, API, PostgreSQL and the development ImageKit account (browser
+// real UI, API, PostgreSQL and the local API's private media bucket (browser
 // upload, server-verified, signed GET). Every API call goes to E2E_EMAIL_API, an API
 // with EMAIL_PROVIDER=console, so registering never sends a real email.
 const EMAIL_API = process.env.E2E_EMAIL_API;
@@ -32,8 +32,7 @@ async function signedIn(page: Page) {
 }
 
 test('26 people: 25 on the first page, the 26th on the next', async ({ page }) => {
-  const res = await page.request.post(toEmailApi(`${API}/auth/register`), { data: account });
-  expect(res.status()).toBe(201);
+  await registerViaApi(page.request, account, toEmailApi(API));
   await signedIn(page);
   for (let i = 1; i <= 26; i++) {
     const created = await page.request.post(toEmailApi(`${API}/recipients`), {
@@ -63,7 +62,7 @@ test('photo: upload to private storage, shown from a signed URL, replaced, remov
   const choose = (name: string, mimeType: string, buffer: Buffer) =>
     page.locator('input[type=file]').setInputFiles({ name, mimeType, buffer });
   await choose('mum.png', 'image/png', PNG);
-  const photo = page.locator('img[src*="ik-s="]').first();
+  const photo = page.locator('img[src*="X-Amz-Signature="]').first();
   await expect(photo).toBeVisible();
   await expect.poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
   const first = await photo.getAttribute('src');
@@ -75,12 +74,12 @@ test('photo: upload to private storage, shown from a signed URL, replaced, remov
 
   // The list shows the same private photo.
   await page.goto('/people');
-  await expect(page.locator('img[src*="ik-s="]').first()).toBeVisible();
+  await expect(page.locator('img[src*="X-Amz-Signature="]').first()).toBeVisible();
 
   await page.getByText('Mum Tester').click();
   await page.getByRole('button', { name: 'Remove photo' }).click();
   await expect(page.getByRole('button', { name: 'Add a photo' })).toBeVisible();
-  await expect(page.locator('img[src*="ik-s="]')).toHaveCount(0);
+  await expect(page.locator('img[src*="X-Amz-Signature="]')).toHaveCount(0);
   await expect(page.getByText('MT', { exact: true })).toBeVisible();
 });
 
@@ -91,7 +90,9 @@ test('editing a person keeps their place and details', async ({ page }) => {
   const edit = await page.getByRole('link', { name: 'Edit' }).getAttribute('href');
   // A full navigation: next dev can stall a first client-side RSC fetch.
   await page.goto(edit!);
-  await page.getByLabel('Relationship').fill('Mother');
+  // A fixed list plus Other with free text: "Mother" is an Other relationship.
+  await page.getByRole('combobox', { name: /^Relationship/ }).selectOption('Other');
+  await page.getByPlaceholder('e.g. Godmother, Oldest friend').fill('Mother');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Mother').first()).toBeVisible();
 });

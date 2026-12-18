@@ -29,7 +29,7 @@ import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
 
 // Trial restrictions Step 5: four questions with written answers, My Story and My Wishes combined, in an enforced
-// active trial. Real PostgreSQL (row locks); fake ImageKit and scanner; Stripe unconfigured (never called).
+// active trial. Real PostgreSQL (row locks); fake media storage and scanner; Stripe unconfigured (never called).
 // Lets callers keep `.expect(status)` on a save that first reads the current revision (Readiness S2-004).
 const expectable = (res: Promise<request.Response>) =>
   Object.assign(res, {

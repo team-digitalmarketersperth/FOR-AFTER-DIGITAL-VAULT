@@ -20,7 +20,7 @@ const row = (over: object = {}) => ({
   ownerUserId: OWNER,
   status: 'READY',
   sizeBytes: 2048,
-  provider: 'IMAGEKIT',
+  provider: 'RAILWAY',
   createdAt: NOW,
   updatedAt: NOW,
   uploadedAt: NOW,
@@ -65,7 +65,7 @@ describe('AdminStorageService', () => {
       uploadState: 'ready',
       deletion: 'active',
       legacyStorage: false,
-      storageProvider: 'IMAGEKIT',
+      storageProvider: 'RAILWAY',
       createdAt: NOW.toISOString(),
       updatedAt: NOW.toISOString(),
       verifiedAt: NOW.toISOString(),
@@ -86,6 +86,8 @@ describe('AdminStorageService', () => {
     // Evidence: no account reference.
     expect(toStorageAsset(row({ source: 'DEATH_EVIDENCE', kind: null, ownerUserId: null }) as never).accountId).toBeNull();
     expect(toStorageAsset(row({ provider: 'B2' }) as never).legacyStorage).toBe(true);
+    expect(toStorageAsset(row({ provider: 'IMAGEKIT' }) as never).legacyStorage).toBe(true);
+    expect(toStorageAsset(row({ provider: 'RAILWAY' }) as never).legacyStorage).toBe(false);
   });
 
   it('summary: quota definitions per source; reservations apart from verified bytes; deletions by state', async () => {

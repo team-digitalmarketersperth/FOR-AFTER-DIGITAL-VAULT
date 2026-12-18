@@ -27,7 +27,7 @@ import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Trial restrictions Step 4: written text is open in an enforced active trial; photos, recordings and videos (message
 // formats, message media, My Story / My Wishes / Memory Vault media, and copies into messages) are paid-only.
-// Real PostgreSQL; fake ImageKit and scanner; Stripe unconfigured. Synthetic READY rows stand for paid-era files.
+// Real PostgreSQL; fake media storage and scanner; Stripe unconfigured. Synthetic READY rows stand for paid-era files.
 describe('Trial paid-only media (e2e, PostgreSQL)', () => {
   const DAY = 86_400_000;
   let app: NestExpressApplication;

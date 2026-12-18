@@ -1,3 +1,4 @@
+import { BillingNoticeQueue } from '../billing-notices/billing-notice-queue.service.js';
 import {
   BadRequestException,
   ConflictException,
@@ -77,11 +78,13 @@ export class AdminQueuesService {
     private readonly releases: MessageReleaseQueue,
     private readonly deaths: DeathVerificationQueue,
     private readonly emails: ReleaseNotificationQueue,
+    private readonly billingNotices: BillingNoticeQueue,
   ) {
     this.queues = new Map<string, Queue>([
       ['message-release', releases.queue],
       ['death-verification', deaths.queue],
       ['email-delivery', emails.queue],
+      ['billing-notice', billingNotices.queue],
     ]);
   }
 
@@ -281,6 +284,10 @@ export class AdminQueuesService {
         if (!(await this.prisma.releaseNotification.findUnique(where)))
           return 'stale';
         await this.emails.requeue(id);
+        return 'requeued';
+      case 'BillingNotice':
+        if (!(await this.prisma.billingNotice.findUnique(where))) return 'stale';
+        await this.billingNotices.requeue(id);
         return 'requeued';
       default:
         return 'stale';

@@ -34,7 +34,7 @@ import { answerRevisionOf, revisionOf } from './revision.js';
 
 // Trial restrictions Step 7 (approved policy refinements): one live Memory Vault memory in an enforced active trial,
 // separate from the four questions; unlink-only, unscheduling and (still refused) invitation resends after expiry.
-// Real PostgreSQL; fake ImageKit, scanner, email and SMS; Stripe unconfigured. Trials end by moving the trial row into
+// Real PostgreSQL; fake media storage, scanner, email and SMS; Stripe unconfigured. Trials end by moving the trial row into
 // the past (server time decides every write).
 describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2e, PostgreSQL)', () => {
   const DAY = 86_400_000;

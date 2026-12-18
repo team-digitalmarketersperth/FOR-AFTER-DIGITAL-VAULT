@@ -105,7 +105,7 @@ flowchart LR
 | Variable | Production value |
 |---|---|
 | `NODE_ENV` | `production` (Secure cookies, trust one proxy hop) |
-| `COOKIE_DOMAIN`, `RECIPIENT_COOKIE_DOMAIN`, `TRUSTED_CONTACT_COOKIE_DOMAIN` | `.forafter.com.au` |
+| `COOKIE_DOMAIN`, `RECIPIENT_COOKIE_DOMAIN`, `TRUSTED_CONTACT_COOKIE_DOMAIN` | **unset** (host-only cookies on `app.forafter.com.au`, which proxies `/api/v1`); a parent domain would send sessions to the WordPress host |
 | `FRONTEND_URL`, `WORDPRESS_URL` | production origins only |
 | `EMAIL_PROVIDER` | `microsoft` (Microsoft Graph `sendMail`; startup refuses anything but `microsoft`/`resend` in production) |
 | `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_SENDER_MAILBOX`, `EMAIL_FROM` | the Entra ID app registration and the sender mailbox ([email setup](email-production-setup.md) §7) |

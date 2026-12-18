@@ -9,6 +9,7 @@ const admin = (over: Partial<AdminRow> = {}): AdminRow => ({
   deletedAt: null,
   passwordChangedAt: new Date(),
   mfaEnabled: true,
+  invitationLive: false,
   ...over,
 });
 
@@ -22,8 +23,14 @@ describe('bootstrapAction', () => {
   });
 
   it('waits until the invited admin has set a password and enrolled TOTP', () => {
-    expect(bootstrapAction('owner+admin@example.com', [admin({ passwordChangedAt: null })])).toBe('waiting');
+    expect(bootstrapAction('owner+admin@example.com', [admin({ passwordChangedAt: null, invitationLive: true })])).toBe('waiting');
     expect(bootstrapAction('owner+admin@example.com', [admin({ mfaEnabled: false })])).toBe('waiting');
+  });
+
+  it('re-sends the invitation only when it expired or was never delivered and no password is set', () => {
+    expect(bootstrapAction('owner+admin@example.com', [admin({ passwordChangedAt: null })])).toBe('reinvite');
+    expect(bootstrapAction('someone@example.com', [admin({ passwordChangedAt: null })])).toMatch(/^refuse/);
+    expect(bootstrapAction('owner+admin@example.com', [admin({ passwordChangedAt: null, status: 'SUSPENDED' as AdminRow['status'] })])).toMatch(/^refuse/);
   });
 
   it('promotes the single enrolled admin with the configured email (case-insensitive)', () => {

@@ -73,8 +73,8 @@ export const toStorageAsset = (r: Row) => ({
   sizeVerified: r.status === 'READY',
   uploadState: STATE[r.status],
   deletion: r.deletion,
-  // Legacy B2 files are never removed automatically (MediaCleanup).
-  legacyStorage: r.provider === 'B2',
+  // A retired provider (ImageKit, B2): not served, and its file is never removed automatically (MediaCleanup).
+  legacyStorage: r.provider !== 'RAILWAY',
   storageProvider: r.provider,
   createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),

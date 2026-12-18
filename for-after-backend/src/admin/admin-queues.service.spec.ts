@@ -1,3 +1,4 @@
+import type { BillingNoticeQueue } from '../billing-notices/billing-notice-queue.service.js';
 import {
   BadRequestException,
   ConflictException,
@@ -53,6 +54,7 @@ const setup = (job = fakeJob()) => {
   const release = fakeQueue(job);
   const death = fakeQueue();
   const email = fakeQueue();
+  const billing = fakeQueue();
   const audit: Record<string, unknown>[] = [];
   const prisma = {
     deadLetterJob: { updateMany: vi.fn(async () => ({ count: 0 })) },
@@ -68,6 +70,7 @@ const setup = (job = fakeJob()) => {
     { queue: release } as unknown as MessageReleaseQueue,
     { queue: death } as unknown as DeathVerificationQueue,
     { queue: email } as unknown as ReleaseNotificationQueue,
+    { queue: billing } as unknown as BillingNoticeQueue,
   );
   return { service, release, death, job, audit };
 };
@@ -80,6 +83,7 @@ describe('AdminQueuesService', () => {
       'message-release',
       'death-verification',
       'email-delivery',
+      'billing-notice',
     ]);
     expect(summary[0]).toEqual({
       name: 'message-release',
@@ -90,8 +94,8 @@ describe('AdminQueuesService', () => {
       failed: 1,
       completed: 25,
     });
-    // Summed over the three allowlisted queues; only the release queue has a failed job.
-    expect(await service.totals()).toEqual({ waiting: 3, active: 0, delayed: 9, failed: 1 });
+    // Summed over the four allowlisted queues; only the release queue has a failed job.
+    expect(await service.totals()).toEqual({ waiting: 4, active: 0, delayed: 12, failed: 1 });
   });
 
   it('rejects any queue name outside the allowlist', async () => {

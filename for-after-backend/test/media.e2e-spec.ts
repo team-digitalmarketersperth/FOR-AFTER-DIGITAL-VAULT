@@ -21,7 +21,7 @@ import { verifyEmail } from './verify-email.js';
 import { revisionOf } from './revision.js';
 
 // Real HTTP, validation, guards, sessions and PostgreSQL; the media provider
-// is an in-memory fake (test/fake-media-storage.ts), so no ImageKit account,
+// is an in-memory fake (test/fake-media-storage.ts), so no bucket,
 // key or network is ever used here. Fictional data only; the test users are
 // removed afterwards.
 describe('Media (e2e, PostgreSQL, fake provider)', () => {
@@ -165,7 +165,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
       { ...photo, mimeType: 'audio/mpeg' },
       { ...photo, kind: 'AUDIO', mimeType: 'image/jpeg' },
       { ...photo, sizeBytes: 20 * 1024 * 1024 + 1 },
-      // ImageKit Free plan limits.
+      // Code-default upload limits.
       { ...audio, sizeBytes: 25 * 1024 * 1024 + 1 },
       { ...video, sizeBytes: 100 * 1024 * 1024 + 1 },
       { ...photo, sizeBytes: 0 },
@@ -181,7 +181,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
     expect(await prisma.mediaAsset.count({ where: { messageId } })).toBe(0);
   });
 
-  it('issues upload auth: PENDING_UPLOAD row on ImageKit, server-chosen path, nothing internal exposed', async () => {
+  it('issues upload auth: PENDING_UPLOAD row on the bucket, server-chosen path, nothing internal exposed', async () => {
     const res = await lisa.post(`${base}/upload-url`).send(photo).expect(201);
     expect(Object.keys(res.body).sort()).toEqual([
       'expiresAt',
@@ -193,7 +193,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
 
     const row = await rowOf(mediaId);
     expect(row.status).toBe('PENDING_UPLOAD');
-    expect(row.storageProvider).toBe('IMAGEKIT');
+    expect(row.storageProvider).toBe('RAILWAY');
     expect(row.providerFileId).toBeNull();
     expect(row.storageKey).toMatch(
       new RegExp(
@@ -462,7 +462,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
       .send({ providerFileId: fileId })
       .expect(200);
     storage.deleteObject.mockRejectedValueOnce(
-      new Error('ImageKit 500 secret-key-id'),
+      new Error('Bucket 500 secret-key-id'),
     );
     const del = await lisa.delete(`${base}/${id}`).expect(204);
     expect(del.text).toBe('');
@@ -597,7 +597,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
       const [b] = await uploaded(lisa, msg, audio);
       storage.deleteObject.mockClear();
       storage.deleteObject.mockRejectedValueOnce(
-        new Error('ImageKit AccessDenied key=secret-key-id'),
+        new Error('Bucket AccessDenied key=secret-key-id'),
       );
       const res = await lisa.delete(`/api/v1/messages/${msg}`).expect(204);
       expect(res.text).toBe('');

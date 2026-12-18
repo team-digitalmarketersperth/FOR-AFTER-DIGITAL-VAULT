@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { AppModule } from './app.module.js';
 import { writeAuditLog } from './audit/audit-log.service.js';
 import { AuthTokensService } from './auth/auth-tokens.service.js';
-import { AuditActorType, AuditEventType, UserRole, UserStatus } from './generated/prisma/client.js';
+import { AuditActorType, AuditEventType, AuthTokenPurpose, UserRole, UserStatus } from './generated/prisma/client.js';
 import { PrismaService } from './prisma/prisma.service.js';
 
 /**
@@ -28,9 +28,10 @@ export type AdminRow = {
   deletedAt: Date | null;
   passwordChangedAt: Date | null;
   mfaEnabled: boolean;
+  invitationLive: boolean;
 };
 
-export type BootstrapAction = 'invite' | 'promote' | 'waiting' | 'done' | `refuse: ${string}`;
+export type BootstrapAction = 'invite' | 'reinvite' | 'promote' | 'waiting' | 'done' | `refuse: ${string}`;
 
 export function bootstrapAction(email: string, admins: AdminRow[]): BootstrapAction {
   const target = email.trim().toLowerCase();
@@ -40,6 +41,9 @@ export function bootstrapAction(email: string, admins: AdminRow[]): BootstrapAct
   const [a] = admins;
   if (a.email.toLowerCase() !== target) return 'refuse: the existing admin has another email';
   if (a.status !== UserStatus.ACTIVE || a.deletedAt) return 'refuse: the admin is not active';
+  // An expired invitation (an undelivered email's too, once its link expires) would otherwise wait forever: no admin
+  // exists to resend it. A live link is never replaced, and issue() caps sends per hour.
+  if (!a.passwordChangedAt && !a.invitationLive) return 'reinvite';
   if (!a.passwordChangedAt || !a.mfaEnabled) return 'waiting';
   return 'promote';
 }
@@ -51,13 +55,14 @@ async function run() {
   const app = await NestFactory.createApplicationContext(AppModule, { logger: ['error', 'warn', 'log'] });
   try {
     const prisma = app.get(PrismaService);
+    const live = { purpose: AuthTokenPurpose.ADMIN_INVITATION, consumedAt: null, expiresAt: { gt: new Date() } };
     const rows = await prisma.user.findMany({
       where: { role: { in: [UserRole.ADMIN, UserRole.SUPER_ADMIN] } },
-      select: { id: true, email: true, role: true, status: true, deletedAt: true, passwordChangedAt: true, adminMfaCredential: { select: { enabledAt: true } } },
+      select: { id: true, email: true, firstName: true, role: true, status: true, deletedAt: true, passwordChangedAt: true, adminMfaCredential: { select: { enabledAt: true } }, authTokens: { where: live, select: { id: true }, take: 1 } },
     });
     const action = bootstrapAction(
       email,
-      rows.map(({ adminMfaCredential, ...r }) => ({ ...r, mfaEnabled: !!adminMfaCredential?.enabledAt })),
+      rows.map(({ adminMfaCredential, authTokens, firstName: _f, ...r }) => ({ ...r, mfaEnabled: !!adminMfaCredential?.enabledAt, invitationLive: authTokens.length > 0 })),
     );
     if (action === 'invite') {
       const unusable = await argon2.hash(randomBytes(32), { type: argon2.argon2id });
@@ -82,6 +87,15 @@ async function run() {
         subjectId: user.id,
       });
       log.log(`bootstrap: admin ${user.id} created, invitation ${sent}`);
+    } else if (action === 'reinvite') {
+      const { id, email: to, firstName } = rows[0];
+      const sent = await app.get(AuthTokensService).sendAdminInvitation({ id, email: to, firstName }, {
+        eventType: AuditEventType.ADMIN_INVITATION_SENT,
+        actor: { type: AuditActorType.SYSTEM, userId: id },
+        subjectType: 'User',
+        subjectId: id,
+      });
+      log.log(`bootstrap: invitation for admin ${id} re-sent: ${sent}`);
     } else if (action === 'promote') {
       const id = rows[0].id;
       const now = new Date();
