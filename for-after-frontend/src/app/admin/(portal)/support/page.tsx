@@ -1,6 +1,5 @@
-import { DATE } from '@/components/admin/audit-logs';
 import { AdminSupportList } from '@/components/admin/support';
-import { enumParam, pageParam, textParam, UUID } from '@/lib/admin';
+import { DATE, enumParam, pageParam, textParam, UUID } from '@/lib/admin';
 import { SUPPORT_CATEGORIES, SUPPORT_STATUSES } from '@/lib/api/support';
 
 export const metadata = { title: 'Support · Admin' };

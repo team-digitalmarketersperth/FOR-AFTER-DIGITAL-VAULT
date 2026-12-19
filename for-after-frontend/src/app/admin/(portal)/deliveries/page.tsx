@@ -1,12 +1,11 @@
 import { DeliveryList } from '@/components/admin/deliveries';
-import { DATE } from '@/components/admin/releases';
 import {
   DELIVERY_CATEGORIES,
   ERROR_CATEGORIES,
   RELEASE_EMAIL_STATUSES,
   SAFETY_NOTICE_STATUSES,
 } from '@/lib/api/admin';
-import { enumParam, pageParam, textParam, UUID } from '@/lib/admin';
+import { DATE, enumParam, pageParam, textParam, UUID } from '@/lib/admin';
 
 export const metadata = { title: 'Deliveries · Admin' };
 

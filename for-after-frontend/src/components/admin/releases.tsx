@@ -32,7 +32,6 @@ import { formatTimestamp, localToOffsetIso, timeZoneLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 const BASE = '/admin/releases';
-export const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const STATUS_LABEL: Record<ReleaseStatus, string> = {
   SCHEDULED: 'Scheduled',
