@@ -1828,14 +1828,14 @@ describe('Admin backend (e2e)', () => {
 
   it('worker heartbeat round trip through real Redis: recent while beating, missing after shutdown', async () => {
     const health = app.get(SystemHealthService);
-    const heartbeat = new WorkerHeartbeat(app.get(MessageReleaseQueue), app.get(ConfigService));
+    const heartbeat = new WorkerHeartbeat(app.get(MessageReleaseQueue), app.get(ConfigService), app.get(PrismaService));
     // Each read past the previous snapshot window, so it is a new probe.
     let shift = 0;
     const fresh = () => health.check(Date.now() + (shift += 2 * SNAPSHOT_MS));
     // This suite's own queue name: no real worker ever reports here.
     expect((await fresh()).worker).toMatchObject({ status: 'missing', reportingWorkers: 0, lastSeenAt: null });
     await heartbeat.beat();
-    const second = new WorkerHeartbeat(app.get(MessageReleaseQueue), app.get(ConfigService));
+    const second = new WorkerHeartbeat(app.get(MessageReleaseQueue), app.get(ConfigService), app.get(PrismaService));
     await second.beat();
     const beating = (await fresh()).worker;
     expect(beating).toMatchObject({ status: 'ok', reportingWorkers: 2, staleAfterSeconds: 45 });

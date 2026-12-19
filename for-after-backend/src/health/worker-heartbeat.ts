@@ -8,7 +8,10 @@ import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import { positiveInt } from '../media/media.service.js';
 import { MessageReleaseQueue } from '../message-release/message-release-queue.service.js';
-import { errorCode } from '../prisma/prisma.service.js';
+import { errorCode, PrismaService } from '../prisma/prisma.service.js';
+
+const UPTIME_PING_MS = 300_000;
+const UPTIME_TIMEOUT_MS = 10_000;
 
 /**
  * Worker liveness for admin System Health (docs/admin.md §19). One Redis hash
@@ -68,6 +71,10 @@ export const readHeartbeats = (
  * process), started after every module has initialised (the BullMQ consumers
  * exist by then), stopped first on shutdown. No job is needed to beat. A failed
  * beat is logged once (and once on recovery) and never touches job processing.
+ *
+ * Every 5 minutes it also calls WORKER_UPTIME_PING_URL (an outside missed-heartbeat monitor; unset = off), only after
+ * a beat reached queue Redis and PostgreSQL answered, so a dead or cut-off worker is noticed from outside Railway.
+ * It proves a live worker with its stores, not that every job succeeds. The URL holds a key: it is never logged.
  */
 @Injectable()
 export class WorkerHeartbeat implements OnApplicationBootstrap, OnModuleDestroy {
@@ -76,12 +83,17 @@ export class WorkerHeartbeat implements OnApplicationBootstrap, OnModuleDestroy 
   private readonly settings: ReturnType<typeof heartbeatSettings>;
   private timer?: NodeJS.Timeout;
   private failing = false;
+  private readonly uptimeUrl?: string;
+  private uptimeTimer?: NodeJS.Timeout;
+  private uptimeOk?: boolean;
 
   constructor(
     private readonly releases: MessageReleaseQueue,
     config: ConfigService,
+    private readonly prisma: PrismaService,
   ) {
     this.settings = heartbeatSettings(config);
+    this.uptimeUrl = config.get<string>('WORKER_UPTIME_PING_URL')?.trim();
   }
 
   private get key() {
@@ -92,6 +104,31 @@ export class WorkerHeartbeat implements OnApplicationBootstrap, OnModuleDestroy 
     void this.beat();
     this.timer = setInterval(() => void this.beat(), this.settings.intervalMs);
     this.timer.unref();
+    if (!this.uptimeUrl) return;
+    void this.reportUptime(this.uptimeUrl);
+    this.uptimeTimer = setInterval(() => void this.reportUptime(this.uptimeUrl!), UPTIME_PING_MS);
+    this.uptimeTimer.unref();
+  }
+
+  /** Never throws. Every step has a timeout, together far below the interval, so two runs never overlap. */
+  private async reportUptime(url: string): Promise<void> {
+    let ok = false;
+    let reason = 'worker not healthy';
+    try {
+      await this.beat();
+      if (!this.failing) {
+        await within(this.prisma.$queryRaw`SELECT 1`, UPTIME_TIMEOUT_MS);
+        reason = 'monitor not reached';
+        ok = (await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(UPTIME_TIMEOUT_MS) })).ok;
+      }
+    } catch {
+      // No ping: the monitor alerts when they stay away.
+    }
+    if (ok !== this.uptimeOk) {
+      if (ok) this.logger.log('worker_uptime_ping_ok');
+      else this.logger.warn(`worker_uptime_ping_failed (${reason})`);
+    }
+    this.uptimeOk = ok;
   }
 
   async beat(now = Date.now()): Promise<void> {
@@ -119,6 +156,7 @@ export class WorkerHeartbeat implements OnApplicationBootstrap, OnModuleDestroy 
   /** Stop beating; best-effort removal, capped at 1 s so shutdown never waits on Redis. */
   async onModuleDestroy() {
     clearInterval(this.timer);
+    clearInterval(this.uptimeTimer);
     this.timer = undefined;
     try {
       await within(
