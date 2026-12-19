@@ -9,6 +9,9 @@
 // then 3–8 s think time. ~15% of requests save the user's own draft through the revision fence (baseRevision).
 // Every response body is checked: the session's own email, only the user's own ids in lists, the saved text and
 // revision read back. Any cross-account or revision mismatch stops the run at once.
+// A stage's seconds are the window in which new journeys start; journeys under way then finish through the rate cap,
+// so elapsed time (reported, and used for achievedRps) is a few seconds longer. The cap is per stage, for the whole
+// generator. Latency is send to body read: the wait for a rate slot is reported apart (pacingMs), never inside it.
 // Stops: integrity failure; 5xx > 2% over a rolling minute; p95 > 3 s over a rolling two minutes; 10 network
 // errors in a minute; generator pressure (host free memory < 200 MB, runner RSS > 500 MB, or the 10 s check
 // running > 2 s late). Between stages it waits for POST /continue (or /abort) on 127.0.0.1:<control-port>, so
@@ -156,6 +159,7 @@ async function signIn() {
     const cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
     if (!res.ok || !cookie) throw new Error(`sign-in ${n} failed with ${res.status}; nothing measured`);
     const vu = { n, email: email(n), cookie, requests: 0, journeys: 0, stageJourneys: 0 };
+    vus.push(vu); // before preparing: a failed preparation still signs this session out
     const get = async (p) => (await fetch(api + p, { headers: { cookie } })).json();
     // Prepare the account through the normal API (idempotent; Trial limits apply): the trial when billing offers
     // it, 1 recipient (no email or phone), 2 text drafts and 1 memory. Only what is missing is created.
@@ -182,7 +186,6 @@ async function signIn() {
     let memories = (await get('/memory-vault')).items ?? [];
     if (!memories.length) memories = [await post('/memory-vault', { title: `Capacity ${opt.run} memory`, category: 'FAMILY', textContent: 'Synthetic capacity-test memory.' })];
     vu.memoryIds = new Set(memories.map((m) => m.id)); vu.memoryId = memories[0].id;
-    vus.push(vu);
     status = { phase: 'signing in', signedIn: vus.length, of: maxUsers };
     console.log(`signed in ${vus.length}/${maxUsers}`);
   }
