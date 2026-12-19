@@ -1,7 +1,6 @@
-import { DATE } from '@/components/admin/audit-logs';
 import { SecurityList } from '@/components/admin/security-activity';
 import { SECURITY_ACTOR_TYPES, SECURITY_CATEGORIES, SECURITY_OUTCOMES } from '@/lib/api/admin';
-import { enumParam, pageParam, textParam, UUID } from '@/lib/admin';
+import { DATE, enumParam, pageParam, textParam, UUID } from '@/lib/admin';
 
 export const metadata = { title: 'Security activity · Admin' };
 

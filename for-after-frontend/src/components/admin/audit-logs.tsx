@@ -18,7 +18,6 @@ const BASE = '/admin/audit-logs';
 /** What the URL holds: dates as calendar days in the viewer's timezone. */
 export type AuditUrlFilters = Omit<AuditFilters, 'from' | 'to'> & { from?: string; to?: string };
 
-export const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Calendar days → the API's ISO instants: start of `from`, end of `to`, local time. */
 const toApi = ({ from, to, ...rest }: AuditUrlFilters): AuditFilters => ({

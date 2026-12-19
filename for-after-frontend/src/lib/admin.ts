@@ -111,6 +111,8 @@ export function auditSummary({ metadata }: AuditLog) {
 export const shortId = (id: string) => (id.length > 12 ? `${id.slice(0, 8)}…` : id);
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** yyyy-mm-dd. Here, not in a 'use client' file: server pages call DATE.test(). */
+export const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // URL search params → typed filters. Anything unexpected is dropped, so a
 // hand-edited URL never sends a value the API would reject.
