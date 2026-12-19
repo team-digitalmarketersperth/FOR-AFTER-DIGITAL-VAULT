@@ -3,14 +3,14 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { ErrorState, PageLoader, Spinner } from '@/components/shared/states';
 import { Button } from '@/components/ui/button';
 import { useCurrentUser, useLogout } from '@/hooks/use-auth';
 import { queryKeys } from '@/lib/query/query-client';
 import { isApiError } from '@/lib/api/errors';
-import { rememberPlanIntent, takePlanIntent } from '@/lib/plan-intent';
+import { planReturn, rememberPlanIntent, SIGN_IN_FOR_PLAN, takePlanIntent } from '@/lib/plan-intent';
 
 // These gates are UX, not security: they decide what to render from GET
 // /auth/me. The NestJS guards enforce every rule on every API request.
@@ -20,10 +20,14 @@ export function CustomerGate({ children }: { children: ReactNode }) {
   const router = useRouter();
   const { data: user, error, isPending, refetch } = useCurrentUser();
   const signedOut = user === null;
+  const pathname = usePathname();
+  const wasSignedIn = useRef(false);
 
   useEffect(() => {
-    if (signedOut) router.replace('/login');
-  }, [signedOut, router]);
+    if (user) wasSignedIn.current = true;
+    // Billing emails link to the plan page: opened signed out, sign-in returns there. Not after a sign-out or expiry.
+    if (signedOut) router.replace(pathname === '/settings/plan' && !wasSignedIn.current ? SIGN_IN_FOR_PLAN : '/login');
+  }, [user, signedOut, pathname, router]);
 
   if (isPending || signedOut) return <PageLoader label="Checking your session" />;
 
@@ -90,7 +94,7 @@ export function GuestGate({ children }: { children: ReactNode }) {
     // A plan picked on the marketing site (?plan=&interval=) waits here for sign-in.
     rememberPlanIntent(window.location.search);
     // After an expired session, the same account returns to its page (set at sign-in); otherwise the dashboard.
-    if (isCustomer) router.replace(takePlanIntent() ?? qc.getQueryData<string>(queryKeys.returnTo) ?? '/dashboard');
+    if (isCustomer) router.replace(takePlanIntent() ?? qc.getQueryData<string>(queryKeys.returnTo) ?? planReturn() ?? '/dashboard');
   }, [isCustomer, router, qc]);
 
   if (isPending || isCustomer) {
