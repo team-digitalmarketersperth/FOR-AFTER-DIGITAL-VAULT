@@ -1,14 +1,19 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryKeys } from '@/lib/query/query-client';
 import { API, customer, json, mockFetch, renderWithClient, routeFetch, router } from '@/test/utils';
 import { CustomerGate, GuestGate } from './auth-gates';
 
+let pathname = '/dashboard';
 vi.mock('next/navigation', () => ({
   useRouter: () => router,
-  usePathname: () => '/dashboard',
+  usePathname: () => pathname,
 }));
+afterEach(() => {
+  pathname = '/dashboard';
+  window.history.replaceState(null, '', '/');
+});
 
 const renderCustomerGate = () =>
   renderWithClient(
@@ -39,6 +44,22 @@ describe('CustomerGate', () => {
     renderCustomerGate();
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/login'));
     expect(screen.queryByText('Private content')).not.toBeInTheDocument();
+  });
+
+  it('opened signed out from a billing email, the plan page asks sign-in to return there', async () => {
+    pathname = '/settings/plan';
+    mockFetch(json(401, { statusCode: 401, message: 'Unauthorized' }));
+    renderCustomerGate();
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/login?to=plan'));
+  });
+
+  it('a session that ends on the plan page does not send the next person there', async () => {
+    pathname = '/settings/plan';
+    mockFetch(json(200, customer));
+    const { queryClient } = renderCustomerGate();
+    await screen.findByText('Private content');
+    act(() => void queryClient.setQueryData(queryKeys.me, null));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/login'));
   });
 
   it('treats 403 as access denied, not as signed out', async () => {
@@ -105,6 +126,16 @@ describe('GuestGate', () => {
     mockFetch(json(200, customer));
     renderGuestGate();
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/dashboard'));
+  });
+
+  it.each([
+    ['?to=plan', '/settings/plan'],
+    ['?to=https://evil.example', '/dashboard'],
+  ])('after sign-in, %s leads to %s', async (search, path) => {
+    window.history.replaceState(null, '', `/login${search}`);
+    mockFetch(json(200, customer));
+    renderGuestGate();
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith(path));
   });
 
   it('still shows the form when the API is unreachable', async () => {

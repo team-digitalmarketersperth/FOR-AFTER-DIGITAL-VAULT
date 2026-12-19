@@ -26,6 +26,10 @@ export function rememberPlanIntent(search: string, now = Date.now()) {
   try { localStorage.setItem(KEY, JSON.stringify({ ...intent, at: now })); } catch { /* storage off: plain sign-in */ }
 }
 
+/** Sign-in that returns to the plan page. A fixed marker, never a path from the query. */
+export const SIGN_IN_FOR_PLAN = '/login?to=plan';
+export const planReturn = () => (new URLSearchParams(window.location.search).get('to') === 'plan' ? '/settings/plan' : null);
+
 /** The plan-choice path once, then forgotten; null when nothing valid and recent was kept. */
 export function takePlanIntent(now = Date.now()): string | null {
   try {

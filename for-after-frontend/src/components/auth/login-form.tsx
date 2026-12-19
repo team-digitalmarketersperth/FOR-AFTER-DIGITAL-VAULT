@@ -12,7 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useLogin } from '@/hooks/use-auth';
 import { hasLocalDrafts } from '@/lib/local-drafts';
-import { takePlanIntent } from '@/lib/plan-intent';
+import { planReturn, takePlanIntent } from '@/lib/plan-intent';
 import { queryKeys, type SessionEnded } from '@/lib/query/query-client';
 import { loginSchema, type LoginValues } from '@/schemas/auth';
 
@@ -34,7 +34,7 @@ export function LoginForm() {
     login.mutate(values, {
       onSuccess: (result) => {
         // Only the same account goes back to where it was; nothing is restored or submitted automatically.
-        if (result.kind === 'customer') router.replace(takePlanIntent() ?? qc.getQueryData<string>(queryKeys.returnTo) ?? '/dashboard');
+        if (result.kind === 'customer') router.replace(takePlanIntent() ?? qc.getQueryData<string>(queryKeys.returnTo) ?? planReturn() ?? '/dashboard');
         else form.resetField('password');
       },
       onError: () => form.resetField('password'),
