@@ -10,10 +10,13 @@
 // Every response body is checked: the session's own email, only the user's own ids in lists, the saved text and
 // revision read back. Any cross-account or revision mismatch stops the run at once.
 // Stops: integrity failure; 5xx > 2% over a rolling minute; p95 > 3 s over a rolling two minutes; 10 network
-// errors in a minute. Between stages it waits for POST /continue (or /abort) on 127.0.0.1:<control-port>, so
+// errors in a minute; generator pressure (host free memory < 200 MB, runner RSS > 500 MB, or the 10 s check
+// running > 2 s late). Between stages it waits for POST /continue (or /abort) on 127.0.0.1:<control-port>, so
 // resources can be checked first; GET /status reports progress. Sessions end with POST /auth/logout.
-// Sign-in is paced under the 5/min/IP limit before any measurement; no email, SMS, payment, AI or media route.
+// Sign-in is paced under the 5/min/IP limit before any measurement and prepares each account through the API
+// (trial when offered, 1 recipient, 2 drafts, 1 memory: within Trial limits). No email, SMS, payment, AI or media route.
 import { createServer } from 'node:http';
+import { freemem } from 'node:os';
 import { parseArgs } from 'node:util';
 
 const { values: opt } = parseArgs({
@@ -23,7 +26,7 @@ const { values: opt } = parseArgs({
     stages: { type: 'string', default: '10:60:5,30:90:10,50:120:15,100:180:20' },
     warmup: { type: 'string', default: '3:20:2' },
     'control-port': { type: 'string', default: '7341' },
-    'login-interval-ms': { type: 'string', default: '15000' },
+    'login-interval-ms': { type: 'string', default: '20000' },
     'think-min-ms': { type: 'string', default: '3000' },
     'think-max-ms': { type: 'string', default: '8000' },
   },
@@ -154,20 +157,30 @@ async function signIn() {
     if (!res.ok || !cookie) throw new Error(`sign-in ${n} failed with ${res.status}; nothing measured`);
     const vu = { n, email: email(n), cookie, requests: 0, journeys: 0, stageJourneys: 0 };
     const get = async (p) => (await fetch(api + p, { headers: { cookie } })).json();
-    const msgs = (await get('/messages?page=1&limit=100')).items ?? [];
+    // Prepare the account through the normal API (idempotent; Trial limits apply): the trial when billing offers
+    // it, 1 recipient (no email or phone), 2 text drafts and 1 memory. Only what is missing is created.
+    const post = async (p, body) => {
+      const r = await fetch(api + p, { method: 'POST', headers: { cookie, origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+      if (!r.ok) throw new Error(`prepare ${email(n).split('@')[0]} POST ${p} failed with ${r.status}`);
+      return r.json();
+    };
+    const billing = await get('/billing');
+    if (billing.enabled && billing.state === 'trial_available') await post('/billing/trial');
+    let recipients = (await get('/recipients?page=1&limit=25')).items ?? [];
+    if (!recipients.length) recipients = [await post('/recipients', { firstName: 'Synthetic' })];
+    let msgs = (await get('/messages?page=1&limit=100')).items ?? [];
+    for (let k = msgs.filter((m) => m.status === 'DRAFT').length; k < 2; k++) {
+      await post('/messages', { title: `Capacity ${opt.run} draft ${k}`, contentType: 'TEXT', textContent: 'Synthetic capacity-test text.', recipientIds: [recipients[0].id] });
+    }
+    msgs = (await get('/messages?page=1&limit=100')).items ?? [];
     const draft = msgs.find((m) => m.status === 'DRAFT');
-    if (!draft) throw new Error(`${email(n).split('@')[0]} has no draft`);
     vu.messageIds = new Set(msgs.map((m) => m.id));
     vu.draftId = draft.id;
     const full = await get(`/messages/${draft.id}`);
     vu.revision = full.revision; vu.text = full.textContent;
-    vu.recipientIds = new Set(((await get('/recipients?page=1&limit=25')).items ?? []).map((r) => r.id));
+    vu.recipientIds = new Set(recipients.map((r) => r.id));
     let memories = (await get('/memory-vault')).items ?? [];
-    if (!memories.length) {
-      const m = await fetch(`${api}/memory-vault`, { method: 'POST', headers: { cookie, origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ title: `Capacity ${opt.run} memory`, category: 'FAMILY', textContent: 'Synthetic capacity-test memory.' }) });
-      if (!m.ok) throw new Error(`memory for ${n} failed with ${m.status}`);
-      memories = [await m.json()];
-    }
+    if (!memories.length) memories = [await post('/memory-vault', { title: `Capacity ${opt.run} memory`, category: 'FAMILY', textContent: 'Synthetic capacity-test memory.' })];
     vu.memoryIds = new Set(memories.map((m) => m.id)); vu.memoryId = memories[0].id;
     vus.push(vu);
     status = { phase: 'signing in', signedIn: vus.length, of: maxUsers };
@@ -202,16 +215,19 @@ async function runStage(def) {
   st.vus.forEach((v) => (v.stageJourneys = 0));
   stage = st;
   const end = st.started + def.seconds * 1000;
+  let tick = Date.now();
   const watch = setInterval(() => {
     const now = Date.now();
+    const lagMs = now - tick - 10_000; tick = now;
     const last = (ms) => st.samples.filter((s) => s.at > now - ms);
     const m1 = last(60_000), m2 = last(120_000).filter((s) => s.kind === 'ok').map((s) => s.ms).sort((a, b) => a - b);
     const p95 = pct(m2, 95);
     if (m1.length >= 20 && m1.filter((s) => s.kind === '5xx').length / m1.length > 0.02) st.stopped = '5xx above 2% over a minute';
     else if (m2.length >= 20 && p95 > 3000) st.stopped = 'p95 above 3 s over two minutes';
     else if (m1.filter((s) => s.kind === 'network' || s.kind === 'timeout').length >= 10) st.stopped = 'network errors';
+    else if (freemem() < 200e6 || process.memoryUsage().rss > 500e6 || lagMs > 2000) st.stopped = `generator pressure (free ${round(freemem() / 1e6)} MB, rss ${round(process.memoryUsage().rss / 1e6)} MB, lag ${lagMs} ms)`;
     if (aborted) st.stopped ??= aborted;
-    status = { phase: `stage ${def.name}`, users: def.users, elapsedS: round((now - st.started) / 1000), requests: st.samples.length, p95LastTwoMin: round(p95), stopped: st.stopped };
+    status = { phase: `stage ${def.name}`, users: def.users, elapsedS: round((now - st.started) / 1000), requests: st.samples.length, p95LastTwoMin: round(p95), freeMB: round(freemem() / 1e6), rssMB: round(process.memoryUsage().rss / 1e6), lagMs, stopped: st.stopped };
     console.log(JSON.stringify(status));
   }, 10_000);
   const loop = async (vu, i) => {
@@ -254,6 +270,9 @@ try {
     results.push(s);
     if (s.stopped || s.integrity.length) break;
   }
+} catch (e) {
+  aborted ??= `error: ${e.message}`;
+  console.log(`RUN FAILED: ${e.message}`);
 } finally {
   // End every task session through the normal sign-out.
   let out = 0;
