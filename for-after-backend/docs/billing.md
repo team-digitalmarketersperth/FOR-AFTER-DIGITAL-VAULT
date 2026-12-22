@@ -720,7 +720,9 @@ values).
 - The body is `{ tier: PREMIUM | COMPLETE, interval: monthly | annual }`; any other field is refused (400).
 - The server picks the configured price. An unconfigured pair is 400.
 - Before creating a session, the price is read from Stripe and must be active, recurring, of that interval (count 1),
-  licensed and in this mode. Otherwise the request gets 503 "This plan isn't available right now", and the log gets
+  licensed and in this mode, in AUD, not tax-exclusive, and exactly the approved amount for that tier and interval
+  (599 / 5900 / 1999 / 9900 cents; `wrong_amount` otherwise) (Task 17, 2026-12-22: approved prices are final totals and
+  Checkout adds no tax; create live prices with `tax_behavior=inclusive`). Otherwise the request gets 503 "This plan isn't available right now", and the log gets
   `billing_price_rejected` with the reason. This is the only Stripe call added; `GET /billing` reads configuration
   only.
 - These are kept from before: authentication, the account-bound Stripe customer, fixed return URLs, and the

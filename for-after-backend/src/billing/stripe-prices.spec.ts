@@ -58,16 +58,29 @@ describe('PriceCatalog (Updated Plans Step 6)', () => {
     expect(c.resolve([item(null)])).toMatchObject({ kind: 'unknown' });
   });
 
-  it('Checkout price checks: active, recurring, the intended interval, licensed, this mode', () => {
-    const ok = { active: true, livemode: false, type: 'recurring', recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } };
-    expect(priceProblem(ok, 'monthly', false)).toBeNull();
-    expect(priceProblem({ ...ok, recurring: { ...ok.recurring, interval: 'year' } }, 'annual', false)).toBeNull();
-    expect(priceProblem(ok, 'annual', false)).toBe('wrong_interval');
-    expect(priceProblem({ ...ok, recurring: { ...ok.recurring, interval_count: 3 } }, 'monthly', false)).toBe('wrong_interval');
-    expect(priceProblem({ ...ok, active: false }, 'monthly', false)).toBe('inactive');
-    expect(priceProblem({ ...ok, type: 'one_time', recurring: null }, 'monthly', false)).toBe('not_recurring');
-    expect(priceProblem({ ...ok, recurring: { ...ok.recurring, usage_type: 'metered' } }, 'monthly', false)).toBe('metered');
-    expect(priceProblem(ok, 'monthly', true)).toBe('wrong_mode');
+  it('Checkout price checks: this mode, active, AUD, not tax-exclusive, recurring, the intended interval, licensed, the approved amount', () => {
+    const ok = { active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: 599, recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } };
+    expect(priceProblem(ok, 'PREMIUM', 'monthly', false)).toBeNull();
+    expect(priceProblem(ok, 'PREMIUM', 'annual', false)).toBe('wrong_interval');
+    expect(priceProblem({ ...ok, recurring: { ...ok.recurring, interval_count: 3 } }, 'PREMIUM', 'monthly', false)).toBe('wrong_interval');
+    expect(priceProblem({ ...ok, active: false }, 'PREMIUM', 'monthly', false)).toBe('inactive');
+    expect(priceProblem({ ...ok, type: 'one_time', recurring: null }, 'PREMIUM', 'monthly', false)).toBe('not_recurring');
+    expect(priceProblem({ ...ok, recurring: { ...ok.recurring, usage_type: 'metered' } }, 'PREMIUM', 'monthly', false)).toBe('metered');
+    expect(priceProblem({ ...ok, recurring: { interval: 'month', interval_count: 1 } }, 'PREMIUM', 'monthly', false)).toBe('metered');
+    expect(priceProblem(ok, 'PREMIUM', 'monthly', true)).toBe('wrong_mode');
+    // Task 17: final AUD totals only; inclusive or unset tax behaviour keeps the total, exclusive would add tax on top.
+    expect(priceProblem({ ...ok, currency: 'usd' }, 'PREMIUM', 'monthly', false)).toBe('wrong_currency');
+    expect(priceProblem({ ...ok, tax_behavior: 'exclusive' }, 'PREMIUM', 'monthly', false)).toBe('tax_exclusive');
+    expect(priceProblem({ ...ok, tax_behavior: 'inclusive' }, 'PREMIUM', 'monthly', false)).toBeNull();
+    expect(priceProblem({ ...ok, tax_behavior: 'unspecified' }, 'PREMIUM', 'monthly', false)).toBeNull();
+    // Exactly the four approved totals, each only for its own tier and interval.
+    for (const [tier, interval, cents] of [['PREMIUM', 'monthly', 599], ['PREMIUM', 'annual', 5900], ['COMPLETE', 'monthly', 1999], ['COMPLETE', 'annual', 9900]] as const) {
+      const p = { ...ok, unit_amount: cents, recurring: { ...ok.recurring, interval: interval === 'monthly' ? 'month' : 'year' } };
+      expect(priceProblem(p, tier, interval, false)).toBeNull();
+      expect(priceProblem({ ...p, unit_amount: cents + 1 }, tier, interval, false)).toBe('wrong_amount');
+      expect(priceProblem({ ...p, unit_amount: null }, tier, interval, false)).toBe('wrong_amount');
+    }
+    expect(priceProblem({ ...ok, unit_amount: 1999 }, 'PREMIUM', 'monthly', false)).toBe('wrong_amount');
   });
 });
 

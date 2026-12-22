@@ -85,6 +85,8 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
           active: true,
           livemode: false,
           type: 'recurring',
+          currency: 'aud',
+          unit_amount: id.includes('premium') ? (id.endsWith('_year') ? 5900 : 599) : id.endsWith('_year') ? 9900 : 1999,
           recurring: { interval: id.endsWith('_year') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' },
           ...priceOverrides.get(id),
         }) as Stripe.Price,

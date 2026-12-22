@@ -47,7 +47,7 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     createPortal: vi.fn(async () => ({ url: 'https://billing.stripe.example/p/test' }) as Stripe.BillingPortal.Session),
     retrievePrice: vi.fn(
       async (id: string) =>
-        ({ id, active: true, livemode: false, type: 'recurring', recurring: { interval: id.endsWith('annual_test') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price,
+        ({ id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: id.includes('premium') ? (/annual|year/.test(id) ? 5900 : 599) : /annual|year/.test(id) ? 9900 : 1999, recurring: { interval: id.endsWith('annual_test') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price,
     ),
     retrieveSubscription: vi.fn(async (id: string) => {
       const s = subs.get(id);
