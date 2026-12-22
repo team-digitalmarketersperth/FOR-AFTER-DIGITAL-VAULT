@@ -65,6 +65,9 @@ export class StripeGateway {
         cancel_url: input.cancelUrl,
         expires_at: Math.floor(input.expiresAt.getTime() / 1000),
         metadata: { forAfterCheckoutAttemptId: input.attemptId },
+        // Owner decision 2026-12-22: For After is the seller. The live account defaults this on, and Stripe then refuses
+        // adaptive_pricing off. Session-scoped; the account default is unchanged.
+        managed_payments: { enabled: false },
         // Approved 2026-12-14: AUD only. Session-scoped, so the account's Adaptive Pricing default is left alone.
         adaptive_pricing: { enabled: false },
       },
