@@ -76,6 +76,10 @@ failed. If the plan cannot be read nothing is hidden and the shell says so ("Che
   server-side once per account (`BillingAccount.stripeCustomerId`, idempotency key `customer-<userId>`) and is the
   trusted mapping for all events; Checkout uses idempotency key `checkout-<userId>-<plan>-<hour>`. Return URLs are fixed.
   The success URL only shows "Confirming your subscription" (bounded re-checks, then Refresh); it grants nothing.
+  Every session sends `managed_payments: { enabled: false }` and `adaptive_pricing: { enabled: false }`: For After is the
+  seller (owner decision 2026-12-22) and Checkout is AUD only. The live account turns Managed Payments (Stripe as merchant
+  of record) on by default and Stripe then refuses `adaptive_pricing` off, so the opt-out must be explicit. It applies per
+  session; the account default is unchanged. This does not settle tax: any obligation stays with For After (unverified).
 - **Portal** `POST /billing/portal`: Stripe's Customer Portal for an account with a subscription (cancel, payment details).
 - **Webhook** `POST /webhooks/stripe` (no session; `rawBody` enabled in `main.ts`): `Stripe.webhooks.constructEvent`
   over the raw body; missing/invalid signature 400; `livemode` must match the key's mode (400 otherwise). Handled:
