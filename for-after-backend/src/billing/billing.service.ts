@@ -456,7 +456,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       await this.closeOpenAttempt(userId);
       throw new ConflictException(ALREADY_SUBSCRIBED);
     }
-    const problem = priceProblem(await this.stripe.retrievePrice(price), interval, this.stripe.livemode);
+    const problem = priceProblem(await this.stripe.retrievePrice(price), tier, interval, this.stripe.livemode);
     if (problem) {
       // A configuration fault: the reason is for operators; the Customer is told the plan is unavailable.
       this.logger.error(`billing_price_rejected tier ${tier} interval ${interval} reason ${problem}`);

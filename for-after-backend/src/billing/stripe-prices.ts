@@ -12,6 +12,11 @@ export const TIER_PRICE_SETTINGS = {
   PREMIUM: { monthly: 'STRIPE_PRICE_PREMIUM_MONTHLY', annual: 'STRIPE_PRICE_PREMIUM_ANNUAL' },
   COMPLETE: { monthly: 'STRIPE_PRICE_COMPLETE_MONTHLY', annual: 'STRIPE_PRICE_COMPLETE_ANNUAL' },
 } as const satisfies Record<PaidTier, Record<BillingInterval, string>>;
+/** Task 17: owner-approved final AUD totals in cents. Checkout refuses a configured price that differs (a gate, never a tier mapping). */
+export const APPROVED_AMOUNT_CENTS = {
+  PREMIUM: { monthly: 599, annual: 5900 },
+  COMPLETE: { monthly: 1999, annual: 9900 },
+} as const satisfies Record<PaidTier, Record<BillingInterval, number>>;
 export const LEGACY_PRICE_SETTINGS = { monthly: 'STRIPE_PRICE_MONTHLY', annual: 'STRIPE_PRICE_ANNUAL' } as const satisfies Record<BillingInterval, string>;
 
 export type CheckoutOption = { tier: PaidTier; interval: BillingInterval };
@@ -87,14 +92,19 @@ export type SubscriptionPrice =
 
 /** The checks a price must pass before Checkout may use it; null = usable, else the reason (logged, never shown). */
 export function priceProblem(
-  price: { active?: boolean; livemode?: boolean; type?: string; recurring?: { interval?: string; interval_count?: number; usage_type?: string } | null },
+  price: { active?: boolean; livemode?: boolean; type?: string; currency?: string; unit_amount?: number | null; tax_behavior?: string | null; recurring?: { interval?: string; interval_count?: number; usage_type?: string } | null },
+  tier: PaidTier,
   interval: BillingInterval,
   livemode: boolean,
 ): string | null {
   if (price.livemode !== livemode) return 'wrong_mode';
   if (!price.active) return 'inactive';
+  // Task 17: approved prices are final AUD totals; tax is never added on top (Checkout sends no automatic_tax).
+  if (price.currency !== 'aud') return 'wrong_currency';
+  if (price.tax_behavior === 'exclusive') return 'tax_exclusive';
   if (price.type !== 'recurring' || !price.recurring) return 'not_recurring';
   if (price.recurring.interval !== (interval === 'monthly' ? 'month' : 'year') || (price.recurring.interval_count ?? 1) !== 1) return 'wrong_interval';
-  if (price.recurring.usage_type && price.recurring.usage_type !== 'licensed') return 'metered';
+  if (price.recurring.usage_type !== 'licensed') return 'metered';
+  if (price.unit_amount !== APPROVED_AMOUNT_CENTS[tier][interval]) return 'wrong_amount';
   return null;
 }

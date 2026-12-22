@@ -82,7 +82,7 @@ describe('S2-001 Checkout attempts and duplicate subscriptions (e2e, Stripe fake
     createPortal: vi.fn(async () => ({ url: 'https://billing.stripe.example/p/s2' }) as Stripe.BillingPortal.Session),
     retrievePrice: vi.fn(
       async (id: string) =>
-        ({ id, active: true, livemode: false, type: 'recurring', recurring: { interval: id.includes('annual') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price,
+        ({ id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: id.includes('premium') ? (/annual|year/.test(id) ? 5900 : 599) : /annual|year/.test(id) ? 9900 : 1999, recurring: { interval: id.includes('annual') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price,
     ),
     retrieveSubscription: vi.fn(async (id: string) => subs.get(id)!),
     // S2-002 default: one paid invoice covering the subscription's own period (a paid renewal).
