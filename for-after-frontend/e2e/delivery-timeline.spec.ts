@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { db } from './death-helpers';
+import { db, storeAfterDeath } from './death-helpers';
 import { API, newAccount, registerViaApi } from './helpers';
 
 // Delivery timeline, local only: a synthetic Customer schedules real messages
@@ -31,8 +31,9 @@ test('dated deliveries in order, per-Recipient birthday, death-triggered ones wi
     };
     const christmas = await message('Christmas message', [mum.id], { triggerType: 'FIXED_DATE', scheduledFor: `${nextYear}-12-24T09:00:00+08:00` });
     await message('Birthday message', [sarah.id], { triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00' });
-    await message('Letter to family', [mum.id, sarah.id], { triggerType: 'ON_DEATH' });
-    await message('Annual remembrance', [mum.id], { triggerType: 'ANNUAL_AFTER_DEATH', timezone: 'Australia/Perth', localTime: '09:00' });
+    const dated = { triggerType: 'FIXED_DATE', scheduledFor: `${nextYear}-12-24T09:00:00+08:00` };
+    await storeAfterDeath(await message('Letter to family', [mum.id, sarah.id], dated), 'ON_DEATH');
+    await storeAfterDeath(await message('Annual remembrance', [mum.id], dated), 'ANNUAL_AFTER_DEATH');
 
     await page.goto('/messages/timeline');
     const coming = page.getByRole('region', { name: 'Coming up' }).getByRole('listitem');
@@ -43,7 +44,7 @@ test('dated deliveries in order, per-Recipient birthday, death-triggered ones wi
     await expect(coming.nth(1)).toContainText('Christmas message to Mum');
     await expect(coming.nth(1)).toContainText(`24 Dec ${nextYear}`);
 
-    const conditional = page.getByRole('region', { name: 'When the time comes' }).getByRole('listitem');
+    const conditional = page.getByRole('region', { name: 'Won’t be shared' }).getByRole('listitem');
     await expect(conditional).toHaveCount(2);
     await expect(conditional.nth(0)).toContainText('After my passing');
     await expect(conditional.nth(0)).toContainText('Letter to family to Mum and Sarah');
@@ -54,18 +55,18 @@ test('dated deliveries in order, per-Recipient birthday, death-triggered ones wi
     // The timeline itself carries no content or contact details (the header's
     // own account menu shows the signed-in Customer's email, which is theirs).
     await expect(page.getByText(PRIVATE)).toHaveCount(0);
-    for (const name of ['Coming up', 'When the time comes']) {
+    for (const name of ['Coming up', 'Won’t be shared']) {
       expect(await page.getByRole('region', { name }).innerText()).not.toMatch(/@|example\.com/);
     }
 
     await coming.nth(1).getByRole('link', { name: /View message/ }).click();
     await expect(page).toHaveURL(new RegExp(`/messages/${christmas}$`));
 
-    // Dashboard preview: dated first, the conditional one keeps a place.
+    // Dashboard preview: dated deliveries only.
     await page.goto('/dashboard');
     const preview = page.getByRole('region', { name: 'Coming up' }).getByRole('listitem');
     await expect(preview.nth(0)).toContainText('Birthday message to Sarah');
-    await expect(preview.nth(2)).toContainText('After my passing');
+    await expect(preview).toHaveCount(2);
     await page.getByRole('link', { name: /View delivery timeline/ }).click();
     await expect(page).toHaveURL(/\/messages\/timeline$/);
   } finally {

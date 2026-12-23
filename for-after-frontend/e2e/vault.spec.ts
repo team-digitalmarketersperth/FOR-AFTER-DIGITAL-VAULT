@@ -41,9 +41,9 @@ async function upload(
   await expect(page.getByText(added!)).toBeVisible();
 }
 
-async function schedule(page: Page, trigger: 'On a date you choose' | 'After my passing' | 'Some time after my passing') {
-  await page.getByRole('radio', { name: new RegExp(trigger) }).check();
-  if (trigger === 'On a date you choose') await page.getByLabel('Date', { exact: true }).fill('2031-06-01');
+async function schedule(page: Page) {
+  await page.getByRole('radio', { name: /On a date you choose/ }).check();
+  await page.getByLabel('Date', { exact: true }).fill('2031-06-01');
   await page.getByRole('button', { name: 'Schedule message' }).click();
   await expect(page.getByText('Locked while scheduled')).toBeVisible();
   await expect(page.getByText('Scheduled', { exact: true })).toBeVisible();
@@ -53,7 +53,7 @@ test('People I Love: add → view → edit → remove', async ({ page }) => {
   await page.goto('/people');
   await page.getByRole('link', { name: 'Add someone you love' }).first().click();
   await page.getByLabel('First name').fill('Sofia');
-  await page.getByLabel(/^Relationship/).fill('Daughter');
+  await page.getByLabel(/^Relationship/).selectOption('Child');
   await page.getByLabel(/^Birthday/).fill('2010-01-01');
   await page.getByRole('button', { name: 'Add person' }).click();
 
@@ -103,7 +103,7 @@ test('TEXT message: draft → edit → FIXED_DATE → locked → unschedule → 
   await expect(page.getByText('Dear Tess, happy birthday.')).toBeVisible();
 
   await expect(page.getByText('Ready to schedule.')).toBeVisible();
-  await schedule(page, 'On a date you choose');
+  await schedule(page);
   // Intl joins date and time with ", " or " at " depending on the browser's ICU version.
   await expect(page.getByText(/On Sunday 1 June 2031(,| at) 9:00/)).toBeVisible();
 
@@ -125,16 +125,15 @@ test('PHOTO, AUDIO and MIXED messages upload to the bucket, reach READY and sche
   await newDraft(page, 'Photos', 'Pia');
   await upload(page, 'Add a photo', { name: 'pixel.png', mimeType: 'image/png', buffer: PNG });
   await expect(page.getByRole('img', { name: 'pixel.png' })).toBeVisible(); // short-lived signed GET
-  await schedule(page, 'After my passing');
+  await schedule(page);
 
   await newDraft(page, 'Voice', 'Pia');
   await upload(page, 'Upload audio', { name: 'hello.wav', mimeType: 'audio/wav', buffer: WAV });
-  await schedule(page, 'Some time after my passing');
-  await expect(page.getByText('30 days after the verified date of death')).toBeVisible();
+  await schedule(page);
 
   await newDraft(page, 'Mixed', 'Pia', 'A few words and a photo.');
   await upload(page, 'Add a photo', { name: 'pixel.png', mimeType: 'image/png', buffer: PNG });
-  await schedule(page, 'On a date you choose');
+  await schedule(page);
 });
 
 test('a failed upload leaves nothing behind and cannot be scheduled; retry and the browser recorder reach READY', async ({ page }) => {
@@ -153,7 +152,7 @@ test('a failed upload leaves nothing behind and cannot be scheduled; retry and t
   const failed = page.getByRole('alert').filter({ hasText: 'Upload failed' });
   await expect(failed).toBeVisible();
   await expect.poll(async () => (await media()).map((m) => m.status)).toEqual([]);
-  expect((await page.request.post(`${API}/messages/${id}/schedule`, { data: { triggerType: 'ON_DEATH' } })).status()).toBe(409);
+  expect((await page.request.post(`${API}/messages/${id}/schedule`, { data: { triggerType: 'NOW' } })).status()).toBe(409);
   await page.unroute(toBucket);
   await failed.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByText('Audio added')).toBeVisible();
@@ -165,7 +164,7 @@ test('a failed upload leaves nothing behind and cannot be scheduled; retry and t
   await page.getByRole('button', { name: 'Stop' }).click();
   await page.getByRole('button', { name: 'Use this recording' }).click();
   await expect.poll(async () => (await media()).map((m) => m.status)).toEqual(['READY', 'READY']);
-  await schedule(page, 'After my passing');
+  await schedule(page);
 });
 
 test('VIDEO message: upload to the bucket, READY, signed preview, schedule (Phase 12)', async ({ page }) => {
@@ -178,7 +177,7 @@ test('VIDEO message: upload to the bucket, READY, signed preview, schedule (Phas
   const player = page.getByLabel('Play hello.webm');
   await expect(player).toHaveAttribute('src', /X-Amz-Signature=.+/);
   await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(0);
-  await schedule(page, 'After my passing');
+  await schedule(page);
 });
 
 test('VIDEO recorder: camera preview → record → play back → use → READY signed preview → schedule (Phase 12A)', async ({ page }) => {
@@ -197,7 +196,7 @@ test('VIDEO recorder: camera preview → record → play back → use → READY 
   const player = page.getByLabel(/^Play recording-.*\.(webm|mp4)$/);
   await expect(player).toHaveAttribute('src', /X-Amz-Signature=.+/); // signed provider URL, not the local blob
   await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(0);
-  await schedule(page, 'After my passing');
+  await schedule(page);
 });
 
 test('VIDEO recorder: Discard uploads nothing; denied camera explains and file upload stays usable', async ({ page }) => {
@@ -228,7 +227,7 @@ test('invalid composition: a PHOTO message without a photo is refused with the A
   await addPerson(page, 'Ivo');
   await newDraft(page, 'Photos', 'Ivo');
   await expect(page.getByText('Add at least one photo.')).toBeVisible();
-  await page.getByRole('radio', { name: /After my passing/ }).check();
+  await page.getByRole('radio', { name: /Right away/ }).check();
   await page.getByRole('button', { name: 'Schedule message' }).click();
   await expect(page.getByText('PHOTO messages require at least one ready photo.')).toBeVisible();
   await expect(page.getByText('Draft', { exact: true })).toBeVisible();
@@ -418,9 +417,9 @@ for (const area of ['my-wishes'] as const) {
 // Phase 15B (approved policy), scenarios A + B. A wish with words, a photo, a
 // recording and a video (real browser uploads to the bucket, verified, scanned),
 // kept across a reload; then a separate message made from chosen parts, with
-// a person and "After my passing" timing in the normal message page. Nothing
-// is released here (scenario C, portals.spec.ts, covers the verified death).
-test('My Wishes: words + photo/audio/video → reload → create message for loved ones → person → ON_DEATH', async ({
+// a person and a date in the normal message page. Nothing
+// is released here (scenario C, portals.spec.ts, covers a verified death).
+test('My Wishes: words + photo/audio/video → reload → create message for loved ones → person → date', async ({
   page,
   bucketFiles,
 }) => {
@@ -462,7 +461,7 @@ test('My Wishes: words + photo/audio/video → reload → create message for lov
     messageId = page.url().split('/').pop()!;
     await expect(page.getByText(text)).toBeVisible();
     await expect(page.getByRole('img', { name: 'shore.png' })).toBeVisible();
-    await schedule(page, 'After my passing');
+    await schedule(page);
 
     // The wish itself is unchanged and still private.
     await page.goto(`/my-wishes/${KEY}`);

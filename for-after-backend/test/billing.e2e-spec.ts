@@ -8,7 +8,7 @@ import request from 'supertest';
 import { adminSignIn } from './admin-sign-in.js';
 import { AdminModule } from '../src/admin/admin.module.js';
 import { AuthModule } from '../src/auth/auth.module.js';
-import { accessState, accessStateWhere, ADMIN_BILLING_FILTERS, billingRecordWhere } from '../src/billing/billing-access.js';
+import { AFTER_DEATH_POLICY_VERSION, accessState, accessStateWhere, ADMIN_BILLING_FILTERS, billingRecordWhere } from '../src/billing/billing-access.js';
 import { BillingModule } from '../src/billing/billing.module.js';
 import { BillingService } from '../src/billing/billing.service.js';
 import { StripeGateway } from '../src/billing/stripe-gateway.js';
@@ -204,15 +204,18 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
   });
 
   it('checkout: allowlisted tier + interval → configured price and fixed return URLs; one Stripe customer per account; the success URL grants nothing', async () => {
-    await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'weekly' }).expect(400);
-    await agents.ana.post(api('/billing/checkout')).send({ tier: 'GOLD', interval: 'monthly' }).expect(400);
-    await agents.ana.post(api('/billing/checkout')).send({ plan: 'monthly' }).expect(400); // the old body: no tier
-    await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly', price: 'price_free', amount: 0 }).expect(400);
-    await agents.ana.post(api('/billing/checkout')).send({ tier: 'PREMIUM', interval: 'monthly' }).expect(400); // not priced
+    await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'weekly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(400);
+    await agents.ana.post(api('/billing/checkout')).send({ tier: 'GOLD', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(400);
+    await agents.ana.post(api('/billing/checkout')).send({ plan: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(400); // the old body: no tier
+    await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly', price: 'price_free', amount: 0, afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(400);
+    await agents.ana.post(api('/billing/checkout')).send({ tier: 'PREMIUM', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(400); // not priced
+    // The after-death notice must be accepted, in its current version, before anything reaches Stripe.
+    for (const accepted of [{}, { afterDeathPolicyVersion: '2026-01-01' }, { afterDeathPolicyVersion: true }])
+      await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly', ...accepted }).expect(400);
     expect(fake.createCheckout).not.toHaveBeenCalled();
-    const res = await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly' }).expect(200);
+    const res = await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(200);
     expect(res.body).toEqual({ url: 'https://checkout.stripe.example/c/test_session' });
-    await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual' }).expect(200);
+    await agents.ana.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(200);
     expect(fake.createCustomer).toHaveBeenCalledTimes(1);
     const args = fake.createCheckout.mock.calls.map((c) => c[0] as unknown as { price: string; successUrl: string; cancelUrl: string; idempotencyKey: string });
     expect(args.map((a) => a.price)).toEqual(['price_complete_monthly_test', 'price_complete_annual_test']);

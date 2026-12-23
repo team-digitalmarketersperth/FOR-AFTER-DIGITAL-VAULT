@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { billingApi, type BillingStatus, type CheckoutOption } from '@/lib/api/billing';
+import { billingApi, type BillingStatus, type CheckoutInput } from '@/lib/api/billing';
 import type { ApiError } from '@/lib/api/errors';
 import { queryKeys } from '@/lib/query/query-client';
 
@@ -25,8 +25,8 @@ export function useStartTrial() {
 /** Leaves for Stripe-hosted pages; access only changes once Stripe tells the server. */
 export function useBillingRedirect(kind: 'checkout' | 'portal') {
   const qc = useQueryClient();
-  return useMutation<{ url: string }, ApiError, CheckoutOption | void>({
-    mutationFn: (option) => (kind === 'checkout' ? billingApi.checkout(option as CheckoutOption) : billingApi.portal()),
+  return useMutation<{ url: string }, ApiError, CheckoutInput | void>({
+    mutationFn: (option) => (kind === 'checkout' ? billingApi.checkout(option as CheckoutInput) : billingApi.portal()),
     onSuccess: ({ url }) => window.location.assign(url),
     // A 409 means the server found a subscription (possibly before its webhook): re-read the plan state it stored.
     onError: (err) => {

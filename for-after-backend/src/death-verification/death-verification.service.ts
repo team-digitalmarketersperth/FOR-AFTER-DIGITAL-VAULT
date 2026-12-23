@@ -735,7 +735,8 @@ export class DeathVerificationService {
    * safeguard ended and (Phase 19B) the case's distinct confirmations are in;
    * no override. In the same transaction the account holder
    * becomes PASSED (existing lifecycle field), which blocks their login and
-   * every existing Customer session. Death triggers are activated after commit.
+   * every existing Customer session, and stops every release that has not
+   * committed yet (docs/billing.md §7).
    */
   async verify(caseId: string, actor: AuditActor, dto: VerifyDeathCaseDto) {
     const adminUserId = actor.userId;
@@ -797,6 +798,9 @@ export class DeathVerificationService {
         where: { id: ownerUserId },
         data: { status: UserStatus.PASSED, passedAt: verifiedDeathAt },
       });
+      // The request to stop the subscription renewing commits with the decision and never waits for Stripe
+      // (AfterDeathCancellationService). Written for every account: a Checkout may still be completing.
+      await tx.afterDeathCancellation.create({ data: { userId: ownerUserId } });
       await audit(tx, caseId, 'ADMIN_VERIFIED', {
         type: 'ADMIN',
         userId: adminUserId,
@@ -812,8 +816,6 @@ export class DeathVerificationService {
     });
     if (!won) throw await this.decisionRefused(caseId);
     this.logger.log(`death_admin_verified case ${caseId} admin ${adminUserId}`);
-    // Best effort; the reconciler completes activation if this fails.
-    await this.queue.afterVerify(caseId);
     return this.getForAdmin(caseId);
   }
 

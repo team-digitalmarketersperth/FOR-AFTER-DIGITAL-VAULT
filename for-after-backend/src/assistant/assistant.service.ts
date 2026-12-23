@@ -70,7 +70,7 @@ const GUIDE: Record<AssistantPage, [title: string, facts: string]> = {
   ],
   messages: [
     'Messages',
-    'Messages are written (or recorded) for the people you love and released on a date or after a verified death. To write one: Messages, "Write a message", give it a title, write it, choose who it is for, then "Save draft": it stays a private draft. On the next page you can add photos or your voice and choose when it is shared. Messages also has a timeline of when each message will be shared. Nothing is sent until its time; saving and scheduling are done with the page’s own buttons. In the editor, "Help me write" opens this companion for the message text.',
+    'Messages are written (or recorded) for the people you love and released on a date the account holder chooses. After the For After team verifies the account holder’s death, messages not yet released are not released. To write one: Messages, "Write a message", give it a title, write it, choose who it is for, then "Save draft": it stays a private draft. On the next page you can add photos or your voice and choose when it is shared. Messages also has a timeline of when each message will be shared. Nothing is sent until its time; saving and scheduling are done with the page’s own buttons. In the editor, "Help me write" opens this companion for the message text.',
   ],
   'memory-vault': [
     'Memory Vault',

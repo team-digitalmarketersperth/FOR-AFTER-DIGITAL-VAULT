@@ -553,7 +553,7 @@ describe('Trusted Contacts', () => {
     renderWithClient(<TrustedContactList />);
     expect(await screen.findByRole('link', { name: /David Smith/ })).toHaveAttribute('href', '/trusted-contacts/t1/edit');
     expect(screen.getByText(/does not give them access to your messages, memories or wishes/)).toBeInTheDocument();
-    expect(screen.getByText(/our team verifies every report/)).toBeInTheDocument();
+    expect(screen.getByText(/our team checks every report before anything/)).toBeInTheDocument();
   });
 
   it('a mobile-only contact: the number is read for its country and sent as E.164 (SMS sign-in)', async () => {

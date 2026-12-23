@@ -27,10 +27,10 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } fr
 import { useDeliveryTimeline } from '@/hooks/use-delivery-timeline';
 import { useAccessUrl, useMediaList } from '@/hooks/use-media';
 import { messages } from '@/hooks/use-vault';
-import type { ConditionalDelivery, UpcomingDelivery } from '@/lib/api/delivery-timeline';
+import type { UpcomingDelivery } from '@/lib/api/delivery-timeline';
 import type { MediaAsset } from '@/lib/api/media';
 import type { Message } from '@/lib/api/messages';
-import { conditionalLabel, upcomingDetail, whenLabel } from '@/lib/delivery-timeline';
+import { upcomingDetail, whenLabel } from '@/lib/delivery-timeline';
 import { cn } from '@/lib/utils';
 
 /*
@@ -44,18 +44,16 @@ import { cn } from '@/lib/utils';
 type Candidate = {
   messageId: string;
   title: string;
-  /** Badge text: the date, or the after-death rule (no invented date). */
+  /** Badge text: the date. */
   when: string;
   /** Plain-language timing for the details row. */
   timing: string;
   fixedDate: boolean;
-  /** No date exists before a verified death. */
-  afterDeath: boolean;
   recipients: string[];
 };
 
 /** One entry per scheduled message (repeating schedules list each recipient's date). */
-export function candidatesOf(upcoming: UpcomingDelivery[], conditional: ConditionalDelivery[]): Candidate[] {
+export function candidatesOf(upcoming: UpcomingDelivery[]): Candidate[] {
   const seen = new Set<string>();
   const out: Candidate[] = [];
   for (const e of upcoming) {
@@ -68,20 +66,13 @@ export function candidatesOf(upcoming: UpcomingDelivery[], conditional: Conditio
       when: whenLabel(e),
       timing: [whenLabel(e), detail].filter(Boolean).join(' · '),
       fixedDate: e.triggerType === 'FIXED_DATE',
-      afterDeath: false,
       recipients: e.recipients,
     });
-  }
-  for (const e of conditional) {
-    if (seen.has(e.messageId)) continue;
-    seen.add(e.messageId);
-    const label = conditionalLabel(e);
-    out.push({ messageId: e.messageId, title: e.title, when: label, timing: label, fixedDate: false, afterDeath: true, recipients: e.recipients });
   }
   return out;
 }
 
-/** The next fixed-date message first; otherwise the next dated one; otherwise after-death. */
+/** The next fixed-date message first; otherwise the next dated one. */
 export const defaultCandidate = (list: Candidate[]) => list.find((c) => c.fixedDate) ?? list[0];
 
 type Item =
@@ -107,7 +98,7 @@ const KIND_LABEL = { TEXT: 'Written message', PHOTO: 'Photo message', AUDIO: 'Vo
 export function SharePreview() {
   const timeline = useDeliveryTimeline();
   const [chosen, setChosen] = useState<string>();
-  const candidates = timeline.data ? candidatesOf(timeline.data.upcoming, timeline.data.conditional) : [];
+  const candidates = timeline.data ? candidatesOf(timeline.data.upcoming) : [];
   // A deleted or unscheduled choice falls back to the default.
   const selected = candidates.find((c) => c.messageId === chosen) ?? defaultCandidate(candidates);
   return (
@@ -209,7 +200,7 @@ function Panel({
           )}
           <p className="inline-flex w-fit items-center gap-2 rounded-full bg-brand-ivory px-3 py-1 text-xs font-medium text-foreground-secondary">
             <CalendarDays aria-hidden strokeWidth={1.5} className="size-3.5 text-primary" />
-            {selected.afterDeath ? selected.when : `Scheduled · ${selected.when}`}
+            {`Scheduled · ${selected.when}`}
           </p>
           <div className="grid gap-2">
             <h3 className="text-[32px] leading-[1.1] break-words">{selected.title}</h3>

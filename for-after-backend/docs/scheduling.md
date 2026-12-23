@@ -8,6 +8,10 @@
 | **Not built** | SMS delivery |
 | **Related** | [Message release](message-release.md) · [Death verification](death-verification.md) · [Message composition](message-composition.md) |
 
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
+> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
+> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
+
 ## 🧭 Contents
 
 1. [Overview](#1-overview)
@@ -36,9 +40,9 @@ The `ReleaseTriggerType` enum defines the trigger conditions. Since Phase 16 the
 | `BIRTHDAY` | Each Recipient's own birthday, every year | **Supported** (Phase 16), per Recipient |
 | `ANNIVERSARY` | A month/day every year | **Supported** (Phase 16), per Recipient |
 | `CUSTOM_EVENT` | A named one-time occasion (local date, time, zone) | **Supported** (Phase 16), once |
-| `ON_DEATH` | Released when death is verified | **Supported**; executed from Step 15 once an admin verifies the death |
-| `AFTER_DEATH` | Released N days after the verified time of death | **Supported** as `afterDeathDays` 0-36,500; executed from Step 15 |
-| `ANNUAL_AFTER_DEATH` | Every year after a verified death | **Supported** (Phase 16), per Recipient, first anniversary first |
+| `ON_DEATH` | Released when death is verified | **Withdrawn 2026-12-23**: new ones refused (400); existing ones kept, never released |
+| `AFTER_DEATH` | Released N days after the verified time of death | **Withdrawn 2026-12-23**, same |
+| `ANNUAL_AFTER_DEATH` | Every year after a verified death | **Withdrawn 2026-12-23**, same |
 
 ## 2a. What Step 6 implements (and does not)
 - `MessageSchedule` in PostgreSQL, **one per message** (unique `messageId`). PostgreSQL is the only source of truth: nothing is kept only in Redis, BullMQ or memory, and there is no `setTimeout`.
@@ -111,6 +115,10 @@ This is enforced as a `UNIQUE` constraint on the `deliveries` table in PostgreSQ
 - The reconciliation worker calculates the next UTC occurrence dynamically based on the local time.
 
 ## 9. Death-Triggered Scheduling
+
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
+> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
+> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
 
 *As built (Step 15).* A death report (Step 14) changes nothing. Only an **admin-verified** `DeathVerificationCase`
 activates death triggers. Full workflow: [death-verification.md](death-verification.md).

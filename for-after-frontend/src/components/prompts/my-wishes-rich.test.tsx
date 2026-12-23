@@ -264,7 +264,6 @@ describe('Create a message from a wish (Phase 15B)', () => {
       await screen.findByText('Your wish stays private. This creates a separate message for the people you choose.'),
     ).toBeInTheDocument();
     expect(screen.getByText(/won’t change or cancel it/)).toBeInTheDocument();
-    expect(screen.getByText(/choose “After death” timing on the message/)).toBeInTheDocument();
     const content = screen.getByRole('group', { name: 'Wish content' });
     expect(await within(content).findByRole('checkbox', { name: /song\.mp3/ })).toBeInTheDocument();
     expect(within(content).queryByRole('checkbox', { name: /half\.mp4/ })).not.toBeInTheDocument();

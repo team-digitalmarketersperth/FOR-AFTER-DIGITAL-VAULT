@@ -4,6 +4,7 @@ import {
   MessageStatus,
   Prisma,
   ReleaseTriggerType,
+  UserStatus,
 } from '../generated/prisma/client.js';
 import { emailKey } from '../auth/dto/register.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -33,6 +34,20 @@ export type ReleaseOutcome =
   // Valid schedule, but releasing now would break a rule: stays SCHEDULED.
   | { result: 'blocked'; reason: string };
 
+/**
+ * After-death policy (docs/billing.md §7): once an admin has verified the owner's death, nothing further is released.
+ * The boundary is the owner's User row: verification locks it FOR UPDATE and this locks it FOR SHARE until the release
+ * commits, so whichever commits first wins. Taken after the Message lock, the order message edits use.
+ */
+export const OWNER_DEATH_VERIFIED = 'owner death verified';
+const ownerDeathVerified = async (tx: Prisma.TransactionClient, messageId: string) => {
+  const [owner] = await tx.$queryRaw<{ status: string }[]>`
+    SELECT status FROM "User"
+    WHERE id = (SELECT "ownerUserId" FROM "Message" WHERE id = ${messageId}::uuid)
+    FOR SHARE`;
+  return owner?.status === UserStatus.PASSED;
+};
+
 const isUniqueViolation = (err: unknown) =>
   err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 
@@ -41,7 +56,8 @@ const isUniqueViolation = (err: unknown) =>
  * cannot run that way: FIXED_DATE / CUSTOM_EVENT → scheduledFor (Step 12,
  * Phase 16). NOW → the moment it was scheduled. ON_DEATH / AFTER_DEATH → the
  * activation dueAt, only if the activation matches the trigger and its case
- * is VERIFIED (Step 15). Recurring triggers release per Recipient instead
+ * is VERIFIED (Step 15); activations are no longer created and a verified
+ * owner's messages are stopped before this is asked (docs/billing.md §7). Recurring triggers release per Recipient instead
  * (releaseOccurrence), never here.
  */
 export const releaseDueAt = (
@@ -140,7 +156,7 @@ export const createAccessGrants = async (
 };
 
 /**
- * Executes a due release (FIXED_DATE, or a VERIFIED death trigger): SCHEDULED → RELEASED plus one
+ * Executes a due release: SCHEDULED → RELEASED plus one
  * MessageRelease row and its Recipient access grants, atomically. PostgreSQL decides everything; a queue job
  * is only a hint to check. Nothing is delivered or sent here. Database errors
  * are thrown so the job is retried.
@@ -170,6 +186,7 @@ export class MessageReleaseService {
             reason: locked ? `status ${locked.status}` : 'message not found',
           };
         }
+        if (await ownerDeathVerified(tx, messageId)) return { result: 'stale', reason: OWNER_DEATH_VERIFIED };
 
         const message = await tx.message.findUniqueOrThrow({
           where: { id: messageId },
@@ -302,6 +319,7 @@ export class MessageReleaseService {
             reason: locked ? `status ${locked.status}` : 'message not found',
           };
         }
+        if (await ownerDeathVerified(tx, messageId)) return { result: 'stale', reason: OWNER_DEATH_VERIFIED };
         // Re-read under the lock: unschedule may have removed it, or another
         // worker released it.
         const occ = await tx.messageRecipientRelease.findUnique({

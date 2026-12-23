@@ -9,12 +9,8 @@ const rows = [
   { messageId: 'soon', scheduledFor: new Date(NOW.getTime() + 3600_000) },
 ];
 
-const setup = (
-  activationRows: object[] = [],
-  occurrenceRows: object[] = [],
-) => {
+const setup = (occurrenceRows: object[] = []) => {
   const findMany = vi.fn().mockResolvedValue(rows);
-  const activationsFindMany = vi.fn().mockResolvedValue(activationRows);
   const occurrencesFindMany = vi.fn().mockResolvedValue(occurrenceRows);
   const ensure = vi.fn().mockResolvedValue(true);
   const ensureOccurrence = vi.fn().mockResolvedValue(true);
@@ -25,39 +21,18 @@ const setup = (
   };
   return {
     findMany,
-    activationsFindMany,
     occurrencesFindMany,
     ensure,
     ensureOccurrence,
     reconciler: new MessageReleaseReconciler(
       {
         messageSchedule: { findMany },
-        deathTriggeredMessageActivation: { findMany: activationsFindMany },
         messageRecipientRelease: { findMany: occurrencesFindMany },
       } as unknown as PrismaService,
       queue as unknown as MessageReleaseQueue,
     ),
   };
 };
-
-describe('MessageReleaseReconciler: death-trigger activations (Step 15)', () => {
-  it('queues VERIFIED, still-SCHEDULED activations within the lookahead by dueAt', async () => {
-    const dueAt = new Date(NOW.getTime() - DAY);
-    const { activationsFindMany, ensure, reconciler } = setup([
-      { messageId: 'on-death', dueAt },
-    ]);
-    await reconciler.reconcile(NOW);
-    const { where } = activationsFindMany.mock.calls[0][0];
-    expect(where).toEqual({
-      dueAt: { lte: new Date(NOW.getTime() + DAY) },
-      // ANNUAL_AFTER_DEATH releases through its per-Recipient occurrences.
-      triggerType: { in: ['ON_DEATH', 'AFTER_DEATH'] },
-      deathVerificationCase: { status: 'VERIFIED' },
-      message: { status: 'SCHEDULED', deletedAt: null, schedule: { releaseBlockedAt: null } },
-    });
-    expect(ensure).toHaveBeenCalledWith('on-death', dueAt, NOW);
-  });
-});
 
 describe('MessageReleaseReconciler', () => {
   it('reads only live SCHEDULED FIXED_DATE / CUSTOM_EVENT due within the lookahead, and NOW', async () => {
@@ -75,7 +50,7 @@ describe('MessageReleaseReconciler', () => {
         { triggerType: 'NOW' },
       ],
       releaseBlockedAt: null, // Readiness S2-005: blocked schedules wait for the Customer
-      message: { status: 'SCHEDULED', deletedAt: null },
+      message: { status: 'SCHEDULED', deletedAt: null, owner: { status: { not: 'PASSED' } } }, // never after a verified death
     });
   });
 
@@ -91,16 +66,13 @@ describe('MessageReleaseReconciler', () => {
 
   it('Phase 16: pending per-Recipient occurrences in the window get their own job (bounded)', async () => {
     const dueAt = new Date(NOW.getTime() + 3600_000);
-    const { occurrencesFindMany, ensureOccurrence, reconciler } = setup(
-      [],
-      [{ id: 'occ-1', messageId: 'bday', dueAt }],
-    );
+    const { occurrencesFindMany, ensureOccurrence, reconciler } = setup([{ id: 'occ-1', messageId: 'bday', dueAt }]);
     await reconciler.reconcile(NOW);
     const args = occurrencesFindMany.mock.calls[0][0];
     expect(args.where).toEqual({
       releasedAt: null,
       dueAt: { lte: new Date(NOW.getTime() + DAY) },
-      message: { status: 'SCHEDULED', deletedAt: null },
+      message: { status: 'SCHEDULED', deletedAt: null, owner: { status: { not: 'PASSED' } } }, // never after a verified death
     });
     expect(args.take).toBe(1000);
     expect(ensureOccurrence).toHaveBeenCalledWith('bday', 'occ-1', dueAt, NOW);

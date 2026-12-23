@@ -125,7 +125,7 @@ test.describe('with the dev OTP log', () => {
     const logStart = fs.statSync(LOG!).size;
     const soon = new Date(Date.now() + 70_000).toISOString();
     expect((await page.request.post(`${API}/messages/${released.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: soon } })).status()).toBe(201);
-    expect((await page.request.post(`${API}/messages/${scheduled.id}/schedule`, { data: { triggerType: 'ON_DEATH' } })).status()).toBe(201);
+    expect((await page.request.post(`${API}/messages/${scheduled.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' } })).status()).toBe(201);
     await expect
       .poll(async () => (await (await page.request.get(`${API}/messages/${released.id}`)).json()).status, { timeout: 4 * 60_000, intervals: [5_000] })
       .toBe('RELEASED');
@@ -195,7 +195,7 @@ test.describe('with the dev OTP log', () => {
     const held = await videoMessage('Unreleased video');
     const soon = new Date(Date.now() + 70_000).toISOString();
     expect((await page.request.post(`${API}/messages/${released.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: soon } })).status()).toBe(201);
-    expect((await page.request.post(`${API}/messages/${held.id}/schedule`, { data: { triggerType: 'ON_DEATH' } })).status()).toBe(201);
+    expect((await page.request.post(`${API}/messages/${held.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' } })).status()).toBe(201);
     await expect
       .poll(async () => (await (await page.request.get(`${API}/messages/${released.id}`)).json()).status, { timeout: 4 * 60_000, intervals: [5_000] })
       .toBe('RELEASED');
@@ -275,7 +275,8 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
       .toBe('RELEASED');
 
     // Change and then delete the memory: the released message is a snapshot.
-    expect((await page.request.patch(`${API}/memory-vault/${memory.id}`, { data: { textContent: 'Changed memory text.' } })).status()).toBe(200);
+    const { revision } = await (await page.request.get(`${API}/memory-vault/${memory.id}`)).json();
+    expect((await page.request.patch(`${API}/memory-vault/${memory.id}`, { data: { textContent: 'Changed memory text.', baseRevision: revision } })).status()).toBe(200);
     expect((await page.request.delete(`${API}/memory-vault/${memory.id}`)).status()).toBe(204);
 
     const rc = await browser.newContext({ storageState: { cookies: [], origins: [] } });
@@ -284,7 +285,7 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
     await rcPage.getByRole('link', { name: new RegExp(`For Mira ${RUN}`) }).click();
     await expect(rcPage.getByText('Original memory text.')).toBeVisible();
     await expect(rcPage.getByText('Changed memory text.')).toHaveCount(0);
-    await expect(rcPage.getByRole('img', { name: 'lake.png' })).toBeVisible();
+    await expect(rcPage.getByRole('img', { name: 'Photo shared with you' })).toBeVisible();
     await rcPage.getByRole('button', { name: 'Listen' }).click();
     await expect(rcPage.getByLabel('Play loons.wav')).toBeVisible();
     // Nothing of the memory itself: no category, tags or Memory Vault access.
@@ -303,14 +304,12 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
 // Phase 15B (approved policy), scenarios C + D. A fresh, fictional Customer
 // (a verified death ends their sign-in, so never the shared vault Customers)
 // writes a wish with a photo, makes a message from it in the UI for Recipient
-// Iris with "After my passing" timing, then edits and deletes the wish. A
-// Trusted Contact's report releases nothing; Iris has no grant (so no sign-in
-// code) and no email through the safeguard and review; only the admin's verification (the
-// current API path, with TOTP) releases it through the normal queue. Iris then
-// reads the original snapshot and its photo, and never reaches My Wishes.
+// Iris with a future date, then edits and deletes the wish. A Trusted
+// Contact's report changes nothing; the admin's verification (the current API
+// path, with TOTP) stops the message for good: no release and no email to Iris.
 // Needs the API to run with a short DEATH_VERIFICATION_SAFEGUARD_SECONDS and a
 // fictional local admin: E2E_ADMIN_EMAIL, E2E_ADMIN_PASSWORD, E2E_ADMIN_TOTP_SECRET.
-test('My Wishes → Message: after-death release only after a verified death; the Recipient never reaches the wish', async ({
+test('My Wishes → Message: a verified death stops the unreleased message; nothing reaches the Recipient', async ({
   browser,
   playwright,
   bucketFiles,
@@ -346,7 +345,7 @@ test('My Wishes → Message: after-death release only after a verified death; th
     await (await chooser).setFiles({ name: 'walk.png', mimeType: 'image/png', buffer: PNG });
     await expect(page.getByText('Photo added')).toBeVisible();
 
-    // Create message → person → type → content → the normal message page → ON_DEATH.
+    // Create message → person → type → content → the normal message page → a date.
     await page.getByRole('link', { name: 'Create message for loved ones' }).click();
     await page.getByRole('checkbox', { name: /Iris/ }).check();
     await page.getByRole('radio', { name: /Mixed/ }).check();
@@ -355,13 +354,15 @@ test('My Wishes → Message: after-death release only after a verified death; th
     await page.getByRole('button', { name: 'Create draft message' }).click();
     await expect(page).toHaveURL(/\/messages\/[0-9a-f-]{36}$/);
     messageId = page.url().split('/').pop()!;
-    await page.getByRole('radio', { name: /After my passing/ }).check();
+    await page.getByRole('radio', { name: /On a date you choose/ }).check();
+    await page.getByLabel('Date', { exact: true }).fill('2031-06-01');
     await page.getByRole('button', { name: 'Schedule message' }).click();
     await expect(page.getByText('Scheduled', { exact: true })).toBeVisible();
 
     // Scenario D (before the death: a verified Customer can no longer sign in):
     // editing, then deleting the wish never touches the scheduled message.
-    expect((await page.request.put(`${API}/my-wishes/prompts/${KEY}/response`, { data: { textContent: 'Changed wish.' } })).status()).toBe(200);
+    const { revision } = await (await page.request.get(`${API}/my-wishes/prompts/${KEY}/response`)).json();
+    expect((await page.request.put(`${API}/my-wishes/prompts/${KEY}/response`, { data: { textContent: 'Changed wish.', baseRevision: revision } })).status()).toBe(200);
     expect((await page.request.delete(`${API}/my-wishes/prompts/${KEY}/response`)).status()).toBe(204);
     const scheduled = await (await page.request.get(`${API}/messages/${messageId}`)).json();
     expect(scheduled).toMatchObject({ status: 'SCHEDULED', textContent: text });
@@ -403,25 +404,9 @@ test('My Wishes → Message: after-death release only after a verified death; th
     });
     expect(verified.status()).toBe(200);
 
-    // Released by the normal queue, with the normal minimal email (nothing of the wish).
-    const released = await emailFromLog(LOG!, 'message-released', iris, releaseLogFrom).catch(async () => {
-      await new Promise((r) => setTimeout(r, 30_000)); // the queue may still be working
-      return emailFromLog(LOG!, 'message-released', iris, releaseLogFrom);
-    });
-    expect(released).toContain('A message is waiting for you');
-    expect(released).not.toContain('long walks');
-    expect(released).not.toContain(`For Iris ${RUN}`);
-    const rcContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
-    const rcPage = await rcContext.newPage();
-    await signInWithCode(rcPage, 'recipient', iris);
-    await expect(rcPage).toHaveURL(/\/recipient\/messages$/, { timeout: 60_000 });
-    await rcPage.getByRole('link', { name: new RegExp(`For Iris ${RUN}`) }).click();
-    await expect(rcPage.getByText(text)).toBeVisible();
-    await expect(rcPage.getByText('Changed wish.')).toHaveCount(0);
-    await expect(rcPage.getByRole('img', { name: 'walk.png' })).toBeVisible();
-    for (const path of ['/my-wishes/prompts', '/my-wishes/disclaimer', `/my-wishes/prompts/${KEY}/response`, `/my-wishes/prompts/${KEY}/response/media`])
-      expect(await status(rcPage.request, path)).toBe(401);
-    await rcContext.close();
+    const release = await (await admin.get(`${API}/admin/releases/${messageId}`)).json();
+    expect(release).toMatchObject({ status: 'SCHEDULED', assessment: 'stopped_death_verified', release: null });
+    expect(fs.readFileSync(LOG!, 'utf8').slice(releaseLogFrom)).not.toMatch(/Email \(message-released\) to i\*\*\*@/);
   } finally {
     if (messageId) for (const id of await messageMediaKeys([messageId])) bucketFiles.add(id);
     // Only reachable if the test stopped before the death; the delete removes the wish's file too.
@@ -499,7 +484,8 @@ test('My Story → Message: rich answer, copy, release, Recipient reads it; the 
       .toBe('RELEASED');
 
     // Change and then delete the story: the released message is a snapshot.
-    expect((await page.request.put(`${API}/my-story/prompts/${KEY}/response`, { data: { textContent: 'Changed story.' } })).status()).toBe(200);
+    const { revision } = await (await page.request.get(`${API}/my-story/prompts/${KEY}/response`)).json();
+    expect((await page.request.put(`${API}/my-story/prompts/${KEY}/response`, { data: { textContent: 'Changed story.', baseRevision: revision } })).status()).toBe(200);
     expect((await page.request.delete(`${API}/my-story/prompts/${KEY}/response`)).status()).toBe(204);
 
     const rc = await browser.newContext({ storageState: { cookies: [], origins: [] } });
@@ -508,7 +494,7 @@ test('My Story → Message: rich answer, copy, release, Recipient reads it; the 
     await rcPage.getByRole('link', { name: new RegExp(`For Nina ${RUN}`) }).click();
     await expect(rcPage.getByText(`My first trip was by train. ${RUN}`)).toBeVisible();
     await expect(rcPage.getByText('Changed story.')).toHaveCount(0);
-    await expect(rcPage.getByRole('img', { name: 'platform.png' })).toBeVisible();
+    await expect(rcPage.getByRole('img', { name: 'Photo shared with you' })).toBeVisible();
     await rcPage.getByRole('button', { name: 'Listen' }).click();
     await expect(rcPage.getByLabel('Play whistle.wav')).toBeVisible();
     await rcPage.getByRole('button', { name: 'Watch' }).click();

@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
 import { revisionOf } from './revision.js';
+import { scheduleMessage } from './schedule-message.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
@@ -132,7 +133,7 @@ describe('Death verification confirmations (e2e)', () => {
         .send({ title: 'On death', textContent: 'Fictional.', recipientIds: [recipientId] })
         .expect(201)
     ).body.id as string;
-    await agents[customer].post(api(`/messages/${id}/schedule`)).send({ triggerType: 'ON_DEATH' }).expect(201);
+    await scheduleMessage(agents[customer], prisma, id, { triggerType: 'ON_DEATH' });
     return id;
   };
   // Everything a confirmation must never touch.
@@ -245,7 +246,7 @@ describe('Death verification confirmations (e2e)', () => {
     });
     await verify(kase.id).expect(200);
     expect((await prisma.user.findUniqueOrThrow({ where: { email: users.abe } })).status).toBe('PASSED');
-    await until(async () => (await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })) === 1);
+    expect(await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })).toBe(0); // nothing starts releasing
   });
 
   describe('B: two contacts → 2 required', () => {
@@ -314,13 +315,12 @@ describe('Death verification confirmations (e2e)', () => {
       expect(await prisma.deathVerificationEvidence.count({ where: { deathVerificationCaseId: caseId, status: 'READY' } })).toBe(1);
     });
 
-    it('only the explicit admin verify then verifies, PASSES and activates as before', async () => {
+    it('only the explicit admin verify then verifies and PASSES; it starts no release', async () => {
       await verify(caseId).expect(200);
       expect((await prisma.user.findUniqueOrThrow({ where: { email: users.bea } })).status).toBe('PASSED');
-      await until(async () => (await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })) === 1);
-      // Replayed verify: 409, still one activation.
+      // Replayed verify: 409, still nothing activated.
       await verify(caseId).expect(409);
-      expect(await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })).toBe(1);
+      expect(await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })).toBe(0);
     });
   });
 

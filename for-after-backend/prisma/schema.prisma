@@ -67,6 +67,7 @@ model User {
   trial            CustomerTrial?
   billingAccount   BillingAccount?
   checkoutAttempts CheckoutAttempt[]
+  afterDeathCancellation AfterDeathCancellation?
   aiUsage          AiUsage[]
 
   // Phase 10: history. At most one open (or VERIFIED) case per Customer,
@@ -225,6 +226,8 @@ enum AuditEventType {
   IP_BLOCK_REVOKED
   // Step 3: scripts/ops/vault-backup.mjs after a complete backup (manifest stamp only); BackupFreshnessCheck reads it.
   BACKUP_COMPLETED
+  // After-death policy: Stripe confirmed no subscription will renew. References and dates only.
+  AFTER_DEATH_CANCELLATION_CONFIRMED
 }
 
 // Admin actors (Step 16), the Customer acting on their own account (Step 22)
@@ -1659,10 +1662,33 @@ model CheckoutAttempt {
   stripeSessionId String?               @unique
   // Sent to Stripe as the session's expires_at, so a replay of the create request is identical.
   expiresAt       DateTime
+  // The after-death notice version the Customer ticked before this purchase, and when (null = before it existed).
+  afterDeathPolicyVersion    String?
+  afterDeathPolicyAcceptedAt DateTime?
   createdAt       DateTime              @default(now())
   updatedAt       DateTime              @updatedAt
 
   @@index([userId, status])
+}
+
+// After-death policy (docs/billing.md §7): written in the same transaction as a verified death, so the request to stop
+// renewals survives any Stripe failure. confirmedAt null = outstanding; set only once Stripe itself shows that no
+// subscription of this Customer will renew. A later webhook showing one that would reopens it.
+model AfterDeathCancellation {
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String    @unique @db.Uuid
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestedAt   DateTime  @default(now())
+  // Also the claim lease: whoever moves it owns this attempt.
+  nextAttemptAt DateTime  @default(now())
+  failures      Int       @default(0)
+  failingSince  DateTime?
+  alertedAt     DateTime?
+  confirmedAt   DateTime?
+  // The latest date a held subscription ends; null = nothing was held.
+  endsAt        DateTime?
+
+  @@index([confirmedAt, nextAttemptAt])
 }
 
 // Webhook idempotency: one row per processed Stripe event id, written in the

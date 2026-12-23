@@ -30,6 +30,19 @@ import {
 } from "@/lib/format";
 import { scheduleSchema, type ScheduleValues } from "@/schemas/vault";
 
+const NEVER_SHARED =
+  "No longer available: this message won’t be shared. Please choose another time.";
+
+/**
+ * After-death policy (backend docs/billing.md §7): verifying a death stops everything not yet released, so these can
+ * never be shared. No longer offered; a message that already has one still shows it, so its owner can change it.
+ */
+const AFTER_DEATH: ScheduleValues["triggerType"][] = [
+  "ON_DEATH",
+  "AFTER_DEATH",
+  "ANNUAL_AFTER_DEATH",
+];
+
 const TRIGGERS: {
   value: ScheduleValues["triggerType"];
   label: string;
@@ -63,18 +76,17 @@ const TRIGGERS: {
   {
     value: "ON_DEATH",
     label: "After my passing",
-    description: "Share after your passing has been formally verified.",
+    description: NEVER_SHARED,
   },
   {
     value: "AFTER_DEATH",
     label: "Some time after my passing",
-    description: "Share a set number of days after the verified date of death.",
+    description: NEVER_SHARED,
   },
   {
     value: "ANNUAL_AFTER_DEATH",
     label: "Every year after my passing",
-    description:
-      "Share each year on the anniversary of the verified date of death.",
+    description: NEVER_SHARED,
   },
 ];
 
@@ -85,10 +97,6 @@ const MONTHS = Array.from({ length: 12 }, (_, i) =>
     new Date(2028, i, 1),
   ),
 );
-
-// Death report ≠ verification ≠ release: only For After's verification makes these eligible.
-const VERIFICATION_NOTE =
-  "A report from a trusted contact is never enough on its own.";
 
 const audience = (recipients: Message["recipients"]) =>
   recipients.length === 1 ? fullName(recipients[0]) : "your recipients";
@@ -392,7 +400,10 @@ export function ScheduleForm({
     >
       <FormError error={error} />
       <fieldset disabled={pending} className="grid min-w-0 gap-6">
-        <TriggerOptions registration={form.register("triggerType")} />
+        <TriggerOptions
+          registration={form.register("triggerType")}
+          current={initial?.triggerType}
+        />
 
         {trigger === "FIXED_DATE" && (
           <div className="grid gap-3">
@@ -492,32 +503,16 @@ export function ScheduleForm({
         {trigger === "ANNUAL_AFTER_DEATH" && (
           <div className="grid gap-3">
             <ZonedTime form={form} errors={errors} />
-            <p className="rounded-md bg-surface-muted px-4 py-3 text-[13px] leading-relaxed text-foreground-secondary">
-              Nothing is shared until your passing has been formally verified
-              through For After’s verification process. The first one is
-              shared a year after the verified date of death, then once every
-              year. {VERIFICATION_NOTE}
-            </p>
           </div>
         )}
 
-        {trigger === "ON_DEATH" && (
-          <p className="rounded-md bg-surface-muted px-4 py-3 text-[13px] leading-relaxed text-foreground-secondary">
-            This message will become eligible for release after your passing has
-            been formally verified through For After’s verification process.{" "}
-            {VERIFICATION_NOTE}
-          </p>
-        )}
-
         {trigger === "AFTER_DEATH" && (
-          <div className="grid gap-3">
             <TextField
               id="afterDeathDays"
               label="How long after?"
               type="number"
               inputMode="numeric"
               min={0}
-              hint="The message will become eligible for release this many days after the verified date of death."
               trailing={
                 <span className="pr-2.5 text-sm text-foreground-muted">
                   days
@@ -527,11 +522,12 @@ export function ScheduleForm({
               error={errors.afterDeathDays?.message}
               {...form.register("afterDeathDays")}
             />
-            <p className="text-[13px] leading-relaxed text-foreground-muted">
-              {VERIFICATION_NOTE}
-            </p>
-          </div>
         )}
+
+        <p className="rounded-md bg-surface-muted px-4 py-3 text-[13px] leading-relaxed text-foreground-secondary">
+          If For After verifies your death, messages that haven’t been released
+          by then won’t be released.
+        </p>
       </fieldset>
       <div className="grid gap-2">
         <Button type="submit" disabled={pending} className="w-full">
@@ -689,13 +685,17 @@ function chosenMoment(date: string, time: string): Date | undefined {
  */
 function TriggerOptions({
   registration,
+  current,
 }: {
   registration: UseFormRegisterReturn;
+  current?: ScheduleValues["triggerType"];
 }) {
   return (
     <fieldset className="grid min-w-0 gap-2.5">
       <legend className="sr-only">When will it be shared?</legend>
-      {TRIGGERS.map((choice) => (
+      {TRIGGERS.filter(
+        (t) => !AFTER_DEATH.includes(t.value) || t.value === current,
+      ).map((choice) => (
         <label
           key={choice.value}
           className="flex cursor-pointer items-start gap-3 rounded-md border border-border bg-surface px-4 py-3.5 transition-colors hover:border-border-strong has-[:checked]:border-primary has-[:checked]:bg-primary-soft/60 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60"

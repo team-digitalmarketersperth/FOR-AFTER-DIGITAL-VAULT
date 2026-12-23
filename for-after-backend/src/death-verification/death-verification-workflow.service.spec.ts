@@ -9,140 +9,14 @@ import {
   type EmailMessage,
   type EmailProvider,
 } from '../email/email-provider.js';
-import {
-  deathTriggerDueAt,
-  DeathVerificationWorkflow,
-} from './death-verification-workflow.service.js';
+import { DeathVerificationWorkflow } from './death-verification-workflow.service.js';
 import {
   ConfirmAliveDto,
   RejectDeathCaseDto,
   VerifyDeathCaseDto,
 } from './dto/death-verification-decision.dto.js';
 
-const DAY = 86_400_000;
 const VERIFIED_AT = new Date('2026-09-29T05:00:00Z');
-const DEATH_AT = new Date('2026-09-20T10:00:00Z');
-
-describe('deathTriggerDueAt', () => {
-  it('ON_DEATH is due when For After verified the death, not at the time of death', () => {
-    expect(
-      deathTriggerDueAt(
-        { triggerType: 'ON_DEATH', afterDeathDays: null },
-        VERIFIED_AT,
-        DEATH_AT,
-      ),
-    ).toEqual(VERIFIED_AT);
-  });
-
-  it('AFTER_DEATH = verifiedDeathAt + afterDeathDays (30 days → 2026-10-20T10:00Z)', () => {
-    expect(
-      deathTriggerDueAt(
-        { triggerType: 'AFTER_DEATH', afterDeathDays: 30 },
-        VERIFIED_AT,
-        DEATH_AT,
-      ),
-    ).toEqual(new Date('2026-10-20T10:00:00Z'));
-  });
-
-  it('AFTER_DEATH 0 days = the time of death (already due at verification)', () => {
-    const due = deathTriggerDueAt(
-      { triggerType: 'AFTER_DEATH', afterDeathDays: 0 },
-      VERIFIED_AT,
-      DEATH_AT,
-    );
-    expect(due).toEqual(DEATH_AT);
-    expect(due! <= VERIFIED_AT).toBe(true);
-  });
-
-  it('overdue vs future relative to verification', () => {
-    const longAgo = new Date(VERIFIED_AT.getTime() - 60 * DAY);
-    expect(
-      deathTriggerDueAt(
-        { triggerType: 'AFTER_DEATH', afterDeathDays: 7 },
-        VERIFIED_AT,
-        longAgo,
-      )! < VERIFIED_AT,
-    ).toBe(true);
-    expect(
-      deathTriggerDueAt(
-        { triggerType: 'AFTER_DEATH', afterDeathDays: 1 },
-        VERIFIED_AT,
-        VERIFIED_AT,
-      )! > VERIFIED_AT,
-    ).toBe(true);
-  });
-
-  it('never activates other triggers or AFTER_DEATH without days', () => {
-    for (const triggerType of [
-      'FIXED_DATE',
-      'BIRTHDAY',
-      'ANNIVERSARY',
-      'CUSTOM_EVENT',
-      'ANNUAL_AFTER_DEATH',
-      'NOW',
-    ] as const) {
-      expect(
-        deathTriggerDueAt(
-          { triggerType, afterDeathDays: 1 },
-          VERIFIED_AT,
-          DEATH_AT,
-        ),
-      ).toBeNull();
-    }
-    expect(
-      deathTriggerDueAt(
-        { triggerType: 'AFTER_DEATH', afterDeathDays: null },
-        VERIFIED_AT,
-        DEATH_AT,
-      ),
-    ).toBeNull();
-  });
-});
-
-describe('deathTriggerDueAt: ANNUAL_AFTER_DEATH (Phase 16)', () => {
-  const annual = {
-    triggerType: 'ANNUAL_AFTER_DEATH' as const,
-    afterDeathDays: null,
-    timezone: 'Australia/Perth',
-    localTime: '09:00',
-  };
-
-  it('first anniversary one calendar year after the verified death, local time', () => {
-    // Death 2026-09-20 18:00 Perth → first release 2027-09-20 09:00 Perth.
-    expect(deathTriggerDueAt(annual, VERIFIED_AT, DEATH_AT)).toEqual(
-      new Date('2027-09-20T01:00:00Z'),
-    );
-  });
-
-  it('never +365 days: a death on 29 Feb releases on 28 Feb the next year', () => {
-    const died = new Date('2028-02-29T02:00:00Z');
-    const due = deathTriggerDueAt(
-      annual,
-      new Date('2028-03-05T00:00:00Z'),
-      died,
-    );
-    expect(due).toEqual(new Date('2029-02-28T01:00:00Z'));
-  });
-
-  it('a verification long after the death: the first anniversary is overdue (released promptly)', () => {
-    const due = deathTriggerDueAt(
-      annual,
-      new Date('2029-01-01T00:00:00Z'),
-      DEATH_AT,
-    );
-    expect(due).toEqual(new Date('2027-09-20T01:00:00Z'));
-  });
-
-  it('without a zone/time it cannot activate', () => {
-    expect(
-      deathTriggerDueAt(
-        { triggerType: 'ANNUAL_AFTER_DEATH', afterDeathDays: null },
-        VERIFIED_AT,
-        DEATH_AT,
-      ),
-    ).toBeNull();
-  });
-});
 
 describe('releaseDueAt (release worker eligibility)', () => {
   const activation = (status: string, triggerType = 'ON_DEATH') => ({

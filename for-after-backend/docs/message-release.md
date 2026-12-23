@@ -19,6 +19,10 @@
 > `AFTER_DEATH` Message gets a `DeathTriggeredMessageActivation` with a `dueAt`, and is released through this same
 > queue, service and transaction ([death-verification.md](death-verification.md) §6).
 
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
+> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
+> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
+
 ## 🧭 Contents
 
 1. [Source of truth](#1-source-of-truth)
@@ -155,10 +159,10 @@ The PostgreSQL change always commits first; the queue is synced afterwards, best
 | Change | Queue effect |
 |---|---|
 | `POST` `FIXED_DATE` | job added (if within lookahead) |
-| `POST` `ON_DEATH` / `AFTER_DEATH` | nothing queued |
+| `POST` an after-death trigger | refused (400), nothing queued |
 | `PATCH` new `FIXED_DATE` time | old job removed, new one added (if within lookahead) |
-| `PATCH` `FIXED_DATE` → `ON_DEATH` / `AFTER_DEATH` | job removed |
-| `PATCH` `ON_DEATH` / `AFTER_DEATH` → `FIXED_DATE` | job added (if within lookahead) |
+| `PATCH` `FIXED_DATE` → an after-death trigger | refused (400), job kept |
+| `PATCH` an existing `ON_DEATH` / `AFTER_DEATH` → `FIXED_DATE` | job added (if within lookahead) |
 | `DELETE` (unschedule, → `DRAFT`) | job removed |
 | Trusted Contact death report (Step 14) | **nothing** (no schedule is touched) |
 | Admin verifies a death (Step 15) | activation rows created; one job per death-trigger Message due within the lookahead |
@@ -320,8 +324,7 @@ folder `11-Message-Release`.
 11. Wait a minute or two (a reconciliation pass) and query again → still one row.
 12. Read-only: `PATCH /messages/{{messageId}}` → 409; `DELETE /messages/{{messageId}}/schedule` → 409.
 13. Second message: schedule it 3 minutes ahead, then `DELETE …/schedule` → 204 (`DRAFT`). After the time: still `DRAFT`, no release row.
-14. Third message: `{"triggerType":"ON_DEATH"}` → 201; stays `SCHEDULED` indefinitely, no release row.
-15. Fourth message: `{"triggerType":"AFTER_DEATH","afterDeathDays":30}` → 201; stays `SCHEDULED`.
+14. Third message: `{"triggerType":"ON_DEATH"}` → 400; stays `DRAFT`.
 
 ---
 

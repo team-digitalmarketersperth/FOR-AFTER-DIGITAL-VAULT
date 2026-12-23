@@ -11,7 +11,7 @@ import { AiUsageService } from '../src/assistant/ai-usage.service.js';
 import { AssistantModule } from '../src/assistant/assistant.module.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { PLAN_UNRESOLVED_MESSAGE } from '../src/billing/billing-access.interceptor.js';
-import { PLAN_LIMIT, utcMonth } from '../src/billing/billing-access.js';
+import { AFTER_DEATH_POLICY_VERSION, PLAN_LIMIT, utcMonth } from '../src/billing/billing-access.js';
 import { BillingModule } from '../src/billing/billing.module.js';
 import { StripeGateway } from '../src/billing/stripe-gateway.js';
 import { configureApp } from '../src/config/app.setup.js';
@@ -192,19 +192,19 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     const offered = (await billing('cara')).checkoutOptions;
     expect(offered).toHaveLength(4);
     for (const body of [{ tier: 'COMPLETE', interval: 'monthly', price: PRICE.pm }, { tier: 'COMPLETE', interval: 'monthly', priceId: PRICE.cm }, { tier: 'complete', interval: 'monthly' }, { interval: 'annual' }, { tier: 'COMPLETE', interval: 'annual', metadata: { tier: 'COMPLETE' } }])
-      await agents.cara.post(api('/billing/checkout')).send(body).expect(400);
+      await agents.cara.post(api('/billing/checkout')).send({ ...body, afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(400);
     // A configured price that Stripe says is unusable: 503, logged for operators, no Checkout session.
     for (const bad of [{ active: false }, { recurring: { interval: 'month', interval_count: 1 } }, { livemode: true }, { type: 'one_time', recurring: null }] as Partial<Stripe.Price>[]) {
       priceOverrides.set(PRICE.ca, bad);
-      await agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual' }).expect(503);
+      await agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(503);
     }
     priceOverrides.clear();
     expect(fake.createCheckout).not.toHaveBeenCalled();
     expect(fake.createCustomer).not.toHaveBeenCalled();
 
     const [a, b] = await Promise.all([
-      agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual' }),
-      agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual' }),
+      agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }),
+      agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }),
     ]);
     expect([a.status, b.status]).toEqual([200, 200]);
     const calls = fake.createCheckout.mock.calls.map((c) => c[0] as unknown as { price: string; customer: string; idempotencyKey: string });
@@ -227,7 +227,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     await write('cara').expect(402);
     // Step 8 regression: no second Checkout while the first payment is unconfirmed (it could be paid twice).
     const before = fake.createCheckout.mock.calls.length;
-    await agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly' }).expect(409);
+    await agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(409);
     expect(fake.createCheckout.mock.calls.length).toBe(before);
 
     setSub(`sub_t6_cara_${run}`, 'cara', 'active', [PRICE.ca]);
@@ -242,7 +242,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     await send(paid).expect(200, { received: true, duplicate: true });
     await send(event('customer.subscription.updated', { id: `sub_t6_cara_${run}`, customer: customer('cara') }), 'whsec_wrong').expect(400);
     // Already subscribed: no second subscription.
-    await agents.cara.post(api('/billing/checkout')).send({ tier: 'PREMIUM', interval: 'monthly' }).expect(409);
+    await agents.cara.post(api('/billing/checkout')).send({ tier: 'PREMIUM', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(409);
     // The audit row holds the tier and references only.
     const rows = await prisma.auditLog.findMany({ where: { eventType: 'SUBSCRIPTION_SYNCED', subjectId: ids.cara } });
     expect(rows.at(-1)!.metadata).toMatchObject({ tier: 'COMPLETE', plan: 'annual', priceMapping: 'mapped', priceUnresolved: false });
@@ -321,7 +321,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     expect(await stored('unk')).toMatchObject({ tier: null, priceUnresolved: true, subscriptionStatus: 'active' });
     expect((await write('unk').expect(402)).body.code).toBe('PLAN_UNRESOLVED');
     await agents.unk.get(api('/recipients')).expect(200); // reads stay open
-    await agents.unk.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly' }).expect(409);
+    await agents.unk.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(409);
     const audit = await prisma.auditLog.findFirstOrThrow({ where: { eventType: 'SUBSCRIPTION_SYNCED', subjectId: ids.unk } });
     expect(audit.metadata).toMatchObject({ priceMapping: 'unknown', priceUnresolved: true, tier: null });
     // Fixing the subscription in Stripe resolves it on the next event.

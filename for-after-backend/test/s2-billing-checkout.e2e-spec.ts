@@ -10,6 +10,7 @@ import { adminSignIn } from './admin-sign-in.js';
 import { verifyEmail } from './verify-email.js';
 import { AdminModule } from '../src/admin/admin.module.js';
 import { AuthModule } from '../src/auth/auth.module.js';
+import { AFTER_DEATH_POLICY_VERSION } from '../src/billing/billing-access.js';
 import { BillingModule } from '../src/billing/billing.module.js';
 import { BillingService } from '../src/billing/billing.service.js';
 import { StripeGateway } from '../src/billing/stripe-gateway.js';
@@ -111,7 +112,7 @@ describe('S2-001 Checkout attempts and duplicate subscriptions (e2e, Stripe fake
     const header = Stripe.webhooks.generateTestHeaderString({ payload, secret: WHSEC });
     return request(app.getHttpServer()).post(api('/webhooks/stripe')).set('Stripe-Signature', header).set('Content-Type', 'application/json').send(payload);
   };
-  const buy = (who: Name, tier: string, interval: string) => agents[who].post(api('/billing/checkout')).send({ tier, interval });
+  const buy = (who: Name, tier: string, interval: string) => agents[who].post(api('/billing/checkout')).send({ tier, interval, afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION });
   const attempts = (who: Name) => prisma.checkoutAttempt.findMany({ where: { userId: ids[who] }, orderBy: { createdAt: 'asc' } });
   const openAtStripe = (who: Name) => [...sessions.values()].filter((s) => s.status === 'open' && s.owner === ids[who]);
   const customerOf = async (who: Name) => (await prisma.billingAccount.findUniqueOrThrow({ where: { userId: ids[who] } })).stripeCustomerId;

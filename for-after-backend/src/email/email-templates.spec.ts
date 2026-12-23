@@ -82,7 +82,7 @@ describe('Email templates (Step 24)', () => {
     expect(e.html).not.toMatch(/confirm-alive|token=/);
     expect(e.text).toContain("confirm that you're still alive");
     expect(e.text).toContain(
-      'Nothing is released while the report is being reviewed.',
+      'The report does not release or stop any of your messages while it is being reviewed.',
     );
     expect(e.text).not.toMatch(/reported by|trusted contact|died|deceased/i);
   });

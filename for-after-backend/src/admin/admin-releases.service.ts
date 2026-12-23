@@ -5,6 +5,7 @@ import {
   Prisma,
   ReleaseNotificationStatus,
   ReleaseTriggerType as T,
+  UserStatus,
 } from '../generated/prisma/client.js';
 import { paginate } from '../audit/audit-log.service.js';
 import { releaseDueAt } from '../message-release/message-release.service.js';
@@ -30,7 +31,8 @@ const OPEN_CASE: DeathVerificationCaseStatus[] = [
 
 /**
  * "Past due, not yet released": the release reconciler's own due rules with
- * the horizon at `now`, for live SCHEDULED Messages. Shared by the Overview
+ * the horizon at `now`, for live SCHEDULED Messages of owners without a
+ * verified death (those are stopped, not late). Shared by the Overview
  * count and the Releases filter so both count the same Messages. Includes
  * releases the worker refused (for example no live recipients); it is not a
  * claim that the worker is late.
@@ -38,6 +40,7 @@ const OPEN_CASE: DeathVerificationCaseStatus[] = [
 export const pastDueWhere = (now: Date): Prisma.MessageWhereInput => ({
   status: MessageStatus.SCHEDULED,
   deletedAt: null,
+  owner: { status: { not: UserStatus.PASSED } },
   OR: [
     {
       schedule: {
@@ -69,10 +72,13 @@ export type ReleaseAssessment =
   | 'scheduled'
   | 'recurring'
   | 'awaiting_death_verification'
+  // After-death policy (docs/billing.md §7): the owner's death was verified first, so it never releases.
+  | 'stopped_death_verified'
   | 'no_schedule';
 
 type AssessInput = {
   status: MessageStatus;
+  owner: { status: UserStatus };
   schedule: { triggerType: T; scheduledFor: Date | null; afterDeathDays: number | null; createdAt: Date } | null;
   deathActivation: {
     triggerType: T;
@@ -85,6 +91,7 @@ type AssessInput = {
 export function assessRelease(m: AssessInput, now: Date): ReleaseAssessment {
   if (m.status === MessageStatus.RELEASED) return 'released';
   if (m.status === MessageStatus.CANCELLED) return 'cancelled';
+  if (m.owner.status === UserStatus.PASSED) return 'stopped_death_verified';
   const s = m.schedule;
   if (!s) return 'no_schedule';
   // Same predicates as pastDueWhere.
@@ -156,6 +163,7 @@ export class AdminReleasesService {
         select: {
           id: true,
           ownerUserId: true,
+          owner: { select: { status: true } },
           status: true,
           updatedAt: true,
           schedule: {
@@ -223,6 +231,7 @@ export class AdminReleasesService {
       select: {
         id: true,
         ownerUserId: true,
+        owner: { select: { status: true } },
         status: true,
         schedule: {
           select: { triggerType: true, scheduledFor: true, afterDeathDays: true, createdAt: true, updatedAt: true },

@@ -4,6 +4,8 @@ import { Test } from '@nestjs/testing';
 import session from 'express-session';
 import request from 'supertest';
 import { adminSignIn } from './admin-sign-in.js';
+import { scheduleMessage } from './schedule-message.js';
+import { AFTER_DEATH_UNAVAILABLE } from '../src/message-schedules/message-schedules.service.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import { MessageSchedulesModule } from '../src/message-schedules/message-schedules.module.js';
@@ -108,7 +110,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
   it('requires a Customer session (401, admins included) and a UUID (400)', async () => {
     await request(app.getHttpServer())
       .post(url)
-      .send({ triggerType: 'ON_DEATH' })
+      .send({ triggerType: 'NOW' })
       .expect(401);
     await prisma.user.update({
       where: { email: emails[2] },
@@ -118,7 +120,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
     // read on Customer routes, so it gets 401 like any other non-Customer.
     const { agent: admin } = await adminSignIn(app, emails[2], password);
     await admin.get(url).expect(401);
-    await admin.post(url).send({ triggerType: 'ON_DEATH' }).expect(401);
+    await admin.post(url).send({ triggerType: 'NOW' }).expect(401);
     await lisa.get(scheduleUrl('not-a-uuid')).expect(400);
   });
 
@@ -150,7 +152,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
       { triggerType: 'CUSTOM_EVENT' },
       { triggerType: 'ANNUAL_AFTER_DEATH' },
       { triggerType: 'SOMEDAY' },
-      { triggerType: 'ON_DEATH', status: 'SCHEDULED' },
+      { triggerType: 'NOW', status: 'SCHEDULED' },
     ]) {
       await lisa.post(url).send(body).expect(400);
     }
@@ -177,7 +179,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
     expect(got.body.scheduledFor).toBe(futureUtc.toISOString());
 
     // One schedule per message.
-    await lisa.post(url).send({ triggerType: 'ON_DEATH' }).expect(409);
+    await lisa.post(url).send({ triggerType: 'NOW' }).expect(409);
     // A scheduled message is locked for Step 5 edits; status stays server-only.
     await lisa
       .patch(`/api/v1/messages/${messageA}`)
@@ -190,37 +192,77 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
   });
 
   it('PATCH validates the merged state and drops stale fields', async () => {
-    const onDeath = await lisa
-      .patch(url)
-      .send({ triggerType: 'ON_DEATH' })
-      .expect(200);
-    expect(onDeath.body).toMatchObject({
-      triggerType: 'ON_DEATH',
-      scheduledFor: null,
-      afterDeathDays: null,
-    });
-    await lisa.patch(url).send({ triggerType: 'AFTER_DEATH' }).expect(400);
+    const now = await lisa.patch(url).send({ triggerType: 'ANNIVERSARY', timezone: 'Australia/Perth', localTime: '09:00', annualMonth: 6, annualDay: 1 }).expect(200);
+    expect(now.body).toMatchObject({ triggerType: 'ANNIVERSARY', scheduledFor: null, afterDeathDays: null });
     await lisa.patch(url).send({ afterDeathDays: 5 }).expect(400);
     await lisa.patch(url).send({ triggerType: 'BIRTHDAY' }).expect(400);
-
-    const afterDeath = await lisa
-      .patch(url)
-      .send({ triggerType: 'AFTER_DEATH', afterDeathDays: 30 })
-      .expect(200);
-    expect(afterDeath.body).toMatchObject({
-      triggerType: 'AFTER_DEATH',
-      scheduledFor: null,
-      afterDeathDays: 30,
-    });
-    expect((await lisa.get(url).expect(200)).body.afterDeathDays).toBe(30);
+    await lisa.patch(url).send({ triggerType: 'FIXED_DATE', scheduledFor: futureWithOffset }).expect(200);
+    expect((await lisa.get(url).expect(200)).body).toMatchObject({ scheduledFor: futureUtc.toISOString(), annualMonth: null });
     expect(await statusOf(lisa, messageA)).toBe('SCHEDULED');
+  });
+
+  // After-death policy (docs/billing.md §7): a verified death stops everything unreleased, so these can never be sent.
+  const afterDeath = [
+    { triggerType: 'ON_DEATH' },
+    { triggerType: 'AFTER_DEATH', afterDeathDays: 30 },
+    { triggerType: 'ANNUAL_AFTER_DEATH', timezone: 'Australia/Perth', localTime: '09:00' },
+  ];
+  describe.each(afterDeath)('$triggerType is no longer available', (body) => {
+    it('cannot be scheduled: clear 400, the message stays a draft', async () => {
+      const id = await addMessage(lisa, sofiaId);
+      const res = await lisa.post(scheduleUrl(id)).send(body).expect(400);
+      expect(res.body.message).toBe(AFTER_DEATH_UNAVAILABLE);
+      expect(await statusOf(lisa, id)).toBe('DRAFT');
+      expect(await prisma.messageSchedule.count({ where: { messageId: id } })).toBe(0);
+    });
+
+    it('cannot replace a supported schedule, which stays as it was', async () => {
+      const res = await lisa.patch(url).send(body).expect(400);
+      expect(res.body.message).toBe(AFTER_DEATH_UNAVAILABLE);
+      expect((await lisa.get(url).expect(200)).body).toMatchObject({ triggerType: 'FIXED_DATE', scheduledFor: futureUtc.toISOString() });
+    });
+
+    it('an existing one stays readable, and its owner can move it to a supported time', async () => {
+      const id = await addMessage(lisa, sofiaId);
+      await scheduleMessage(lisa, prisma, id, body);
+      expect((await lisa.get(scheduleUrl(id)).expect(200)).body).toMatchObject(body);
+      // Saving it unchanged is not a new after-death schedule; another after-death trigger is.
+      await lisa.patch(scheduleUrl(id)).send({ triggerType: body.triggerType }).expect(200);
+      const other = afterDeath.find((b) => b.triggerType !== body.triggerType)!;
+      expect((await lisa.patch(scheduleUrl(id)).send(other).expect(400)).body.message).toBe(AFTER_DEATH_UNAVAILABLE);
+      const moved = await lisa.patch(scheduleUrl(id)).send({ triggerType: 'FIXED_DATE', scheduledFor: futureWithOffset }).expect(200);
+      expect(moved.body).toMatchObject({ triggerType: 'FIXED_DATE', scheduledFor: futureUtc.toISOString(), afterDeathDays: null, timezone: null });
+    });
+
+    it('an existing one can be unscheduled, and its message edited', async () => {
+      const id = await addMessage(lisa, sofiaId);
+      await scheduleMessage(lisa, prisma, id, body);
+      await lisa.delete(scheduleUrl(id)).expect(204);
+      await lisa
+        .patch(`/api/v1/messages/${id}`)
+        .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), title: 'Edited later' })
+        .expect(200);
+      await lisa.post(scheduleUrl(id)).send(body).expect(400);
+    });
+  });
+
+  it('an existing after-death schedule with no one left keeps its other corrections', async () => {
+    const gone = await addRecipient(lisa, 'Gone soon');
+    const id = await addMessage(lisa, gone);
+    await scheduleMessage(lisa, prisma, id, { triggerType: 'ON_DEATH' });
+    await lisa.delete(`/api/v1/recipients/${gone}`).expect(204);
+    const res = await lisa
+      .put(`${scheduleUrl(id)}/recipients`)
+      .send({ recipientIds: [sofiaId], baseRevision: await revisionOf(`/api/v1/messages/${id}`) })
+      .expect(200);
+    expect(res.body.triggerType).toBe('ON_DEATH');
   });
 
   it('isolates users: John gets a plain 404 for Lisa’s message schedule', async () => {
     const responses = [
       await john.get(url).expect(404),
-      await john.post(url).send({ triggerType: 'ON_DEATH' }).expect(404),
-      await john.patch(url).send({ triggerType: 'ON_DEATH' }).expect(404),
+      await john.post(url).send({ triggerType: 'NOW' }).expect(404),
+      await john.patch(url).send({ triggerType: 'NOW' }).expect(404),
       await john.delete(url).expect(404),
     ];
     for (const res of responses) {
@@ -229,19 +271,19 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
     // Lisa cannot touch John's message either.
     await lisa
       .post(scheduleUrl(messageB))
-      .send({ triggerType: 'ON_DEATH' })
+      .send({ triggerType: 'NOW' })
       .expect(404);
     const row = await prisma.messageSchedule.findUnique({
       where: { messageId: messageA },
     });
-    expect(row?.triggerType).toBe('AFTER_DEATH');
+    expect(row?.triggerType).toBe('FIXED_DATE');
   });
 
   it('unschedules: 204, schedule gone, message DRAFT again (not CANCELLED)', async () => {
     await lisa.delete(url).expect(204);
     await lisa.get(url).expect(404);
     await lisa.delete(url).expect(404);
-    await lisa.patch(url).send({ triggerType: 'ON_DEATH' }).expect(404);
+    await lisa.patch(url).send({ triggerType: 'NOW' }).expect(404);
     expect(await statusOf(lisa, messageA)).toBe('DRAFT');
     expect(
       await prisma.messageSchedule.count({ where: { messageId: messageA } }),
@@ -259,7 +301,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
     await lisa.delete(`/api/v1/recipients/${lonelyRecipient}`).expect(204);
     await lisa
       .post(scheduleUrl(lonely))
-      .send({ triggerType: 'ON_DEATH' })
+      .send({ triggerType: 'NOW' })
       .expect(400);
     expect(await statusOf(lisa, lonely)).toBe('DRAFT');
 
@@ -268,7 +310,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
       await prisma.message.update({ where: { id }, data: { status } });
       await lisa
         .post(scheduleUrl(id))
-        .send({ triggerType: 'ON_DEATH' })
+        .send({ triggerType: 'NOW' })
         .expect(409);
       await lisa.delete(scheduleUrl(id)).expect(409);
       expect(await statusOf(lisa, id)).toBe(status);
@@ -278,7 +320,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
     await lisa.delete(`/api/v1/messages/${deleted}`).expect(204);
     await lisa
       .post(scheduleUrl(deleted))
-      .send({ triggerType: 'ON_DEATH' })
+      .send({ triggerType: 'NOW' })
       .expect(404);
   });
 

@@ -58,8 +58,8 @@ describe('Delivery Timeline page', () => {
     expect(rows[2]).toHaveTextContent(/Birthday · 9:00 am .*repeats every year/);
     expect(within(rows[1]).getByRole('link', { name: /View message/ })).toHaveAttribute('href', '/messages/m1');
 
-    const when = screen.getByRole('region', { name: 'When the time comes' });
-    expect(within(when).getByText(/only after our team verifies a death/)).toBeInTheDocument();
+    const when = screen.getByRole('region', { name: 'Won’t be shared' });
+    expect(within(when).getByText(/After-passing delivery is no longer available/)).toBeInTheDocument();
     const cond = within(when).getAllByRole('listitem');
     expect(cond.map((r) => r.querySelector('p')!.textContent)).toEqual([
       'After my passing',
@@ -106,21 +106,16 @@ describe('Delivery Timeline page', () => {
 });
 
 describe('Coming up (dashboard)', () => {
-  it('at most four: the next dated ones, with the first conditional keeping the last place', async () => {
+  it('at most four: the next dated ones, never an after-death one', async () => {
     routeFetch({ [`GET ${T}`]: json(200, plan()) });
     renderWithClient(<ComingUp />);
     await screen.findByText('Right away');
     const rows = screen.getAllByRole('listitem');
     expect(rows).toHaveLength(4);
     expect(rows[2]).toHaveTextContent('Birthday message to Sarah');
-    expect(rows[3]).toHaveTextContent('After my passingLetter to family');
+    expect(rows[3]).toHaveTextContent('Birthday message to James');
+    expect(screen.queryByText('After my passing')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /View delivery timeline/ })).toHaveAttribute('href', '/messages/timeline');
-  });
-
-  it('shows the conditional one when there are few dated ones', async () => {
-    routeFetch({ [`GET ${T}`]: json(200, plan({ upcoming: [up({ key: 'x' })] })) });
-    renderWithClient(<ComingUp />);
-    expect(await screen.findByText('After my passing')).toBeInTheDocument();
   });
 
   it('empty and error states are calm', async () => {

@@ -97,6 +97,15 @@ export class StripeGateway {
     return this.client().subscriptions.retrieve(id);
   }
 
+  /**
+   * After-death policy: no renewal; the current period runs out. No proration, refund or immediate cancellation, and any
+   * open invoice is left as it is. Repeating it changes nothing, so no idempotency key: a replayed answer could hide that
+   * the cancellation was undone since.
+   */
+  cancelAtPeriodEnd(id: string) {
+    return this.client().subscriptions.update(id, { cancel_at_period_end: true });
+  }
+
   /** S2-002: the subscription's paid invoices, newest first. shortcut: newest 10, ample to reach the last renewal. */
   async paidInvoices(subscription: string) {
     return (await this.client().invoices.list({ subscription, status: 'paid', limit: 10 })).data;

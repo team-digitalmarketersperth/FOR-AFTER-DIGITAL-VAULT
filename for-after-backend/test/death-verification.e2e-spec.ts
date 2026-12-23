@@ -1,5 +1,4 @@
 import { ConfigModule } from '@nestjs/config';
-import { senderSnapshots } from './sender-snapshots.js';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { ThrottlerGuard } from '@nestjs/throttler';
@@ -7,6 +6,7 @@ import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
 import { adminSignIn } from './admin-sign-in.js';
+import { scheduleMessage } from './schedule-message.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import {
@@ -19,12 +19,12 @@ import { DeathVerificationModule } from '../src/death-verification/death-verific
 import { MediaModule } from '../src/media/media.module.js';
 import { MediaStorage } from '../src/media/storage/media-storage.service.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
+import { MessageReleaseQueue } from '../src/message-release/message-release-queue.service.js';
 import { MessageReleaseReconciler } from '../src/message-release/message-release-reconciler.service.js';
-import { MessageReleaseService } from '../src/message-release/message-release.service.js';
 import {
-  annualOccurrence,
-  localParts,
-} from '../src/message-schedules/recurrence.js';
+  MessageReleaseService,
+  OWNER_DEATH_VERIFIED,
+} from '../src/message-release/message-release.service.js';
 import { MessageSchedulesModule } from '../src/message-schedules/message-schedules.module.js';
 import { MessagesModule } from '../src/messages/messages.module.js';
 import type { OtpDeliveryInput } from '../src/otp-auth/otp-auth.service.js';
@@ -170,10 +170,7 @@ describe('Death verification workflow (e2e)', () => {
           })
           .expect(201)
       ).body.id as string;
-      await customer
-        .post(api(`/messages/${id}/schedule`))
-        .send(m.schedule)
-        .expect(201);
+      await scheduleMessage(customer, prisma, id, m.schedule);
       messageIds.push(id);
     }
     return { tcId, recipientId, messageIds };
@@ -284,7 +281,7 @@ describe('Death verification workflow (e2e)', () => {
     }
   });
 
-  describe('happy path: report → safeguard → review → VERIFIED → release', () => {
+  describe('happy path: report → safeguard → review → VERIFIED → nothing more is released', () => {
     it('report starts the safeguard only after the safety notice is sent', async () => {
       const setup = await setupCustomer('lisa', [
         { title: 'On death', schedule: { triggerType: 'ON_DEATH' } },
@@ -311,6 +308,17 @@ describe('Death verification workflow (e2e)', () => {
             localTime: '09:00',
           },
         },
+        {
+          title: 'Every year on a date',
+          schedule: {
+            triggerType: 'ANNIVERSARY',
+            timezone: 'Australia/Perth',
+            localTime: '09:00',
+            annualMonth: 6,
+            annualDay: 15,
+          },
+        },
+        { title: 'Released while living', schedule: { triggerType: 'NOW' } },
       ]);
       Object.assign(ids, {
         lisaTc: setup.tcId,
@@ -319,6 +327,8 @@ describe('Death verification workflow (e2e)', () => {
         afterFuture: setup.messageIds[2],
         fixed: setup.messageIds[3],
         annual: setup.messageIds[4],
+        yearly: setup.messageIds[5],
+        released: setup.messageIds[6],
       });
       agents.david = await otpSignIn('trusted-contact-auth', DAVID);
       const res = await report(ids.lisaTc);
@@ -375,7 +385,7 @@ describe('Death verification workflow (e2e)', () => {
       expect((await caseOf(users.lisa)).status).toBe('SAFEGUARD_ACTIVE');
     });
 
-    it('the real safeguard job advances to READY_FOR_REVIEW; nothing is released', async () => {
+    it('the real safeguard job advances to READY_FOR_REVIEW; the report released and stopped nothing', async () => {
       await toReadyForReview(users.lisa);
       for (const id of [
         ids.onDeath,
@@ -394,7 +404,10 @@ describe('Death verification workflow (e2e)', () => {
       ).toBe(0);
       expect(
         await prisma.messageRelease.count({
-          where: { message: { owner: { email: users.lisa } } },
+          where: {
+            message: { owner: { email: users.lisa } },
+            messageId: { not: ids.released }, // the living Customer's own NOW message
+          },
         }),
       ).toBe(0);
       expect(
@@ -471,7 +484,9 @@ describe('Death verification workflow (e2e)', () => {
         .expect(400);
     });
 
-    it('admin verifies: VERIFIED, audit, activations with correct due times', async () => {
+    it('admin verifies: VERIFIED, audit, the cancellation request; no message is activated', async () => {
+      // The living Customer's delivery ran while the report was reviewed.
+      await until(async () => (await statusOf(ids.released)) === 'RELEASED');
       const deathAt = new Date(Date.now() - 60 * 86_400_000);
       const res = await verify(ids.lisaCase, {
         verifiedDeathAt: deathAt.toISOString().replace('Z', '+00:00'),
@@ -480,190 +495,54 @@ describe('Death verification workflow (e2e)', () => {
       const kase = await caseOf(users.lisa);
       expect(kase.verifiedDeathAt).toEqual(deathAt);
       expect(kase.verifiedByUserId).not.toBeNull();
-      expect(kase.deathTriggersActivatedAt).not.toBeNull();
-
-      const acts = await prisma.deathTriggeredMessageActivation.findMany({
-        where: { deathVerificationCaseId: ids.lisaCase },
-      });
-      const byMessage = Object.fromEntries(acts.map((a) => [a.messageId, a]));
-      expect(Object.keys(byMessage).sort()).toEqual(
-        [ids.onDeath, ids.afterOverdue, ids.afterFuture, ids.annual].sort(),
-      );
-      expect(byMessage[ids.onDeath].dueAt).toEqual(kase.verifiedAt);
-      expect(byMessage[ids.afterOverdue].dueAt).toEqual(
-        new Date(deathAt.getTime() + 7 * 86_400_000),
-      );
-      expect(byMessage[ids.afterFuture].dueAt).toEqual(
-        new Date(deathAt.getTime() + 365 * 86_400_000),
-      );
-      // FIXED_DATE is not a death trigger.
-      expect(byMessage[ids.fixed]).toBeUndefined();
-
-      // ANNUAL_AFTER_DEATH: first anniversary one calendar year after the
-      // death (local date in Perth, 09:00), one occurrence per live Recipient.
-      const local = localParts(deathAt, 'Australia/Perth');
-      const firstAnniversary = annualOccurrence(
-        local.year + 1,
-        local.month,
-        local.day,
-        '09:00',
-        'Australia/Perth',
-      );
-      expect(byMessage[ids.annual].dueAt).toEqual(firstAnniversary);
-      const occ = await prisma.messageRecipientRelease.findMany({
-        where: { messageId: ids.annual },
-      });
-      expect(occ).toHaveLength(1);
-      expect(occ[0]).toMatchObject({
-        occurrenceYear: local.year + 1,
-        dueAt: firstAnniversary,
-        releasedAt: null,
-      });
-    });
-
-    it('queue releases ON_DEATH and overdue AFTER_DEATH; future AFTER_DEATH and FIXED_DATE wait', async () => {
-      await until(
-        async () =>
-          (await statusOf(ids.onDeath)) === 'RELEASED' &&
-          (await statusOf(ids.afterOverdue)) === 'RELEASED',
-      );
-      expect(await statusOf(ids.afterFuture)).toBe('SCHEDULED');
-      expect(await statusOf(ids.fixed)).toBe('SCHEDULED');
-      expect(await statusOf(ids.annual)).toBe('SCHEDULED');
-      expect(
-        await prisma.recipientMessageAccessGrant.count({
-          where: { messageId: ids.annual },
-        }),
-      ).toBe(0);
-      const releases = await prisma.messageRelease.findMany({
-        where: { messageId: { in: [ids.onDeath, ids.afterOverdue] } },
-      });
-      expect(releases.map((r) => r.triggerType).sort()).toEqual([
-        'AFTER_DEATH',
-        'ON_DEATH',
-      ]);
-      expect(
-        await prisma.recipientMessageAccessGrant.count({
-          where: { messageId: { in: [ids.onDeath, ids.afterOverdue] } },
-        }),
-      ).toBe(2);
-    });
-
-    it('idempotent: re-running release and activation creates nothing new', async () => {
-      const releases = app.get(MessageReleaseService);
-      expect(await releases.release(ids.onDeath)).toEqual({
-        result: 'already_released',
-      });
-      expect(await releases.release(ids.afterFuture)).toMatchObject({
-        result: 'not_due',
-      });
-      const workflow = app.get(DeathVerificationWorkflow);
-      await workflow.activateTriggers(ids.lisaCase);
-      await app.get(DeathVerificationQueue).reconcile();
+      expect(kase.deathTriggersActivatedAt).toBeNull();
       expect(
         await prisma.deathTriggeredMessageActivation.count({
           where: { deathVerificationCaseId: ids.lisaCase },
         }),
-      ).toBe(4);
+      ).toBe(0);
       expect(
-        await prisma.messageRecipientRelease.count({
-          where: { messageId: ids.annual },
+        await prisma.afterDeathCancellation.findMany({
+          where: { userId: kase.ownerUserId },
         }),
-      ).toBe(1);
-      expect(
-        await prisma.messageRelease.count({
-          where: { messageId: ids.onDeath },
-        }),
-      ).toBe(1);
-      expect(
-        await prisma.recipientMessageAccessGrant.count({
-          where: { messageId: ids.onDeath },
-        }),
-      ).toBe(1);
-      const events = await prisma.deathVerificationAuditEvent.findMany({
-        where: {
-          deathVerificationCaseId: ids.lisaCase,
-          eventType: {
-            in: [
-              'DEATH_TRIGGER_ACTIVATION_STARTED',
-              'DEATH_TRIGGER_ACTIVATION_COMPLETED',
-            ],
-          },
-        },
-      });
-      expect(events.map((e) => e.eventType).sort()).toEqual([
-        'DEATH_TRIGGER_ACTIVATION_COMPLETED',
-        'DEATH_TRIGGER_ACTIVATION_STARTED',
-      ]);
+      ).toEqual([expect.objectContaining({ confirmedAt: null, failures: 0 })]);
     });
 
-    it('ANNUAL_AFTER_DEATH: the anniversary releases to the Recipient, then next year waits', async () => {
-      // Test clock: the first anniversary has arrived.
-      const [first] = await prisma.messageRecipientRelease.findMany({
-        where: { messageId: ids.annual },
+    it('nothing unreleased goes out: one-time, yearly and after-death, even overdue with a job already queued', async () => {
+      const unreleased = [ids.onDeath, ids.afterOverdue, ids.afterFuture, ids.fixed, ids.annual, ids.yearly];
+      const occ = await prisma.messageRecipientRelease.findFirstOrThrow({
+        where: { messageId: ids.yearly, releasedAt: null },
       });
-      await prisma.messageRecipientRelease.update({
-        where: { id: first.id },
-        data: { dueAt: new Date(Date.now() - 1000) },
-      });
+      // Test clock: the one-time date and this year's occurrence have arrived, and their jobs fire now.
+      const past = new Date(Date.now() - 1000);
+      await prisma.messageSchedule.update({ where: { messageId: ids.fixed }, data: { scheduledFor: past } });
+      await prisma.messageRecipientRelease.update({ where: { id: occ.id }, data: { dueAt: past } });
+      const queue = app.get(MessageReleaseQueue);
+      await queue.ensure(ids.fixed, past);
+      await queue.ensureOccurrence(ids.yearly, occ.id, past);
+      await until(async () => (await releaseQueue.getJobCounts('completed')).completed >= 3); // with the living release
+      const releases = app.get(MessageReleaseService);
+      const stopped = { result: 'stale', reason: OWNER_DEATH_VERIFIED };
+      for (const id of unreleased) expect(await releases.release(id)).toEqual(stopped);
+      expect(await releases.releaseOccurrence(occ.id)).toEqual(stopped);
       await app.get(MessageReleaseReconciler).reconcile();
-      await until(
-        async () =>
-          !!(
-            await prisma.messageRecipientRelease.findUnique({
-              where: { id: first.id },
-            })
-          )?.releasedAt,
-      );
-      // The Message keeps recurring: still SCHEDULED, released to Sofia.
-      expect(await statusOf(ids.annual)).toBe('SCHEDULED');
-      const grants = await prisma.recipientMessageAccessGrant.findMany({
-        where: { messageId: ids.annual },
-        include: { notifications: true },
-      });
-      expect(grants).toHaveLength(1);
-      expect(grants[0].notifications.map((n) => n.occurrenceId)).toEqual([
-        first.id,
-      ]);
-      // Next year by calendar, not +365 days.
-      const next = await prisma.messageRecipientRelease.findFirst({
-        where: { messageId: ids.annual, releasedAt: null },
-      });
-      const kase = await caseOf(users.lisa);
-      const local = localParts(kase.verifiedDeathAt!, 'Australia/Perth');
-      expect(next).toMatchObject({
-        occurrenceYear: first.occurrenceYear + 1,
-        dueAt: annualOccurrence(
-          first.occurrenceYear + 1,
-          local.month,
-          local.day,
-          '09:00',
-          'Australia/Perth',
-        ),
-      });
-      // A duplicate job or retry changes nothing.
-      expect(
-        await app.get(MessageReleaseService).releaseOccurrence(first.id),
-      ).toEqual({ result: 'already_released' });
-      expect(
-        await prisma.releaseNotification.count({
-          where: { grant: { messageId: ids.annual } },
-        }),
-      ).toBe(1);
+      await app.get(DeathVerificationQueue).reconcile();
+      await sleep(1000);
+
+      for (const id of unreleased) expect(await statusOf(id)).toBe('SCHEDULED'); // kept, not deleted
+      const where = { messageId: { in: unreleased } };
+      expect(await prisma.messageRelease.count({ where })).toBe(0);
+      expect(await prisma.recipientMessageAccessGrant.count({ where })).toBe(0);
+      expect(await prisma.messageRecipientRelease.count({ where: { ...where, releasedAt: { not: null } } })).toBe(0);
     });
 
-    it('the Recipient Portal shows death-triggered releases with no special casing', async () => {
+    it('what was released before stays available to the Recipient; the rest never appears', async () => {
       const sofia = await otpSignIn('recipient-auth', SOFIA);
       const { body } = await sofia.get(api('/recipient/messages')).expect(200);
-      const titles = body.map((m: { title: string }) => m.title);
-      expect(titles).toEqual(
-        expect.arrayContaining([
-          'On death',
-          'After death, overdue',
-          'Every year after death',
-        ]),
-      );
-      expect(titles).not.toContain('After death, future');
+      expect(body.map((m: { title: string }) => m.title)).toEqual(['Released while living']);
+      const one = await sofia.get(api(`/recipient/messages/${ids.released}`)).expect(200);
+      expect(one.body.textContent).toBe('Fictional death-trigger text.');
+      await sofia.get(api(`/recipient/messages/${ids.fixed}`)).expect(404);
     });
 
     it('the verified Customer can no longer sign in or use an old session; admins still can', async () => {
@@ -829,7 +708,7 @@ describe('Death verification workflow (e2e)', () => {
   });
 
   describe('§50 duplicate death approval (Phase 24)', () => {
-    it('two admins verifying at once: one VERIFIED, one 409; one activation, one release, one grant', async () => {
+    it('two admins verifying at once: one VERIFIED, one 409; one cancellation request, no release', async () => {
       const setup = await setupCustomer('dupe', [
         { title: 'Dupe on death', schedule: { triggerType: 'ON_DEATH' } },
       ]);
@@ -850,20 +729,16 @@ describe('Death verification workflow (e2e)', () => {
         }),
       ).toBe(1);
       expect(
-        await prisma.deathTriggeredMessageActivation.count({
-          where: { deathVerificationCaseId: body.caseId },
+        await prisma.afterDeathCancellation.count({
+          where: { user: { email: users.dupe } },
         }),
       ).toBe(1);
       const [messageId] = setup.messageIds;
-      await until(async () => (await statusOf(messageId)) === 'RELEASED');
       // A late third approval changes nothing.
       await verify(body.caseId).expect(409);
       await app.get(MessageReleaseReconciler).reconcile();
       await sleep(1500);
-      expect(await prisma.messageRelease.count({ where: { messageId } })).toBe(1);
-      expect(
-        await prisma.recipientMessageAccessGrant.count({ where: { messageId } }),
-      ).toBe(1);
+      expect(await prisma.messageRelease.count({ where: { messageId } })).toBe(0);
     });
   });
 
@@ -1037,7 +912,7 @@ describe('Death verification workflow (e2e)', () => {
       expect(await accountStatus(users.ivan)).toBe('ACTIVE');
       await verify(second.caseId).expect(200);
       expect(await accountStatus(users.ivan)).toBe('PASSED');
-      await until(async () => (await statusOf(messageIds[0])) === 'RELEASED');
+      expect(await statusOf(messageIds[0])).toBe('SCHEDULED');
 
       // History stays queryable for admins: both cases, the old one unchanged.
       const old = await agents.admin
@@ -1125,18 +1000,5 @@ describe('Death verification workflow (e2e)', () => {
       }
       expect(await openCount(users.cora)).toBeLessThanOrEqual(1);
     });
-  });
-
-  // Phase 18: every grant this suite released carries its sender's display
-  // name, snapshotted inside the release transaction, for each trigger path.
-  it('every access grant snapshots the sender display name (ON_DEATH, AFTER_DEATH, ANNUAL_AFTER_DEATH)', async () => {
-    const rows = await senderSnapshots(prisma, Object.values(users));
-    expect(rows.length).toBeGreaterThan(0);
-    for (const row of rows) {
-      expect(row.snapshot, row.trigger).toBe(row.current);
-      expect(row.snapshot, row.trigger).not.toBeNull();
-    }
-    const triggers = new Set(rows.map((r) => r.trigger));
-    for (const t of ['ON_DEATH', 'AFTER_DEATH', 'ANNUAL_AFTER_DEATH']) expect(triggers, t).toContain(t);
   });
 });

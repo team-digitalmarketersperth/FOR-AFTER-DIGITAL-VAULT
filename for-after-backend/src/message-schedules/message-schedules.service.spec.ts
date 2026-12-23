@@ -11,6 +11,7 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 import { CreateMessageScheduleDto } from './dto/create-message-schedule.dto.js';
 import { UpdateMessageScheduleDto } from './dto/update-message-schedule.dto.js';
 import {
+  AFTER_DEATH_UNAVAILABLE,
   ALREADY_RELEASED_TO_SOME,
   ALREADY_SCHEDULED,
   checkSchedule,
@@ -397,9 +398,8 @@ describe('MessageSchedulesService', () => {
   });
 
   it.each([
-    [{ triggerType: 'ON_DEATH' }, null, null],
-    [{ triggerType: 'AFTER_DEATH', afterDeathDays: 30 }, null, 30],
-    [{ triggerType: 'AFTER_DEATH', afterDeathDays: 0 }, null, 0],
+    [{ triggerType: 'NOW' }, null, null],
+    [{ triggerType: 'FIXED_DATE', scheduledFor: FUTURE }, new Date(FUTURE), null],
   ] as const)('create stores %o as given', async (dto, scheduledFor, days) => {
     const { messageSchedule, service } = setup();
     await service.create('owner-a', 'm1', dto);
@@ -414,7 +414,7 @@ describe('MessageSchedulesService', () => {
 
   it('create validates composition inside the transaction, after the lock, active media only', async () => {
     const { message, service } = setup();
-    await service.create('owner-a', 'm1', { triggerType: 'ON_DEATH' });
+    await service.create('owner-a', 'm1', { triggerType: 'NOW' });
     expect(message.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
       message.findUniqueOrThrow.mock.invocationCallOrder[0],
     );
@@ -454,7 +454,7 @@ describe('MessageSchedulesService', () => {
       const { message, messageSchedule, service } = setup();
       message.findUniqueOrThrow.mockResolvedValue(composition);
       await expect(
-        service.create('owner-a', 'm1', { triggerType: 'ON_DEATH' }),
+        service.create('owner-a', 'm1', { triggerType: 'NOW' }),
       ).rejects.toThrow(ConflictException);
       expect(messageSchedule.create).not.toHaveBeenCalled();
     },
@@ -467,13 +467,13 @@ describe('MessageSchedulesService', () => {
       textContent: null,
       mediaAssets: [{ kind: 'PHOTO', status: 'READY' }],
     });
-    await service.create('owner-a', 'm1', { triggerType: 'ON_DEATH' });
+    await service.create('owner-a', 'm1', { triggerType: 'NOW' });
     expect(messageSchedule.create).toHaveBeenCalledTimes(1);
   });
 
   it('schedule PATCH changes triggers only: no composition re-check', async () => {
     const { message, service } = setup();
-    await service.update('owner-a', 'm1', { triggerType: 'ON_DEATH' });
+    await service.update('owner-a', 'm1', { triggerType: 'NOW' });
     expect(message.findUniqueOrThrow).not.toHaveBeenCalled();
   });
 
@@ -518,7 +518,7 @@ describe('MessageSchedulesService', () => {
     const { message, messageSchedule, service } = setup(0);
     message.findFirst.mockResolvedValue(found);
     await expect(
-      service.create('owner-b', 'm1', { triggerType: 'ON_DEATH' }),
+      service.create('owner-b', 'm1', { triggerType: 'NOW' }),
     ).rejects.toThrow(error);
     expect(messageSchedule.create).not.toHaveBeenCalled();
   });
@@ -531,7 +531,7 @@ describe('MessageSchedulesService', () => {
       _count: { recipients: 0 },
     });
     await expect(
-      service.create('owner-a', 'm1', { triggerType: 'ON_DEATH' }),
+      service.create('owner-a', 'm1', { triggerType: 'NOW' }),
     ).rejects.toThrow(NO_RECIPIENTS);
   });
 
@@ -539,7 +539,7 @@ describe('MessageSchedulesService', () => {
     const { messageSchedule, service } = setup();
     messageSchedule.create.mockRejectedValue(prismaError('P2002'));
     await expect(
-      service.create('owner-a', 'm1', { triggerType: 'ON_DEATH' }),
+      service.create('owner-a', 'm1', { triggerType: 'NOW' }),
     ).rejects.toThrow(ALREADY_SCHEDULED);
   });
 
@@ -562,7 +562,7 @@ describe('MessageSchedulesService', () => {
       NotFoundException,
     );
     await expect(
-      service.update('owner-b', 'm1', { triggerType: 'ON_DEATH' }),
+      service.update('owner-b', 'm1', { triggerType: 'NOW' }),
     ).rejects.toThrow(NotFoundException);
     await expect(service.remove('owner-b', 'm1')).rejects.toThrow(
       NotFoundException,
@@ -571,42 +571,36 @@ describe('MessageSchedulesService', () => {
     expect(messageSchedule.delete).not.toHaveBeenCalled();
   });
 
-  it('update FIXED_DATE → ON_DEATH clears scheduledFor, scoped to a SCHEDULED message', async () => {
+  // After-death policy (docs/billing.md §7).
+  it.each([
+    { triggerType: 'ON_DEATH' as const },
+    { triggerType: 'AFTER_DEATH' as const, afterDeathDays: 0 },
+    { triggerType: 'ANNUAL_AFTER_DEATH' as const, timezone: 'Australia/Perth', localTime: '09:00' },
+  ])('$triggerType: a new one is refused; one stored earlier can be kept or moved', async (dto) => {
+    const { $transaction, messageSchedule, service } = setup();
+    await expect(service.create('owner-a', 'm1', dto)).rejects.toThrow(AFTER_DEATH_UNAVAILABLE);
+    await expect(service.update('owner-a', 'm1', dto)).rejects.toThrow(AFTER_DEATH_UNAVAILABLE);
+    expect($transaction).not.toHaveBeenCalled();
+    messageSchedule.findFirst.mockResolvedValue({ ...stored, scheduledFor: null, ...dto });
+    await service.update('owner-a', 'm1', dto);
+    // Written only while it still has this trigger: a concurrent move to a supported one is never undone.
+    expect(messageSchedule.update.mock.calls[0][0].where).toMatchObject({ triggerType: dto.triggerType });
+    await service.update('owner-a', 'm1', { triggerType: 'NOW' });
+    expect(messageSchedule.update.mock.calls[1][0].data).toMatchObject({ triggerType: 'NOW', afterDeathDays: null, timezone: null });
+  });
+
+  it('update FIXED_DATE → NOW clears scheduledFor, scoped to a SCHEDULED message', async () => {
     const { messageSchedule, service } = setup();
-    await service.update('owner-a', 'm1', { triggerType: 'ON_DEATH' });
+    await service.update('owner-a', 'm1', { triggerType: 'NOW' });
     const { where, data } = messageSchedule.update.mock.calls[0][0];
     expect(where).toEqual({
       messageId: 'm1',
       message: { ...owned, status: 'SCHEDULED' },
     });
     expect(data).toEqual({
-      triggerType: 'ON_DEATH',
+      triggerType: 'NOW',
       scheduledFor: null,
       afterDeathDays: null,
-      ...nulls,
-      releaseBlockedAt: null, // Readiness S2-005: a changed schedule is evaluated again
-      releaseBlockedReason: null,
-    });
-  });
-
-  it('update ON_DEATH → AFTER_DEATH requires the offset', async () => {
-    const { messageSchedule, service } = setup();
-    messageSchedule.findFirst.mockResolvedValue({
-      ...stored,
-      triggerType: 'ON_DEATH',
-      scheduledFor: null,
-    });
-    await expect(
-      service.update('owner-a', 'm1', { triggerType: 'AFTER_DEATH' }),
-    ).rejects.toThrow(BadRequestException);
-    await service.update('owner-a', 'm1', {
-      triggerType: 'AFTER_DEATH',
-      afterDeathDays: 30,
-    });
-    expect(messageSchedule.update.mock.calls[0][0].data).toEqual({
-      triggerType: 'AFTER_DEATH',
-      scheduledFor: null,
-      afterDeathDays: 30,
       ...nulls,
       releaseBlockedAt: null, // Readiness S2-005: a changed schedule is evaluated again
       releaseBlockedReason: null,
@@ -632,7 +626,7 @@ describe('MessageSchedulesService', () => {
     for (const status of ['RELEASED', 'CANCELLED']) {
       message.findFirst.mockResolvedValue({ status });
       await expect(
-        service.update('owner-a', 'm1', { triggerType: 'ON_DEATH' }),
+        service.update('owner-a', 'm1', { triggerType: 'NOW' }),
       ).rejects.toThrow(ConflictException);
       await expect(service.remove('owner-a', 'm1')).rejects.toThrow(
         ConflictException,
@@ -644,7 +638,7 @@ describe('MessageSchedulesService', () => {
     const { messageSchedule, service } = setup();
     messageSchedule.update.mockRejectedValue(prismaError('P2025'));
     await expect(
-      service.update('owner-a', 'm1', { triggerType: 'ON_DEATH' }),
+      service.update('owner-a', 'm1', { triggerType: 'NOW' }),
     ).rejects.toThrow(NotFoundException);
   });
 
@@ -671,12 +665,12 @@ describe('MessageSchedulesService', () => {
     const { message, messageSchedule, service } = setup();
     message.updateMany.mockRejectedValue(new Error('boom'));
     await expect(
-      service.create('owner-a', 'm1', { triggerType: 'ON_DEATH' }),
+      service.create('owner-a', 'm1', { triggerType: 'NOW' }),
     ).rejects.toThrow('boom');
     message.updateMany.mockResolvedValue({ count: 1 });
     messageSchedule.update.mockRejectedValue(prismaError('P2003'));
     await expect(
-      service.update('owner-a', 'm1', { triggerType: 'ON_DEATH' }),
+      service.update('owner-a', 'm1', { triggerType: 'NOW' }),
     ).rejects.toThrow(Prisma.PrismaClientKnownRequestError);
     expect(message.findFirst).not.toHaveBeenCalled();
   });
@@ -695,12 +689,12 @@ describe('MessageSchedulesService release-queue sync', () => {
     );
   });
 
-  it('create ON_DEATH / AFTER_DEATH: sync is told the trigger (it queues nothing)', async () => {
+  it('create NOW: sync is told the trigger', async () => {
     const { messageSchedule, releaseQueue, service } = setup();
-    const onDeath = { ...stored, triggerType: 'ON_DEATH', scheduledFor: null };
-    messageSchedule.create.mockResolvedValue(onDeath);
-    await service.create('owner-a', 'm1', { triggerType: 'ON_DEATH' });
-    expect(releaseQueue.sync).toHaveBeenCalledWith('m1', onDeath);
+    const now = { ...stored, triggerType: 'NOW', scheduledFor: null };
+    messageSchedule.create.mockResolvedValue(now);
+    await service.create('owner-a', 'm1', { triggerType: 'NOW' });
+    expect(releaseQueue.sync).toHaveBeenCalledWith('m1', now);
   });
 
   it('a failed or refused create never touches the queue', async () => {
@@ -742,12 +736,12 @@ describe('MessageSchedulesService release-queue sync', () => {
     expect(releaseQueue.sync).toHaveBeenCalledWith('m1', later);
   });
 
-  it('PATCH FIXED_DATE → ON_DEATH syncs (which removes the stale job)', async () => {
+  it('PATCH FIXED_DATE → NOW syncs', async () => {
     const { messageSchedule, releaseQueue, service } = setup();
-    const onDeath = { ...stored, triggerType: 'ON_DEATH', scheduledFor: null };
-    messageSchedule.update.mockResolvedValue(onDeath);
-    await service.update('owner-a', 'm1', { triggerType: 'ON_DEATH' });
-    expect(releaseQueue.sync).toHaveBeenCalledWith('m1', onDeath);
+    const now = { ...stored, triggerType: 'NOW', scheduledFor: null };
+    messageSchedule.update.mockResolvedValue(now);
+    await service.update('owner-a', 'm1', { triggerType: 'NOW' });
+    expect(releaseQueue.sync).toHaveBeenCalledWith('m1', now);
   });
 
   it('PATCH ON_DEATH → FIXED_DATE syncs the new job', async () => {
@@ -768,7 +762,7 @@ describe('MessageSchedulesService release-queue sync', () => {
     const { message, messageSchedule, releaseQueue, service } = setup(0);
     message.findFirst.mockResolvedValue({ status: 'RELEASED' });
     await expect(
-      service.update('owner-a', 'm1', { triggerType: 'ON_DEATH' }),
+      service.update('owner-a', 'm1', { triggerType: 'NOW' }),
     ).rejects.toThrow(ConflictException);
     expect(messageSchedule.update).not.toHaveBeenCalled();
     expect(releaseQueue.sync).not.toHaveBeenCalled();
@@ -886,17 +880,6 @@ describe('MessageSchedulesService Phase 16 triggers', () => {
       skipDuplicates: true,
     });
     expect(releaseQueue.syncOccurrences).toHaveBeenCalledWith('m1', pending);
-  });
-
-  it('ANNUAL_AFTER_DEATH: scheduling creates no occurrence (only a verified death does)', async () => {
-    const { messageRecipient, messageRecipientRelease, service } = setup();
-    await service.create('owner-a', 'm1', {
-      triggerType: 'ANNUAL_AFTER_DEATH',
-      timezone: 'Australia/Perth',
-      localTime: '09:00',
-    });
-    expect(messageRecipient.findMany).not.toHaveBeenCalled();
-    expect(messageRecipientRelease.createMany).not.toHaveBeenCalled();
   });
 
   it('CUSTOM_EVENT stores the derived UTC time with its local intent', async () => {

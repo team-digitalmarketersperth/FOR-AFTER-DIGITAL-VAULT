@@ -5,6 +5,7 @@ import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
 import { revisionOf } from './revision.js';
+import { scheduleMessage } from './schedule-message.js';
 import { releaseJobId } from '../src/message-release/message-release-queue.service.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
@@ -244,14 +245,12 @@ describe('Trusted Contact auth + death report intake (e2e)', () => {
           .expect(201)
       ).body.id as string;
       if (triggerType) {
-        await lisa
-          .post(api(`/messages/${id}/schedule`))
-          .send(
-            triggerType === 'AFTER_DEATH'
-              ? { triggerType, afterDeathDays: 30 }
-              : { triggerType },
-          )
-          .expect(201);
+        await scheduleMessage(
+          lisa,
+          prisma,
+          id,
+          triggerType === 'AFTER_DEATH' ? { triggerType, afterDeathDays: 30 } : { triggerType },
+        );
       }
       return id;
     };

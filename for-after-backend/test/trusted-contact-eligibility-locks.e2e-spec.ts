@@ -32,7 +32,7 @@ describe('Trusted Contact eligibility vs report and verify (e2e)', () => {
   let contacts: TrustedContactsService;
   const run = Date.now();
   const emails: string[] = [];
-  const queue = { afterReport: vi.fn(async () => undefined), afterVerify: vi.fn(async () => undefined) };
+  const queue = { afterReport: vi.fn(async () => undefined) };
   const deaths = (db: PrismaService = prisma) =>
     new DeathVerificationService(db, queue as unknown as DeathVerificationQueue);
   const invitations = (db: PrismaService = prisma) =>
@@ -105,7 +105,6 @@ describe('Trusted Contact eligibility vs report and verify (e2e)', () => {
 
   beforeEach(() => {
     queue.afterReport.mockClear();
-    queue.afterVerify.mockClear();
   });
 
   afterAll(async () => {
@@ -240,7 +239,6 @@ describe('Trusted Contact eligibility vs report and verify (e2e)', () => {
       const [v, s] = await Promise.all([verifying, suspending]);
       expect([status(v), status(s)]).toEqual(['ok', 409]);
       expect(await userStatus(ownerId)).toBe('PASSED');
-      expect(queue.afterVerify).toHaveBeenCalledOnce();
     });
 
     it('a suspend holding the account row first: verify waits, then completes and the account becomes PASSED', async () => {

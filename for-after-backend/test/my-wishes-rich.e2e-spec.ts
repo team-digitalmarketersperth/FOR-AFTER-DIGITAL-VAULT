@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
 import { answerRevisionOf, revisionOf } from './revision.js';
+import { scheduleMessage } from './schedule-message.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
@@ -35,6 +36,7 @@ import { TrustedContactsModule } from '../src/trusted-contacts/trusted-contacts.
 import { FAKE_MALWARE, FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage, fileStart } from './fake-media-storage.js';
 import { QueueWorkersModule } from '../src/worker.module.js';
+import { MessageReleaseService } from '../src/message-release/message-release.service.js';
 import { verifyEmail } from './verify-email.js';
 
 // Phase 15B (approved policy): rich My Wishes (photo/audio/video) and
@@ -462,13 +464,13 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
         },
       ]) {
         const draft = await toMessage(agents.lisa, over).expect(201);
-        await schedule(draft.body.id, { triggerType: 'ON_DEATH' }).expect(409);
+        await schedule(draft.body.id, { triggerType: 'NOW' }).expect(409);
         await agents.lisa.delete(api(`/messages/${draft.body.id}`)).expect(204);
       }
     });
 
     it('one wish makes several messages: ON_DEATH, AFTER_DEATH (overdue) and AFTER_DEATH (future)', async () => {
-      await schedule(ids.onDeath, { triggerType: 'ON_DEATH' }).expect(201);
+      await scheduleMessage(agents.lisa, prisma, ids.onDeath, { triggerType: 'ON_DEATH' });
       ids.afterDue = (
         await toMessage(agents.lisa, {
           title: 'A week after',
@@ -477,10 +479,10 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
           mediaAssetIds: [ids.audio],
         }).expect(201)
       ).body.id;
-      await schedule(ids.afterDue, {
+      await scheduleMessage(agents.lisa, prisma, ids.afterDue, {
         triggerType: 'AFTER_DEATH',
         afterDeathDays: 7,
-      }).expect(201);
+      });
       ids.afterFuture = (
         await toMessage(agents.lisa, {
           title: 'A year after',
@@ -488,10 +490,10 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
           mediaAssetIds: [],
         }).expect(201)
       ).body.id;
-      await schedule(ids.afterFuture, {
+      await scheduleMessage(agents.lisa, prisma, ids.afterFuture, {
         triggerType: 'AFTER_DEATH',
         afterDeathDays: 365,
-      }).expect(201);
+      });
     });
 
     it('editing or deleting the wish and its files never changes the messages (and the reverse)', async () => {
@@ -552,7 +554,7 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
     });
   });
 
-  describe('after-death release: verified death only, through the existing workflow', () => {
+  describe('a verified death stops unreleased copies, through the existing workflow', () => {
     it('a Trusted Contact report releases nothing; they never reach wishes or messages', async () => {
       const david = await otpSignIn('trusted-contact-auth', DAVID);
       agents.david = david;
@@ -623,51 +625,30 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
       expect([401, 403]).toContain(res.status);
     });
 
-    it('admin verifies: ON_DEATH and overdue AFTER_DEATH are released by the queue; the future one waits', async () => {
-      const deathAt = new Date(Date.now() - 60 * 86_400_000);
+    it('a copy released while living stays; the admin verifies and nothing else is released', async () => {
+      // Still living: Lisa shares this one now instead of after her passing.
+      await agents.lisa.patch(api(`/messages/${ids.onDeath}/schedule`)).send({ triggerType: 'NOW' }).expect(200);
+      await until(async () => (await statusOf(ids.onDeath)) === 'RELEASED');
       await agents.admin
         .post(api(`/admin/death-verifications/${ids.case}/verify`))
         .send({
-          verifiedDeathAt: deathAt.toISOString(),
+          verifiedDeathAt: new Date(Date.now() - 60 * 86_400_000).toISOString(),
           confirmVerification: true,
           decisionNote: 'Fictional Phase 15B test.',
         })
         .expect(200);
-      const kase = await caseOf();
-      const acts = await prisma.deathTriggeredMessageActivation.findMany({
-        where: { deathVerificationCaseId: ids.case },
-      });
-      const due = Object.fromEntries(acts.map((a) => [a.messageId, a.dueAt]));
-      expect(due[ids.onDeath]).toEqual(kase.verifiedAt);
-      expect(due[ids.afterDue]).toEqual(
-        new Date(deathAt.getTime() + 7 * 86_400_000),
-      );
-      expect(due[ids.afterFuture]).toEqual(
-        new Date(deathAt.getTime() + 365 * 86_400_000),
-      );
-      await until(
-        async () =>
-          (await statusOf(ids.onDeath)) === 'RELEASED' &&
-          (await statusOf(ids.afterDue)) === 'RELEASED',
-      );
-      expect(await statusOf(ids.afterFuture)).toBe('SCHEDULED');
-      expect(
-        await prisma.recipientMessageAccessGrant.count({
-          where: {
-            recipientId: ids.sofia,
-            messageId: { in: [ids.onDeath, ids.afterDue] },
-          },
-        }),
-      ).toBe(2);
+      const releases = app.get(MessageReleaseService);
+      for (const id of [ids.afterDue, ids.afterFuture]) {
+        expect(await releases.release(id)).toMatchObject({ result: 'stale' });
+        expect(await statusOf(id)).toBe('SCHEDULED');
+      }
     });
 
     it('the Recipient sees the released messages and copies only, never My Wishes', async () => {
       const sofia = await otpSignIn('recipient-auth', SOFIA);
       const list = (await sofia.get(api('/recipient/messages')).expect(200))
         .body as { id: string }[];
-      expect(list.map((m) => m.id).sort()).toEqual(
-        [ids.onDeath, ids.afterDue].sort(),
-      );
+      expect(list.map((m) => m.id)).toEqual([ids.onDeath]);
       const detail = await sofia
         .get(api(`/recipient/messages/${ids.onDeath}`))
         .expect(200);

@@ -437,6 +437,15 @@ function Records({ data, filters, nav }: { data: BillingPage; filters: BillingFi
                         {b.subscriptionReference}
                       </span>
                     )}
+                    {b.afterDeathCancellation && (
+                      <span className="text-xs text-warning">
+                        {b.afterDeathCancellation.confirmedAt
+                          ? 'Death verified: will not renew'
+                          : b.afterDeathCancellation.failingSince
+                            ? `Death verified: cancellation failing since ${formatTimestamp(b.afterDeathCancellation.failingSince)}`
+                            : 'Death verified: cancellation pending'}
+                      </span>
+                    )}
                     {b.syncFailingSince && (
                       <span className="text-xs text-warning">Stripe check failing since {formatTimestamp(b.syncFailingSince)}</span>
                     )}

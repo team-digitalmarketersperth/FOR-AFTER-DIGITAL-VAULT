@@ -66,6 +66,7 @@ export const AUDIT_EVENT_LABEL: Record<AuditEventType, string> = {
   IP_BLOCK_CREATED: 'Temporary IP block created',
   IP_BLOCK_REVOKED: 'Temporary IP block revoked',
   BACKUP_COMPLETED: 'Backup completed',
+  AFTER_DEATH_CANCELLATION_CONFIRMED: 'After-death subscription cancellation confirmed',
 };
 
 export const AUDIT_ACTOR_LABEL: Record<AuditActorType, string> = {
@@ -166,9 +167,14 @@ export const ASSESSMENT: Record<
     description: 'Released per recipient each year; the next occurrence is not due yet.',
   },
   awaiting_death_verification: {
-    label: 'Waiting for a verified death',
+    label: 'After-death timing (not released)',
     tone: 'neutral',
-    description: 'Releases only after a death is verified; no date exists until then.',
+    description: 'After-death delivery is no longer available: this stays unreleased unless the customer picks another time.',
+  },
+  stopped_death_verified: {
+    label: 'Stopped (death verified)',
+    tone: 'neutral',
+    description: 'The account holder’s death was verified before this was released, so it will not be released.',
   },
   no_schedule: {
     label: 'Scheduled, no schedule found',

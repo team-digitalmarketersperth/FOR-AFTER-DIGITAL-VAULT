@@ -123,7 +123,7 @@ export function deathSafety(
   const url = `${appBaseUrl}/login`;
   const lines = [
     "We've received a report about your For After account that needs your attention.",
-    "If this report is incorrect, please sign in and confirm that you're still alive. Nothing is released while the report is being reviewed.",
+    "If this report is incorrect, please sign in and confirm that you're still alive. The report does not release or stop any of your messages while it is being reviewed.",
   ];
   const note =
     "This email doesn't change anything in your account. You'll confirm inside For After after signing in.";
@@ -333,11 +333,11 @@ export function trustedContactInvitation(
   const greeting = contact ? `Dear ${contact},` : 'Hello,';
   const intro = [
     `${name} has invited you to be one of their Trusted Contacts on For After.`,
-    'For After is a private platform where people can create and preserve videos, voice recordings, photos and written messages for their loved ones. It allows them to capture memories and prepare personal messages to be shared in the future, including after they have passed away.',
+    'For After is a private platform where people can create and preserve videos, voice recordings, photos and written messages for their loved ones. It allows them to capture memories and prepare personal messages to be shared in the future.',
   ];
   const heading = 'What does being a Trusted Contact involve?';
   const role = [
-    `${name} has chosen you as someone they trust to help confirm important account events. This may include notifying For After if they pass away or helping verify that information, so their wishes about sharing their messages and memories can be followed.`,
+    `${name} has chosen you as someone they trust to help confirm important account events. This may include notifying For After if they pass away or helping verify that information, so their account can be closed with care.`,
     'You will not have access to their private messages or memories through this role, and you will not be responsible for managing their account.',
     'Being a Trusted Contact is entirely your choice. Please use the link below to review the invitation and let us know whether you agree to take on this role.',
   ];

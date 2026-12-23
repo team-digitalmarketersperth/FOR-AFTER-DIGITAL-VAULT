@@ -5,20 +5,11 @@ import {
   DeathVerificationActorType,
   DeathVerificationAuditEventType,
   DeathVerificationCaseStatus as Status,
-  MessageStatus,
   Prisma,
-  ReleaseTriggerType,
 } from '../generated/prisma/client.js';
 import { positiveInt } from '../media/media.service.js';
 import { errorCode, PrismaService } from '../prisma/prisma.service.js';
-import {
-  createFirstOccurrences,
-  firstOccurrence,
-  type RecurringSchedule,
-} from '../message-release/recipient-occurrences.js';
 import { DeathNoticeDelivery } from './death-verification-notice.js';
-
-const DAY_MS = 86_400_000;
 
 export const deathVerificationSettings = (config: ConfigService) => {
   const url = config.get<string>('QUEUE_REDIS_URL') || config.get('REDIS_URL');
@@ -50,12 +41,6 @@ export const OPEN_STATUSES: Status[] = [
   Status.READY_FOR_REVIEW,
 ];
 
-export const DEATH_TRIGGERS: ReleaseTriggerType[] = [
-  ReleaseTriggerType.ON_DEATH,
-  ReleaseTriggerType.AFTER_DEATH,
-  ReleaseTriggerType.ANNUAL_AFTER_DEATH,
-];
-
 type Actor =
   | { type: 'SYSTEM' }
   | { type: 'CUSTOMER' | 'ADMIN'; userId: string }
@@ -79,51 +64,6 @@ export const audit = (
     },
   });
 
-/**
- * When a death-triggered Message becomes due, or null if it cannot be
- * activated. ON_DEATH: as soon as For After verified the death (verifiedAt),
- * never the historical time of death. AFTER_DEATH: the approved time of death
- * + afterDeathDays (UTC days), so it may already be overdue at verification.
- * ANNUAL_AFTER_DEATH (Phase 16): the first anniversary of the approved death
- * (one calendar year later, local time and zone of the schedule); it then
- * releases through per-Recipient yearly occurrences.
- */
-export const deathTriggerDueAt = (
-  schedule: Partial<RecurringSchedule> & {
-    triggerType: ReleaseTriggerType;
-    afterDeathDays: number | null;
-  },
-  verifiedAt: Date,
-  verifiedDeathAt: Date,
-): Date | null => {
-  if (schedule.triggerType === ReleaseTriggerType.ON_DEATH) return verifiedAt;
-  if (schedule.triggerType === ReleaseTriggerType.ANNUAL_AFTER_DEATH) {
-    return (
-      firstOccurrence(
-        {
-          triggerType: schedule.triggerType,
-          timezone: schedule.timezone ?? null,
-          localTime: schedule.localTime ?? null,
-          annualMonth: null,
-          annualDay: null,
-        },
-        null,
-        verifiedDeathAt,
-        verifiedAt,
-      )?.dueAt ?? null
-    );
-  }
-  if (
-    schedule.triggerType === ReleaseTriggerType.AFTER_DEATH &&
-    schedule.afterDeathDays != null
-  ) {
-    return new Date(
-      verifiedDeathAt.getTime() + schedule.afterDeathDays * DAY_MS,
-    );
-  }
-  return null;
-};
-
 export type SafeguardStart =
   | { result: 'started'; safeguardEndsAt: Date }
   | { result: 'skipped' }
@@ -139,7 +79,6 @@ export type SafeguardElapse =
  * updates so a concurrent Customer/admin decision can never be overwritten:
  *
  *   PENDING_VERIFICATION --notice sent--> SAFEGUARD_ACTIVE --time--> READY_FOR_REVIEW
- *   VERIFIED --> DeathTriggeredMessageActivation rows (release is Step 12's job)
  *
  * Nothing here verifies a death or releases a Message.
  */
@@ -287,118 +226,5 @@ export class DeathVerificationWorkflow {
       result: 'stale',
       reason: kase ? `status ${kase.status}` : 'case not found',
     };
-  }
-
-  /**
-   * Builds one DeathTriggeredMessageActivation per SCHEDULED ON_DEATH /
-   * AFTER_DEATH Message of a VERIFIED case (idempotent: messageId is unique,
-   * existing rows are kept). Returns the activations still waiting to release,
-   * for queueing. Returns null if the case is not VERIFIED.
-   */
-  async activateTriggers(
-    caseId: string,
-    now = new Date(),
-  ): Promise<{ messageId: string; dueAt: Date }[] | null> {
-    const result = await this.prisma.$transaction(async (tx) => {
-      // Serialises concurrent activations of the same case (verify + reconciler).
-      await tx.$queryRaw`SELECT id FROM "DeathVerificationCase" WHERE id = ${caseId}::uuid FOR UPDATE`;
-      const kase = await tx.deathVerificationCase.findUnique({
-        where: { id: caseId },
-        select: {
-          status: true,
-          ownerUserId: true,
-          verifiedAt: true,
-          verifiedDeathAt: true,
-          deathTriggersActivatedAt: true,
-        },
-      });
-      if (
-        kase?.status !== Status.VERIFIED ||
-        !kase.verifiedAt ||
-        !kase.verifiedDeathAt
-      ) {
-        return null;
-      }
-      const { verifiedAt, verifiedDeathAt } = kase;
-      const first = !kase.deathTriggersActivatedAt;
-      if (first) {
-        await audit(tx, caseId, 'DEATH_TRIGGER_ACTIVATION_STARTED', {
-          type: 'SYSTEM',
-        });
-      }
-      const pending = await tx.message.findMany({
-        where: {
-          ownerUserId: kase.ownerUserId,
-          status: MessageStatus.SCHEDULED,
-          deletedAt: null,
-          deathActivation: { is: null },
-          schedule: { triggerType: { in: DEATH_TRIGGERS } },
-        },
-        select: {
-          id: true,
-          schedule: {
-            select: {
-              triggerType: true,
-              afterDeathDays: true,
-              timezone: true,
-              localTime: true,
-              annualMonth: true,
-              annualDay: true,
-            },
-          },
-        },
-      });
-      const data = pending.flatMap(({ id, schedule }) => {
-        const dueAt =
-          schedule && deathTriggerDueAt(schedule, verifiedAt, verifiedDeathAt);
-        return schedule && dueAt
-          ? [
-              {
-                messageId: id,
-                deathVerificationCaseId: caseId,
-                triggerType: schedule.triggerType,
-                activatedAt: now,
-                dueAt,
-              },
-            ]
-          : [];
-      });
-      const { count } = await tx.deathTriggeredMessageActivation.createMany({
-        data,
-        skipDuplicates: true,
-      });
-      // ANNUAL_AFTER_DEATH: the yearly occurrences per live Recipient, only
-      // now that the death is verified (the reconciler queues them).
-      for (const { id, schedule } of pending) {
-        if (schedule?.triggerType === ReleaseTriggerType.ANNUAL_AFTER_DEATH) {
-          await createFirstOccurrences(tx, id, schedule, now, verifiedDeathAt);
-        }
-      }
-      if (first) {
-        await tx.deathVerificationCase.update({
-          where: { id: caseId },
-          data: { deathTriggersActivatedAt: now },
-        });
-        await audit(tx, caseId, 'DEATH_TRIGGER_ACTIVATION_COMPLETED', {
-          type: 'SYSTEM',
-        });
-      }
-      const waiting = await tx.deathTriggeredMessageActivation.findMany({
-        where: {
-          deathVerificationCaseId: caseId,
-          triggerType: { not: ReleaseTriggerType.ANNUAL_AFTER_DEATH },
-          message: { status: MessageStatus.SCHEDULED, deletedAt: null },
-        },
-        select: { messageId: true, dueAt: true },
-      });
-      return { created: count, waiting };
-    });
-    if (!result) return null;
-    if (result.created) {
-      this.logger.log(
-        `death_trigger_activation_created case ${caseId} count ${result.created}`,
-      );
-    }
-    return result.waiting;
   }
 }

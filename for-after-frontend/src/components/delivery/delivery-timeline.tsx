@@ -156,11 +156,11 @@ export function DeliveryTimelinePage() {
               )}
               {conditional.length > 0 && (
                 <Group
-                  label="When the time comes"
+                  label="Won’t be shared"
                   note={
                     <p className="flex items-start gap-2 text-sm text-foreground-muted">
                       <ShieldCheck aria-hidden strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />
-                      Delivered only after our team verifies a death, never because of a report alone.
+                      After-passing delivery is no longer available. Open a message to choose another time.
                     </p>
                   }
                 >
@@ -200,19 +200,14 @@ export function DeliveryTimelinePage() {
 }
 
 /**
- * Dashboard: at most 4. The next dated deliveries, and (when there is one)
- * the first "when the time comes" delivery keeps the last place.
+ * Dashboard: at most 4, the next dated deliveries.
  */
 export function ComingUp() {
   const query = useDeliveryTimeline();
-  const { upcoming = [], conditional = [] } = query.data ?? {};
-  const dated = upcoming.slice(0, conditional.length ? 3 : 4);
-  const rows = [
-    ...dated.map((e) => ({ key: e.key, when: shortWhen(e), title: e.title, recipients: e.recipients })),
-    ...conditional
-      .slice(0, 4 - dated.length)
-      .map((e) => ({ key: e.key, when: conditionalLabel(e), title: e.title, recipients: e.recipients })),
-  ];
+  const { upcoming = [] } = query.data ?? {};
+  const rows = upcoming
+    .slice(0, 4)
+    .map((e) => ({ key: e.key, when: shortWhen(e), title: e.title, recipients: e.recipients }));
   return (
     <section aria-labelledby="coming-up">
       <SectionHeading id="coming-up" title={<>Coming <em>up</em></>} />

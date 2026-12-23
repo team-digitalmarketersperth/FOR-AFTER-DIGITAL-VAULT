@@ -86,7 +86,7 @@ test('Storage Manager: a scheduled message’s file offers Open message, never D
     await page.goto(`/messages/${message.id}`);
     await addPhoto(page);
     await expect(page.getByRole('img', { name: 'pixel.png' })).toBeVisible();
-    expect((await page.request.post(`${API}/messages/${message.id}/schedule`, { data: { triggerType: 'ON_DEATH' } })).status()).toBe(201);
+    expect((await page.request.post(`${API}/messages/${message.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' } })).status()).toBe(201);
 
     await page.goto('/settings/storage?source=MESSAGE');
     const row = page.getByRole('region', { name: 'Your files' }).getByRole('listitem').filter({ hasText: message.title });

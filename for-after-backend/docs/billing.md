@@ -26,19 +26,19 @@ a redirect away from their own content: see the reading and deleting rule below)
 
 **Still open (needed before launch):** prices and currency (configured in Stripe, not in code); whether both monthly and
 annual plans are offered; paid plan feature or storage differences (every paid state keeps the single
-`STORAGE_LIMIT_BYTES`; the trial's own restrictions are §8); subscription after death (`PROJECT_OVERVIEW.md` §40, "must be finalised before production");
+`STORAGE_LIMIT_BYTES`; the trial's own restrictions are §8); subscription after death is decided (§7);
 content retention after access ends; Stripe dunning settings; billing visibility for ordinary ADMINs; tax and invoicing.
 
 ## 2. Configuration (names only; set values in the host's secret store)
 
 | Name | Meaning |
 |---|---|
-| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no trial, no checkout, no webhooks (503), nothing restricted |
+| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no trial, no checkout, nothing restricted. Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
 | `BILLING_ENFORCE_FROM` | ISO instant, **required** when enabled; only accounts created at/after it are subject to billing |
 | `STRIPE_SECRET_KEY` | `sk_test_…` (test) or `sk_live_…` (live); its mode must match every event |
 | `STRIPE_WEBHOOK_SECRET` | the endpoint's signing secret (`whsec_…`) |
 | `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL` | Stripe price ids; a plan is offered only when its price is set |
-| `BILLING_AFTER_DEATH_POLICY_APPROVED` | `true` only once §7 is decided and built. With `BILLING_ENABLED=true` and a live key the API **refuses to start** without it; test mode and billing off are unaffected |
+| `BILLING_AFTER_DEATH_POLICY_APPROVED` | `true` only once §7 is deployed and the owner approves. With `BILLING_ENABLED=true` and a live key the API **refuses to start** without it; test mode and billing off are unaffected |
 | `FRONTEND_URL` (existing) | the first origin builds the fixed return URLs `/settings/plan?checkout=success|cancelled` |
 
 ## 3. Access states (`src/billing/billing-access.ts`, one definition everywhere)
@@ -55,7 +55,7 @@ media and schedule), memory vault, My Story, My Wishes (prompts, disclaimer, son
 assistant, `users/me/drafts`. The decision reads the matched route's metadata, not the URL (Express routes
 case-insensitively). Never gated: reads, `DELETE`, `/auth`, `/users/me` (profile, password, email, storage view), `/billing`,
 `/support`, `/death-verification/me/confirm-alive`, every Recipient/Trusted Contact/admin route, and the worker (message
-release, death-triggered activation, notifications). A database error during the check fails the request (never
+release, notifications). A database error during the check fails the request (never
 grants access).
 
 **Frontend (UX only):** without access every page stays open under a compact notice (viewing, download, delete; Step 6
@@ -128,31 +128,138 @@ by the enforcement rule), all in one REPEATABLE READ snapshot with the page; rea
 viewers (same function). Read-only: no refunds, charges, extensions, complimentary access, price or key editing, no
 portal or invoice links.
 
-## 7. Open decision: subscriptions after a verified death, and during suspension
+## 7. After a verified death (decided 2026-12-23; built, not released)
 
-**Today nothing touches Stripe when an account changes status.** `DeathVerificationService` sets `User.status = PASSED` when
-an admin verifies a death (VERIFIED is final, never reopened), and suspension is reversible; neither calls billing. A
-subscription therefore keeps renewing and charging the card until Stripe's own dunning ends it. Refund, proration and
-notice rules are not defined anywhere (`PROJECT_OVERVIEW.md` §40: "must be finalised before production").
+**Decision (product owner, 2026-12-23):**
+1. An unverified report changes nothing: no billing change, no delivery change.
+2. When an authorised admin verifies the death, every message occurrence not yet released is stopped for good
+   ([death-verification.md §6](death-verification.md#6-what-a-verified-death-stops)), and the subscription is set to end at the close of
+   its current paid period. It does not renew.
+3. Nothing is deleted and nothing already released is revoked.
+4. No automatic refund and no immediate cancellation. Suspension is unchanged: it does not touch billing.
 
-**The owner must decide:**
-1. Verified death: cancel at once, cancel at period end, or keep billing until someone asks? Is any charge after the verified
-   date of death refunded (`verifiedDeathAt` can predate the verification by weeks), and to whom is that communicated?
-2. Suspension (an account-security state, may be lifted): keep billing, pause collection, or nothing? It need not match 1.
-3. An open, unverified report: normally nothing should change, because the person may be alive.
+**Checkout notice.** The plan page shows the approved notice with an unticked box above the plans; no plan can be bought until
+it is ticked. `POST /billing/checkout` requires `afterDeathPolicyVersion` equal to `AFTER_DEATH_POLICY_VERSION` (400 otherwise) and
+the purchase attempt stores the version and time (`CheckoutAttempt.afterDeathPolicyVersion`, `afterDeathPolicyAcceptedAt`). When the
+wording changes, change the version in `billing-access.ts` and in the frontend's `src/lib/after-death-policy.ts` together, and
+release both together.
 
-**Technical options once decided (not built):**
-- A. Cancel at period end on VERIFIED: no refund logic; at most one further charge is avoided, none is reversed.
-- B. Cancel immediately on VERIFIED: stops renewals now; a refund rule is still a separate decision.
-- C. Manual: list PASSED accounts with a live subscription on the admin billing page; an operator acts in Stripe.
+**How the cancellation runs** (`after-death-cancellation.service.ts`, API process):
+- The verification transaction writes one `AfterDeathCancellation` row, so the request exists exactly when the verification
+  does. Stripe is never called there, and no Stripe failure can undo a verification.
+- A timer (`BILLING_CHECKOUT_RECONCILE_INTERVAL_SECONDS`) works through the open requests whenever Stripe is configured, **also with
+  `BILLING_ENABLED` off**. Each run closes any open Checkout, sets every subscription that would renew to
+  `cancel_at_period_end`, reads Stripe again, and confirms only when nothing there would renew
+  (`confirmedAt`, `endsAt`, audit `AFTER_DEATH_CANCELLATION_CONFIRMED`).
+- An earlier cancellation date is kept. The call carries no idempotency key: repeating it changes nothing, and a replayed
+  Stripe answer could hide that the cancellation was undone since.
+- While a Checkout or a first payment may still complete, the request stays open and is looked at every 5 minutes.
+- A failure is retried after 2, 4, 8 … at most 60 minutes. From the fifth failure `OPS_ALERT_EMAIL` gets at most one email a
+  day per account, and Admin → Billing shows it.
+- A webhook showing a subscription that would renew (a late Checkout, or a cancellation undone in Stripe) reopens the request.
+- The Stripe restricted key needs **Subscriptions: Write** for this.
 
-**Any automatic action must be durable and must not make the verification transaction depend on Stripe:** a row written in
-the same transaction as the status change (an outbox, or the existing queue's reconciler pattern), processed by the worker
-with a Stripe idempotency key per case (`after-death-<caseId>`), retried with backoff, dead-lettered through the existing
-mechanism, and audited; the resulting webhook then syncs through the normal path above.
+**Not handled; needs an owner decision:**
+- *A renewal invoice already unpaid* (`past_due`, `unpaid`): **UNRESOLVED.** Ending at period end stops later renewals, but Stripe may
+  keep retrying that open invoice under its normal retry settings. Voiding it, writing it off, cancelling at once or changing
+  collection is not approved, so the app does none of these.
 
-**Prerequisite in code:** with `BILLING_ENABLED=true` and a live key the API refuses to start until
-`BILLING_AFTER_DEATH_POLICY_APPROVED=true`. Test-mode environments and billing-off environments are unaffected.
+**Known limits:** a renewal charged before the verification is kept, so an annual plan can run up to a further year; Stripe refuses
+the change on a subscription controlled by a subscription schedule (this app creates none), which ends in the alert above.
+
+**Timing withdrawn.** The API refuses new `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` schedules (400, [api.md](api.md)); existing
+ones stay readable and editable, but **they will not be delivered**: a verified death stops them. Their owner has to choose a supported time.
+
+**Release gate.** With `BILLING_ENABLED=true` and a live key the API refuses to start until
+`BILLING_AFTER_DEATH_POLICY_APPROVED=true`. Set it only after this is deployed and the owner approves; building it does not set it.
+
+### Release plan for §7 (not started; every step needs the owner's go-ahead)
+
+**What starts by itself on deploy**
+- The migration `20261223100000_after_death_policy` **creates a cancellation request for every account that is already `PASSED`**.
+- The processor in the API **then writes to Stripe, also with `BILLING_ENABLED` off and `BILLING_AFTER_DEATH_POLICY_APPROVED` unset**. The
+  flag only stops live billing from starting; it does not hold the processor. Within about a minute it closes open Checkouts and sets
+  `cancel_at_period_end` for those accounts.
+- **`BILLING_CHECKOUT_RECONCILE_INTERVAL_SECONDS=0` turns off two things**: this processor, and all ordinary periodic reconciliation
+  (open and expired Checkouts, and the six-hourly re-read of every subscription that repairs a missed webhook). Webhooks still work.
+  With `BILLING_ENABLED` off the ordinary reconciliation doesn't run anyway, so then only the processor is lost. See "The hold" below.
+
+**1. Read-only checks before deploying.** Record each result; an unknown answer blocks the release.
+Run [`after-death-preflight.sql`](after-death-preflight.sql) in Railway → Postgres → Data (one `SELECT`; it changes nothing and needs no public access).
+It lists `PASSED` accounts with their Stripe ids, death cases, unreleased messages by timing, the admins who must pause and the newest verification.
+
+*Seen 2026-12-23 without database access:* since the first deploy (2026-12-17, empty database) the request logs hold no death report, no
+verification and no Checkout call, and only a verification sets `PASSED`. So no affected account is expected; the query confirms it.
+`OPS_ALERT_EMAIL` and `STRIPE_SECRET_KEY` are set (names only), the interval is not, so it runs at its default of 60 seconds.
+
+| Check | Where | Go only if |
+|---|---|---|
+| Accounts already `PASSED` (the backfill) | The query | None; or every one is listed, the owner accepts its cancellation, and the hold is used |
+| Their subscriptions | Admin → Billing by account, then the live Stripe customer: status, period end, `cancel_at`, open invoices, subscription schedule | None is `past_due`/`unpaid` (undecided above) or run by a subscription schedule |
+| Messages still `SCHEDULED` for those accounts | Admin → Releases by account | The owner accepts that they stop for good |
+| Living customers with after-death timing | The query, "unreleased messages by timing" | The owner decides whether to tell them it can't be sent |
+| Live key permissions | Stripe → API keys (view only) | Subscriptions **Write** (includes reading), plus what the app already uses: Customers, Checkout Sessions and Customer portal Write, Prices and Invoices Read |
+| Operator alert | Railway API service: `OPS_ALERT_EMAIL` is set (name only). The person responsible for that inbox confirms they read it; the setting does not prove it | Set and confirmed. Unset means a failing cancellation is only logged |
+| Cases waiting | Admin → Death verifications, Ready for review | Written down, to compare afterwards |
+| Backup | Latest `backup_fresh` log | Fresh |
+
+**The hold (interval 0).** Use it only if the query finds a `PASSED` account. With none, the backfill creates nothing and paused verification
+adds nothing, so there is no Stripe write to hold back and nothing to forget to restore.
+- *Set:* `0` on the API service before step 3.1. Railway restarts the API when a variable changes.
+- *Restore:* in step 3.4, once the owner has accepted each account. Delete the variable (default 60) or set `60`; Railway restarts the API.
+- *Verify:* the variable is gone or `60`, a **newer** API deployment is running, and every waiting request moves on in Admin → Billing (confirmed, or
+  failing with a retry). That proves the processor. Ordinary reconciliation is only proven with billing on: "last synced" of an
+  account with a subscription moves on without a new webhook, within about a minute for a new account and within six hours otherwise.
+- **Never start the live purchase test with the hold on.** If it ever is, the test report must say that reconciliation is unavailable: a missed
+  webhook would not be repaired and an expired Checkout not settled.
+
+**2. Pause death verification.** There is no switch in the app. Every active `ADMIN` and `SUPER_ADMIN` can verify, so each one listed by the query
+must take part. The owner sends them:
+
+> From [start] until I write that it is over, do not press Verify on any death verification, also if a case is ready. You may read cases.
+> Reports from trusted contacts keep arriving and will wait; nothing expires. Please reply "paused".
+
+Start the deploy only when all have replied. Note the query's "newest verification": it must be the same at the end of the pause. An admin
+account added during the pause gets the same message first.
+
+**3. Deploy in this order**
+1. API service (API and worker run in it together): the migration runs before the new version starts. Check `/health/ready`, the
+   version, and that the migration is recorded.
+2. Every `PASSED` account has a request:
+   `SELECT count(*) FROM "User" u WHERE status = 'PASSED' AND NOT EXISTS (SELECT 1 FROM "AfterDeathCancellation" a WHERE a."userId" = u.id)` is 0.
+3. Frontend, from the same commit. Check its version, the plan page and the scheduling form.
+4. If the hold was used, restore and verify it as above; follow each request in Admin → Billing until it shows "will not renew", and compare
+   with Stripe.
+5. The old API and worker have stopped, the hold is off and the newest verification entry is unchanged: the owner ends the pause.
+6. Setting `BILLING_AFTER_DEATH_POLICY_APPROVED=true` and turning billing on are separate, later approvals.
+
+**4. If something fails: keep verification paused**
+
+| What failed | State | Do |
+|---|---|---|
+| Migration | The old API keeps running and nothing changed. The migration is one transaction, but Prisma records it as failed | Fix the cause, `prisma migrate resolve --rolled-back 20261223100000_after_death_policy` (needs approval), deploy again. Don't deploy the frontend |
+| API, after the migration | The old API runs on the new schema, which it ignores | Fix and deploy the API again. Leave the migration in place. Don't deploy the frontend |
+| Frontend, API is new | Safe to stay: the old form's after-death choices get the 400 message, and Checkout is refused (billing is off) | Deploy the frontend again; no API rollback |
+| Stripe refuses (permission) | Requests stay saved, are retried at least hourly, and alert from the fifth failure | Fix the key; nothing is lost |
+| A verification slipped in while the old API ran | That death followed the old rules: after-death messages may be released, and there is no request | Stop and tell the owner. Released messages can't be recalled; adding the missing request needs approval |
+
+**Going back to the old version: two separate questions**
+
+*Does the old code run on the new database?* The migration only adds a table, two empty-able columns and one audit event type, and has no down
+migration; leave it in place. The old code ignores the table and columns. **It fails on one thing** (tested 2026-12-23 with the old
+client): once a cancellation is confirmed, every admin audit page that would list `AFTER_DEATH_CANCELLATION_CONFIRMED` returns an error. Audit rows
+can't be deleted, so only the new version fixes that.
+
+*Does going back undo what the policy did?* **No.**
+
+| Already happened | After the old API is back |
+|---|---|
+| A death verified on the new version | Still verified: the account stays `PASSED` and closed. The old code treats the case as unfinished and **releases its after-death messages**, and its dated messages when due. Released messages can't be recalled |
+| `cancel_at_period_end` set in Stripe | Stays. Only a person can undo it in Stripe, before the period ends; after that the subscription is over |
+| Requests still waiting | Stay in the database and nothing processes them, so **the subscription renews** |
+
+So, once a death is verified on the new version: no rollback of the API, fix forward. Before that, with verification still paused, the API and
+frontend can go back together; if the backfill had made requests, those subscriptions need watching by hand.
 
 ## 8. Trial restrictions (revised policy, built in steps)
 
