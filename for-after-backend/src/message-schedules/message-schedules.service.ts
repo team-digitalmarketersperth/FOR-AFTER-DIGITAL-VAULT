@@ -92,12 +92,23 @@ export const NOT_SCHEDULED = 'Message is not scheduled.';
 export const NO_RECIPIENTS = 'Assign at least one recipient before scheduling.';
 export const RECIPIENTS_NOT_YOURS = 'Choose people from your own list.';
 export const STILL_HAS_RECIPIENTS = 'This message still has someone to receive it. Edit it to change who receives it.';
+export const AFTER_DEATH_UNAVAILABLE = 'After-death delivery is no longer available. Choose another release time.';
 export const MISSING_BIRTHDAY =
   'Every recipient needs a birthday for a birthday release. Add it in People I Love, or remove that recipient.';
 export const ALREADY_RELEASED_TO_SOME =
   'This message has already been released to a recipient, so its schedule can no longer change.';
 
 const bad = (message: string) => new BadRequestException(message);
+
+/**
+ * After-death policy (docs/billing.md §7): verifying a death stops everything unreleased, so these can never be sent
+ * and no new one is accepted. Schedules stored before the policy stay as they are.
+ */
+const AFTER_DEATH_TRIGGERS: ReleaseTriggerType[] = [
+  ReleaseTriggerType.ON_DEATH,
+  ReleaseTriggerType.AFTER_DEATH,
+  ReleaseTriggerType.ANNUAL_AFTER_DEATH,
+];
 
 /**
  * Validates a complete schedule (after any PATCH merge). Each trigger takes
@@ -277,6 +288,7 @@ export class MessageSchedulesService {
     messageId: string,
     dto: CreateMessageScheduleDto,
   ): Promise<ScheduleResponse> {
+    if (AFTER_DEATH_TRIGGERS.includes(dto.triggerType)) throw bad(AFTER_DEATH_UNAVAILABLE);
     const now = new Date();
     const state = checkSchedule(
       { ...emptyState(dto.triggerType), ...fromDto(dto) },
@@ -390,6 +402,9 @@ export class MessageSchedulesService {
       select: scheduleSelect,
     });
     if (!stored) throw await this.missing(ownerUserId, messageId);
+    const triggerType = dto.triggerType ?? stored.triggerType;
+    const afterDeath = AFTER_DEATH_TRIGGERS.includes(triggerType);
+    if (afterDeath && triggerType !== stored.triggerType) throw bad(AFTER_DEATH_UNAVAILABLE);
     const now = new Date();
     const state = checkSchedule(merge(stored, dto), now);
     let updated: {
@@ -408,7 +423,8 @@ export class MessageSchedulesService {
         if (!count) return null;
         await this.assertNothingReleased(tx, messageId);
         const schedule = await tx.messageSchedule.update({
-          where: this.scheduledBy(ownerUserId, messageId),
+          // An after-death trigger is only kept, never written back over a supported one chosen meanwhile.
+          where: { ...this.scheduledBy(ownerUserId, messageId), ...(afterDeath && { triggerType: state.triggerType }) },
           // Readiness S2-005: a changed schedule is re-evaluated by the worker.
           data: { ...toData(state), releaseBlockedAt: null, releaseBlockedReason: null },
           select: scheduleSelect,

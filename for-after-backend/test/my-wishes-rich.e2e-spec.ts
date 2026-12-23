@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
 import { answerRevisionOf, revisionOf } from './revision.js';
+import { scheduleMessage } from './schedule-message.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
@@ -463,13 +464,13 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
         },
       ]) {
         const draft = await toMessage(agents.lisa, over).expect(201);
-        await schedule(draft.body.id, { triggerType: 'ON_DEATH' }).expect(409);
+        await schedule(draft.body.id, { triggerType: 'NOW' }).expect(409);
         await agents.lisa.delete(api(`/messages/${draft.body.id}`)).expect(204);
       }
     });
 
     it('one wish makes several messages: ON_DEATH, AFTER_DEATH (overdue) and AFTER_DEATH (future)', async () => {
-      await schedule(ids.onDeath, { triggerType: 'ON_DEATH' }).expect(201);
+      await scheduleMessage(agents.lisa, prisma, ids.onDeath, { triggerType: 'ON_DEATH' });
       ids.afterDue = (
         await toMessage(agents.lisa, {
           title: 'A week after',
@@ -478,10 +479,10 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
           mediaAssetIds: [ids.audio],
         }).expect(201)
       ).body.id;
-      await schedule(ids.afterDue, {
+      await scheduleMessage(agents.lisa, prisma, ids.afterDue, {
         triggerType: 'AFTER_DEATH',
         afterDeathDays: 7,
-      }).expect(201);
+      });
       ids.afterFuture = (
         await toMessage(agents.lisa, {
           title: 'A year after',
@@ -489,10 +490,10 @@ describe('My Wishes rich answers + Wish → Message + verified-death release (e2
           mediaAssetIds: [],
         }).expect(201)
       ).body.id;
-      await schedule(ids.afterFuture, {
+      await scheduleMessage(agents.lisa, prisma, ids.afterFuture, {
         triggerType: 'AFTER_DEATH',
         afterDeathDays: 365,
-      }).expect(201);
+      });
     });
 
     it('editing or deleting the wish and its files never changes the messages (and the reverse)', async () => {

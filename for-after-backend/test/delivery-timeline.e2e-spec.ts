@@ -15,6 +15,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RecipientsModule } from '../src/recipients/recipients.module.js';
 import { RedisModule } from '../src/redis/redis.module.js';
 import { verifyEmail } from './verify-email.js';
+import { scheduleMessage } from './schedule-message.js';
 
 // Delivery timeline end to end: real HTTP, guards, PostgreSQL and the real
 // scheduling engine (its occurrences and instants are what the timeline reads).
@@ -40,7 +41,7 @@ describe('Delivery timeline (e2e)', () => {
       .body.id as string;
   const scheduled = async (title: string, recipientIds: string[], schedule: object) => {
     const id = (await agents.ada.post(api('/messages')).send({ title, textContent: PRIVATE, recipientIds }).expect(201)).body.id as string;
-    await agents.ada.post(api(`/messages/${id}/schedule`)).send(schedule).expect(201);
+    await scheduleMessage(agents.ada, prisma, id, schedule);
     return id;
   };
 

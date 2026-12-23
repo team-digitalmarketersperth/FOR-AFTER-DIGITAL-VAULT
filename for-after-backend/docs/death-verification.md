@@ -332,7 +332,8 @@ are kept as they were (`SCHEDULED`); nothing is deleted. Messages released befor
 
 The release reconciler no longer queues anything for a `PASSED` account holder. Since verification was the only thing that ever
 released an after-death trigger, those triggers can now **never** be released. The app no longer offers them, and a message that
-still has one tells its owner to choose another time. The API still accepts them (unchanged contract).
+still has one tells its owner to choose another time. The API refuses new ones (400) and keeps
+existing ones readable and changeable ([api.md](api.md)).
 
 `DeathTriggeredMessageActivation` and `deathTriggersActivatedAt` are no longer written; existing rows are history.
 

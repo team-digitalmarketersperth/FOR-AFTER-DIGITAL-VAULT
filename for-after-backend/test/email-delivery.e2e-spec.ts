@@ -5,6 +5,7 @@ import { ThrottlerGuard } from '@nestjs/throttler';
 import session from 'express-session';
 import request from 'supertest';
 import { adminSignIn } from './admin-sign-in.js';
+import { scheduleMessage } from './schedule-message.js';
 import { FakeEmailProvider } from './fake-email.js';
 import { AdminModule } from '../src/admin/admin.module.js';
 import { BillingModule } from '../src/billing/billing.module.js';
@@ -724,10 +725,7 @@ describe('Email delivery (e2e, fake provider)', () => {
             .send({ title, textContent: PRIVATE_TEXT, recipientIds: [kit] })
             .expect(201)
         ).body.id as string;
-        await agents.ivy
-          .post(api(`/messages/${id}/schedule`))
-          .send(schedule)
-          .expect(201);
+        await scheduleMessage(agents.ivy, prisma, id, schedule);
         return id;
       };
       const onDeath = await create('Ivy on death', {

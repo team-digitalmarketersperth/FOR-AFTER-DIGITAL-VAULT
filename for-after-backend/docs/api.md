@@ -207,7 +207,7 @@ A `SCHEDULED` message cannot be edited or deleted here (409): unschedule it firs
 | `DELETE`| `/messages/:messageId/schedule` | Unschedule (204); message returns to `DRAFT` (not `CANCELLED`) |
 
 Implemented in Step 6. Since Step 12 a `FIXED_DATE` schedule is **executed**: at `scheduledFor` an internal worker moves the message to `RELEASED`
-(nothing is sent or delivered yet). After-death triggers are accepted but never released (after-death policy, see
+(nothing is sent or delivered yet). After-death triggers can no longer be set (after-death policy, see
 `docs/death-verification.md` §6). See `docs/scheduling.md` and `docs/message-release.md`.
 All four routes require a session **and** the `CUSTOMER` role (others get 403). A non-UUID `:messageId` returns 400.
 Scoped through the message owner: a message that is missing, deleted or someone else's gives `404 Message not found.`; an own message without a schedule gives `404 Schedule not found.`
@@ -222,9 +222,13 @@ these fields; any other non-null field is a 400.
 | `BIRTHDAY` | `timezone` (IANA, e.g. `Australia/Perth`), `localTime` (`HH:mm`); every live assigned Recipient needs a birthday (409) |
 | `ANNIVERSARY` | `timezone`, `localTime`, `annualMonth` 1–12, `annualDay` 1–31 (a real date; 29 Feb allowed) |
 | `CUSTOM_EVENT` | `timezone`, `localTime`, `eventDate` (`YYYY-MM-DD`), `eventLabel` (plain text 1–100, no `<`/`>`); must be in the future. `scheduledFor` is derived, never sent |
-| `ON_DEATH` | none |
-| `AFTER_DEATH` | `afterDeathDays`: integer 0-36,500 (0 is kept as `AFTER_DEATH`) |
-| `ANNUAL_AFTER_DEATH` | `timezone`, `localTime` |
+| `ON_DEATH` | none; **existing schedules only** |
+| `AFTER_DEATH` | `afterDeathDays`: integer 0-36,500 (0 is kept as `AFTER_DEATH`); **existing schedules only** |
+| `ANNUAL_AFTER_DEATH` | `timezone`, `localTime`; **existing schedules only** |
+
+Setting an after-death trigger, on `POST` or by a `PATCH` that changes the trigger to one, is a 400
+`After-death delivery is no longer available. Choose another release time.` A schedule stored before the policy stays readable; it can be
+saved with the same trigger, moved to any other trigger, unscheduled, or given new recipients (`PUT …/schedule/recipients`).
 
 `null` counts as "not set". Contradictory fields return 400; they are never silently dropped.
 `PATCH` takes any of the fields, merges them with the stored schedule and validates the complete result. Changing `triggerType` clears fields the new type does not use unless they are sent again.

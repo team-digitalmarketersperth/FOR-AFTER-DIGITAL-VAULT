@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { generate } from 'otplib';
 import request from 'supertest';
 import { adminSignIn } from './admin-sign-in.js';
+import { scheduleMessage } from './schedule-message.js';
 import { AdminModule } from '../src/admin/admin.module.js';
 import { BillingModule } from '../src/billing/billing.module.js';
 import { AuthModule } from '../src/auth/auth.module.js';
@@ -1192,10 +1193,7 @@ describe('Admin backend (e2e)', () => {
           })
           .expect(201)
       ).body.id as string;
-      await customer
-        .post(api(`/messages/${messageId}/schedule`))
-        .send({ triggerType: 'ON_DEATH' })
-        .expect(201);
+      await scheduleMessage(customer, prisma, messageId, { triggerType: 'ON_DEATH' });
       agents.david = await otpSignIn('trusted-contact-auth', DAVID);
       const { caseId } = (
         await agents.david
@@ -1390,7 +1388,7 @@ describe('Admin backend (e2e)', () => {
       .send({ triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + 30 * 86_400_000).toISOString() })
       .expect(201);
     // Created long ago or not, an after-death schedule is never "past due".
-    await agents.lisa.post(api(`/messages/${onDeath}/schedule`)).send({ triggerType: 'ON_DEATH' }).expect(201);
+    await scheduleMessage(agents.lisa, prisma, onDeath, { triggerType: 'ON_DEATH' });
     const released = await prisma.message.findFirstOrThrow({
       where: { owner: { email: users.noah }, status: 'RELEASED' },
       select: { id: true },

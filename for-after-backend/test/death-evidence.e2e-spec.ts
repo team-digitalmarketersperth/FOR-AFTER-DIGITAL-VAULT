@@ -7,6 +7,7 @@ import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
 import { adminSignIn } from './admin-sign-in.js';
+import { scheduleMessage } from './schedule-message.js';
 import { FAKE_MALWARE, FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage, fileStart } from './fake-media-storage.js';
 import { AuthModule } from '../src/auth/auth.module.js';
@@ -235,10 +236,7 @@ describe('Death verification evidence (e2e)', () => {
         .send({ title: 'On death', textContent: 'Fictional.', recipientIds: [recipientId] })
         .expect(201)
     ).body.id;
-    await agents.ella
-      .post(api(`/messages/${messageId}/schedule`))
-      .send({ triggerType: 'ON_DEATH' })
-      .expect(201);
+    await scheduleMessage(agents.ella, prisma, messageId, { triggerType: 'ON_DEATH' });
     agents.david = await otpSignIn(DAVID);
     agents.ben = await otpSignIn(BEN);
     agents.zed = await otpSignIn(ZED);

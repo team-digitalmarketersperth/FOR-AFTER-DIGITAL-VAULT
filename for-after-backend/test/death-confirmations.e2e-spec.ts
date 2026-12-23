@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
 import { revisionOf } from './revision.js';
+import { scheduleMessage } from './schedule-message.js';
 import { adminSignIn } from './admin-sign-in.js';
 import { FakeMalwareScanner } from './fake-malware-scanner.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
@@ -132,7 +133,7 @@ describe('Death verification confirmations (e2e)', () => {
         .send({ title: 'On death', textContent: 'Fictional.', recipientIds: [recipientId] })
         .expect(201)
     ).body.id as string;
-    await agents[customer].post(api(`/messages/${id}/schedule`)).send({ triggerType: 'ON_DEATH' }).expect(201);
+    await scheduleMessage(agents[customer], prisma, id, { triggerType: 'ON_DEATH' });
     return id;
   };
   // Everything a confirmation must never touch.

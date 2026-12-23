@@ -40,9 +40,9 @@ The `ReleaseTriggerType` enum defines the trigger conditions. Since Phase 16 the
 | `BIRTHDAY` | Each Recipient's own birthday, every year | **Supported** (Phase 16), per Recipient |
 | `ANNIVERSARY` | A month/day every year | **Supported** (Phase 16), per Recipient |
 | `CUSTOM_EVENT` | A named one-time occasion (local date, time, zone) | **Supported** (Phase 16), once |
-| `ON_DEATH` | Released when death is verified | **Supported**; executed from Step 15 once an admin verifies the death |
-| `AFTER_DEATH` | Released N days after the verified time of death | **Supported** as `afterDeathDays` 0-36,500; executed from Step 15 |
-| `ANNUAL_AFTER_DEATH` | Every year after a verified death | **Supported** (Phase 16), per Recipient, first anniversary first |
+| `ON_DEATH` | Released when death is verified | **Withdrawn 2026-12-23**: new ones refused (400); existing ones kept, never released |
+| `AFTER_DEATH` | Released N days after the verified time of death | **Withdrawn 2026-12-23**, same |
+| `ANNUAL_AFTER_DEATH` | Every year after a verified death | **Withdrawn 2026-12-23**, same |
 
 ## 2a. What Step 6 implements (and does not)
 - `MessageSchedule` in PostgreSQL, **one per message** (unique `messageId`). PostgreSQL is the only source of truth: nothing is kept only in Redis, BullMQ or memory, and there is no `setTimeout`.

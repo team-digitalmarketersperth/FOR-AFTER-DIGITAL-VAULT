@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { db } from './death-helpers';
+import { db, storeAfterDeath } from './death-helpers';
 import { API, newAccount, registerViaApi } from './helpers';
 
 // Delivery timeline, local only: a synthetic Customer schedules real messages
@@ -31,8 +31,9 @@ test('dated deliveries in order, per-Recipient birthday, death-triggered ones wi
     };
     const christmas = await message('Christmas message', [mum.id], { triggerType: 'FIXED_DATE', scheduledFor: `${nextYear}-12-24T09:00:00+08:00` });
     await message('Birthday message', [sarah.id], { triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00' });
-    await message('Letter to family', [mum.id, sarah.id], { triggerType: 'ON_DEATH' });
-    await message('Annual remembrance', [mum.id], { triggerType: 'ANNUAL_AFTER_DEATH', timezone: 'Australia/Perth', localTime: '09:00' });
+    const dated = { triggerType: 'FIXED_DATE', scheduledFor: `${nextYear}-12-24T09:00:00+08:00` };
+    await storeAfterDeath(await message('Letter to family', [mum.id, sarah.id], dated), 'ON_DEATH');
+    await storeAfterDeath(await message('Annual remembrance', [mum.id], dated), 'ANNUAL_AFTER_DEATH');
 
     await page.goto('/messages/timeline');
     const coming = page.getByRole('region', { name: 'Coming up' }).getByRole('listitem');

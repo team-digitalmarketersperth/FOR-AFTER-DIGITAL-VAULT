@@ -1,5 +1,6 @@
 import { ConfigModule } from '@nestjs/config';
 import { senderSnapshots } from './sender-snapshots.js';
+import { scheduleMessage } from './schedule-message.js';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Queue } from 'bullmq';
@@ -186,10 +187,10 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
       .post(`${msg}/media/${crypto.randomUUID()}/complete`)
       .send({ providerFileId: 'f1' })
       .expect((res) => expect([404, 409]).toContain(res.status));
-    await schedule(id, { triggerType: 'ON_DEATH' }).expect(409);
+    await schedule(id, { triggerType: 'NOW' }).expect(409);
     await lisa
       .patch(`${msg}/schedule`)
-      .send({ triggerType: 'ON_DEATH' })
+      .send({ triggerType: 'NOW' })
       .expect(409);
     await lisa.delete(`${msg}/schedule`).expect(409);
     expect(await statusOf(id)).toBe('RELEASED');
@@ -208,7 +209,7 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
       { status: 'RELEASED' },
       { jobId: 'x' },
     ]) {
-      await schedule(id, { triggerType: 'ON_DEATH', ...extra }).expect(400);
+      await schedule(id, { triggerType: 'NOW', ...extra }).expect(400);
     }
     expect(await statusOf(id)).toBe('DRAFT');
   });
@@ -261,9 +262,9 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
   it.each([
     ['ON_DEATH', { triggerType: 'ON_DEATH' }],
     ['AFTER_DEATH', { triggerType: 'AFTER_DEATH', afterDeathDays: 30 }],
-  ])('%s is stored only: no job, never released', async (_, body) => {
+  ])('an existing %s schedule: no job, never released', async (_, body) => {
     const id = await addMessage();
-    await schedule(id, body).expect(201);
+    await scheduleMessage(lisa, prisma, id, body);
     expect(await jobState(id)).toBeUndefined();
     await app.get(MessageReleaseReconciler).reconcile();
     expect(await jobState(id)).toBeUndefined();
@@ -274,15 +275,18 @@ describe('Message release (e2e, PostgreSQL + Redis + BullMQ)', () => {
     expect(await releases(id)).toEqual([]);
   });
 
-  it('FIXED_DATE → ON_DEATH removes the job; back to FIXED_DATE re-adds it', async () => {
-    const id = await addMessage();
-    const url = `/api/v1/messages/${id}/schedule`;
-    await schedule(id, {
+  it('FIXED_DATE → ON_DEATH is refused and keeps the job; an existing ON_DEATH → FIXED_DATE adds one', async () => {
+    const dated = await addMessage();
+    await schedule(dated, {
       triggerType: 'FIXED_DATE',
       scheduledFor: inSeconds(3600).toISOString(),
     }).expect(201);
-    expect(await jobState(id)).toBe('delayed');
-    await lisa.patch(url).send({ triggerType: 'ON_DEATH' }).expect(200);
+    await lisa.patch(`/api/v1/messages/${dated}/schedule`).send({ triggerType: 'ON_DEATH' }).expect(400);
+    expect(await jobState(dated)).toBe('delayed');
+
+    const id = await addMessage();
+    const url = `/api/v1/messages/${id}/schedule`;
+    await scheduleMessage(lisa, prisma, id, { triggerType: 'ON_DEATH' });
     expect(await jobState(id)).toBeUndefined();
     await lisa
       .patch(url)

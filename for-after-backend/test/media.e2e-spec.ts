@@ -408,7 +408,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
   it('a SCHEDULED message is locked for media changes but still readable', async () => {
     const url = `/api/v1/messages/${messageId}/schedule`;
     // TEXT + a photo + FAILED assets is not schedulable (Step 8)...
-    await lisa.post(url).send({ triggerType: 'ON_DEATH' }).expect(409);
+    await lisa.post(url).send({ triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' }).expect(409);
     // ...until it is MIXED (text + photo) and only READY media remain.
     await lisa
       .patch(`/api/v1/messages/${messageId}`)
@@ -418,7 +418,7 @@ describe('Media (e2e, PostgreSQL, fake provider)', () => {
       if (m.status !== 'READY')
         await lisa.delete(`${base}/${m.id}`).expect(204);
     }
-    await lisa.post(url).send({ triggerType: 'ON_DEATH' }).expect(201);
+    await lisa.post(url).send({ triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' }).expect(201);
     await lisa.post(`${base}/upload-url`).send(photo).expect(409);
     await lisa.delete(`${base}/${mediaId}`).expect(409);
     await lisa.get(base).expect(200);

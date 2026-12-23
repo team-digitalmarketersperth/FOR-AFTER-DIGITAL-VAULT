@@ -160,14 +160,72 @@ release both together.
 - The Stripe restricted key needs **Subscriptions: Write** for this.
 
 **Not handled; needs an owner decision:**
-- *A renewal invoice already unpaid* (`past_due`, `unpaid`): ending at period end stops later renewals, but Stripe may keep retrying
-  that open invoice. Stopping that means voiding or writing it off, or cancelling at once, and neither is approved.
+- *A renewal invoice already unpaid* (`past_due`, `unpaid`): **UNRESOLVED.** Ending at period end stops later renewals, but Stripe may
+  keep retrying that open invoice under its normal retry settings. Voiding it, writing it off, cancelling at once or changing
+  collection is not approved, so the app does none of these.
 
 **Known limits:** a renewal charged before the verification is kept, so an annual plan can run up to a further year; Stripe refuses
 the change on a subscription controlled by a subscription schedule (this app creates none), which ends in the alert above.
 
+**Timing withdrawn.** The API refuses new `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` schedules (400, [api.md](api.md)); existing
+ones stay readable and their owner can move them to another time.
+
 **Release gate.** With `BILLING_ENABLED=true` and a live key the API refuses to start until
 `BILLING_AFTER_DEATH_POLICY_APPROVED=true`. Set it only after this is deployed and the owner approves; building it does not set it.
+
+### Release plan for §7 (not started; every step needs the owner's go-ahead)
+
+**What starts by itself on deploy**
+- The migration `20261223100000_after_death_policy` **creates a cancellation request for every account that is already `PASSED`**.
+- The processor in the API **then writes to Stripe, also with `BILLING_ENABLED` off and `BILLING_AFTER_DEATH_POLICY_APPROVED` unset**. The
+  flag only stops live billing from starting; it does not hold the processor. Within about a minute it closes open Checkouts and sets
+  `cancel_at_period_end` for those accounts.
+- To deploy without any Stripe write, set `BILLING_CHECKOUT_RECONCILE_INTERVAL_SECONDS=0` on the API first. Requests are saved and wait.
+  Setting it back to `60` starts them. (It also stops the Checkout timer, which only matters with billing on.)
+
+**1. Read-only checks before deploying.** Record each result; an unknown answer blocks the release. The admin pages and the Stripe
+Dashboard are enough; no read-only database access exists, so the SQL below needs its own approval.
+Seen 2026-12-23 (variable names only): on the production API `STRIPE_SECRET_KEY` and `OPS_ALERT_EMAIL` are set and
+`BILLING_CHECKOUT_RECONCILE_INTERVAL_SECONDS` is not, so **the processor would start by default**. Values, permissions and accounts are unchecked.
+
+| Check | Where | Go only if |
+|---|---|---|
+| Accounts already `PASSED` (the backfill) | Admin → Death verifications, status Verified; or `SELECT count(*) FROM "User" WHERE status = 'PASSED'` | Every one is listed and the owner accepts its cancellation |
+| Their subscriptions | Admin → Billing by account, then the live Stripe customer: status, period end, `cancel_at`, open invoices, subscription schedule | None is `past_due`/`unpaid` (undecided above) or run by a subscription schedule |
+| Messages still `SCHEDULED` for those accounts | Admin → Releases by account | The owner accepts that they stop for good |
+| Living customers with after-death timing | Admin → Releases by trigger | The owner decides whether to tell them it can't be sent |
+| Live key permissions | Stripe → API keys (view only) | Subscriptions **Write** (includes reading), plus the existing Customers, Checkout Sessions and Customer portal Write and Prices Read |
+| Operator alert | Railway API service: `OPS_ALERT_EMAIL` is set (name only) and the inbox is read | Set. Unset means a failing cancellation is only logged |
+| Cases waiting | Admin → Death verifications, Ready for review | Written down, to compare afterwards |
+| Backup | Latest `backup_fresh` log | Fresh |
+
+**2. Pause death verification.** There is no switch in the app. The owner tells every ADMIN and SUPER_ADMIN not to verify, and names the
+start and end. Reports, the safeguard and rejections continue; a waiting case has no deadline. Note the newest
+`DEATH_VERIFICATION_VERIFIED` audit entry: it must be the same one at the end of the pause.
+
+**3. Deploy in this order**
+1. API service (API and worker run in it together): the migration runs before the new version starts. Check `/health/ready`, the
+   version, and that the migration is recorded.
+2. Every `PASSED` account has a request:
+   `SELECT count(*) FROM "User" u WHERE status = 'PASSED' AND NOT EXISTS (SELECT 1 FROM "AfterDeathCancellation" a WHERE a."userId" = u.id)` is 0.
+3. Frontend, from the same commit. Check its version, the plan page and the scheduling form.
+4. If the timer was held, set it back; follow each request in Admin → Billing until it shows "will not renew", and compare with Stripe.
+5. The old API and worker have stopped and the newest verification entry is unchanged: end the pause.
+6. Setting `BILLING_AFTER_DEATH_POLICY_APPROVED=true` and turning billing on are separate, later approvals.
+
+**4. If something fails: keep verification paused**
+
+| What failed | State | Do |
+|---|---|---|
+| Migration | The old API keeps running and nothing changed. The migration is one transaction, but Prisma records it as failed | Fix the cause, `prisma migrate resolve --rolled-back 20261223100000_after_death_policy` (needs approval), deploy again. Don't deploy the frontend |
+| API, after the migration | The old API runs on the new schema, which it ignores | Fix and deploy the API again. Leave the migration in place. Don't deploy the frontend |
+| Frontend, API is new | Safe to stay: the old form's after-death choices get the 400 message, and Checkout is refused (billing is off) | Deploy the frontend again; no API rollback |
+| Stripe refuses (permission) | Requests stay saved, are retried at least hourly, and alert from the fifth failure | Fix the key; nothing is lost |
+| A verification slipped in while the old API ran | That death followed the old rules: after-death messages may be released, and there is no request | Stop and tell the owner. Released messages can't be recalled; adding the missing request needs approval |
+
+**No rollback of the API once a death is verified on the new version.** The old version treats that case as unfinished and would release its
+after-death messages, and dated messages of that account when due. Fix forward instead. Before the first such verification, rolling back
+the API and frontend together is safe with verification paused; requests wait in the database.
 
 ## 8. Trial restrictions (revised policy, built in steps)
 

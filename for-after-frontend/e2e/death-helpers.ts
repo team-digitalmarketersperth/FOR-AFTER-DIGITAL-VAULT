@@ -22,6 +22,14 @@ export async function db<T>(sql: string, params: unknown[]): Promise<T[]> {
   }
 }
 
+/** Turns a scheduled message's timing into an after-death one stored before the policy (the API no longer creates these). */
+export const storeAfterDeath = (messageId: string, triggerType: 'ON_DEATH' | 'ANNUAL_AFTER_DEATH') =>
+  db(
+    `UPDATE "MessageSchedule" SET "triggerType" = $2::"ReleaseTriggerType", "scheduledFor" = NULL,
+       timezone = $3, "localTime" = $4 WHERE "messageId" = $1`,
+    [messageId, triggerType, ...(triggerType === 'ON_DEATH' ? [null, null] : ['Australia/Perth', '09:00'])],
+  );
+
 /** A fresh browser context signed in to the Trusted Contact portal with the code from the API log. */
 export async function trustedContactSignIn(browser: Browser, email: string): Promise<Page> {
   const page = await (await browser.newContext()).newPage();

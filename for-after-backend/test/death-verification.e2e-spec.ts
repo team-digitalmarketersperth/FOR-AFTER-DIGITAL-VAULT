@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import session from 'express-session';
 import request from 'supertest';
 import { adminSignIn } from './admin-sign-in.js';
+import { scheduleMessage } from './schedule-message.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { configureApp } from '../src/config/app.setup.js';
 import {
@@ -169,10 +170,7 @@ describe('Death verification workflow (e2e)', () => {
           })
           .expect(201)
       ).body.id as string;
-      await customer
-        .post(api(`/messages/${id}/schedule`))
-        .send(m.schedule)
-        .expect(201);
+      await scheduleMessage(customer, prisma, id, m.schedule);
       messageIds.push(id);
     }
     return { tcId, recipientId, messageIds };

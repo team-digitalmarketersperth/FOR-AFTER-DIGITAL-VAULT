@@ -194,7 +194,7 @@ describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2
       const a = agents.xs;
       const recipient = (await a.post(api('/recipients')).send({ firstName: 'Sofia' }).expect(201)).body.id;
       made.message = (await a.post(api('/messages')).send({ title: 'For Sofia', textContent: 'Written words.', recipientIds: [recipient] }).expect(201)).body.id;
-      await a.post(api(`/messages/${made.message}/schedule`)).send({ triggerType: 'ON_DEATH' }).expect(201);
+      await a.post(api(`/messages/${made.message}/schedule`)).send({ triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' }).expect(201);
       made.contact = (await a.post(api('/trusted-contacts')).send({ firstName: 'Tom', email: `tc.step7.${run}@example.test` }).expect(201)).body.id;
       await a.post(api(`/trusted-contacts/${made.contact}/invitation`)).send({ channel: 'EMAIL' }).expect((r) => expect(r.status).toBeLessThan(300));
       await a.put(api(`/my-story/prompts/${STORY}/response`)).send({ baseRevision: await answerRevisionOf(a, `/my-story/prompts/${STORY}/response`), textContent: 'A house by the sea.' }).expect(200);
@@ -265,7 +265,7 @@ describe('Trial Step 7: Memory Vault allowance and expired-trial refinements (e2
       await a.delete(url).expect(204);
       expect(await prisma.messageSchedule.count({ where: { messageId: made.message } })).toBe(0);
       expect((await a.get(api(`/messages/${made.message}`)).expect(200)).body.status).toBe('DRAFT');
-      expectExpired(await a.post(url).send({ triggerType: 'ON_DEATH' }), 'schedule again');
+      expectExpired(await a.post(url).send({ triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' }), 'schedule again');
     });
 
     it('invitation resends stay refused; the existing invitation is unchanged', async () => {

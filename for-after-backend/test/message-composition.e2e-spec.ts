@@ -96,7 +96,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
   const statusOf = async (messageId: string) =>
     (await lisa.get(`/api/v1/messages/${messageId}`).expect(200)).body
       .status as string;
-  const onDeath = { triggerType: 'ON_DEATH' };
+  const later = { triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' };
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -161,7 +161,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
 
   it('A — TEXT: schedules with text; blank text is refused', async () => {
     const blank = await createMessage({ contentType: 'TEXT' });
-    await lisa.post(schedule(blank)).send(onDeath).expect(409);
+    await lisa.post(schedule(blank)).send(later).expect(409);
     expect(await statusOf(blank)).toBe('DRAFT');
 
     const id = await createMessage({
@@ -169,7 +169,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
       contentType: 'TEXT',
       textContent: 'Happy birthday Sofia',
     });
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
     expect(await statusOf(id)).toBe('SCHEDULED');
   });
 
@@ -178,19 +178,19 @@ describe('Message composition + schedule readiness (e2e)', () => {
       title: 'A photo for Sofia',
       contentType: 'PHOTO',
     });
-    const refused = await lisa.post(schedule(id)).send(onDeath).expect(409);
+    const refused = await lisa.post(schedule(id)).send(later).expect(409);
     expect(refused.body.message).toBe(
       'PHOTO messages require at least one ready photo.',
     );
     await attachReady(id, 'PHOTO');
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
   });
 
   it('C — AUDIO: 409 until a READY audio file exists', async () => {
     const id = await createMessage({ contentType: 'AUDIO' });
-    await lisa.post(schedule(id)).send(onDeath).expect(409);
+    await lisa.post(schedule(id)).send(later).expect(409);
     await attachReady(id, 'AUDIO');
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
   });
 
   it('D — MIXED: text only is 409; text + photo schedules', async () => {
@@ -199,19 +199,19 @@ describe('Message composition + schedule readiness (e2e)', () => {
       contentType: 'MIXED',
       textContent: 'Remember this day.',
     });
-    const refused = await lisa.post(schedule(id)).send(onDeath).expect(409);
+    const refused = await lisa.post(schedule(id)).send(later).expect(409);
     expect(refused.body.message).toBe(
       'MIXED messages require at least two content types.',
     );
     await attachReady(id, 'PHOTO');
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
   });
 
   it('E — pending (and failed) media block scheduling; soft-deleted media is ignored', async () => {
     const id = await createMessage({ contentType: 'PHOTO' });
     await attachReady(id, 'PHOTO');
     const { id: pending } = await requestUpload(id, 'PHOTO');
-    const refused = await lisa.post(schedule(id)).send(onDeath).expect(409);
+    const refused = await lisa.post(schedule(id)).send(later).expect(409);
     expect(refused.body.message).toMatch(/not ready/);
     expect(await statusOf(id)).toBe('DRAFT');
     await lisa.get(schedule(id)).expect(404);
@@ -220,11 +220,11 @@ describe('Message composition + schedule readiness (e2e)', () => {
     // An upload of the wrong size → FAILED, still blocks.
     const failed = await attach(id, 'PHOTO', SIZE + 1);
     expect(failed.status).toBe(400);
-    await lisa.post(schedule(id)).send(onDeath).expect(409);
+    await lisa.post(schedule(id)).send(later).expect(409);
 
     // Deleting it (soft delete) removes it from validation.
     await lisa.delete(`${media(id)}/${failed.id}`).expect(204);
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
   });
 
   // Phase 12B: infected (FAILED) or unscanned (PENDING_UPLOAD after a scanner
@@ -251,10 +251,10 @@ describe('Message composition + schedule readiness (e2e)', () => {
     async (kind) => {
       const id = await createMessage({ contentType: kind });
       const infected = await attachInfected(id, kind);
-      await lisa.post(schedule(id)).send(onDeath).expect(409);
+      await lisa.post(schedule(id)).send(later).expect(409);
       expect(await statusOf(id)).toBe('DRAFT');
       await lisa.delete(`${media(id)}/${infected}`).expect(204);
-      await lisa.post(schedule(id)).send(onDeath).expect(409); // still none READY
+      await lisa.post(schedule(id)).send(later).expect(409); // still none READY
     },
   );
 
@@ -265,41 +265,41 @@ describe('Message composition + schedule readiness (e2e)', () => {
     });
     await attachReady(id, 'PHOTO');
     const infected = await attachInfected(id, 'AUDIO');
-    await lisa.post(schedule(id)).send(onDeath).expect(409);
+    await lisa.post(schedule(id)).send(later).expect(409);
     await lisa.delete(`${media(id)}/${infected}`).expect(204);
 
     scanner.scan.mockRejectedValueOnce(new Error('scanner down'));
     const unscanned = await attach(id, 'VIDEO');
     expect(unscanned.status).toBe(503);
-    await lisa.post(schedule(id)).send(onDeath).expect(409);
+    await lisa.post(schedule(id)).send(later).expect(409);
     await lisa.delete(`${media(id)}/${unscanned.id}`).expect(204);
 
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
   });
 
   it('V — VIDEO: incomplete draft allowed; only a READY video schedules', async () => {
     const id = await createMessage({ title: 'A video', contentType: 'VIDEO' });
-    const none = await lisa.post(schedule(id)).send(onDeath).expect(409);
+    const none = await lisa.post(schedule(id)).send(later).expect(409);
     expect(none.body.message).toBe(
       'VIDEO messages require at least one ready video.',
     );
 
     // Uploading (PENDING_UPLOAD, never completed) blocks.
     const { id: pending } = await requestUpload(id, 'VIDEO');
-    const notReady = await lisa.post(schedule(id)).send(onDeath).expect(409);
+    const notReady = await lisa.post(schedule(id)).send(later).expect(409);
     expect(notReady.body.message).toMatch(/not ready/);
     await lisa.delete(`${media(id)}/${pending}`).expect(204);
 
     // A video that failed verification blocks.
     const failed = await attach(id, 'VIDEO', SIZE + 1);
     expect(failed.status).toBe(400);
-    await lisa.post(schedule(id)).send(onDeath).expect(409);
+    await lisa.post(schedule(id)).send(later).expect(409);
     await lisa.delete(`${media(id)}/${failed.id}`).expect(204);
 
     // A deleted READY video no longer counts.
     const removed = await attachReady(id, 'VIDEO');
     await lisa.delete(`${media(id)}/${removed}`).expect(204);
-    await lisa.post(schedule(id)).send(onDeath).expect(409);
+    await lisa.post(schedule(id)).send(later).expect(409);
 
     // Text on a VIDEO message is refused: text + video is a MIXED message.
     await lisa
@@ -307,7 +307,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
       .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), textContent: 'A caption' })
       .expect(200);
     await attachReady(id, 'VIDEO');
-    const text = await lisa.post(schedule(id)).send(onDeath).expect(409);
+    const text = await lisa.post(schedule(id)).send(later).expect(409);
     expect(text.body.message).toBe(
       'VIDEO messages cannot contain text. Use MIXED.',
     );
@@ -315,7 +315,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
       .patch(`/api/v1/messages/${id}`)
       .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), textContent: null })
       .expect(200);
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
     expect(await statusOf(id)).toBe('SCHEDULED');
     // Scheduled: locked, like every type.
     await lisa
@@ -333,7 +333,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
       const id = await createMessage({ contentType, textContent: extra });
       if (other) await attachReady(id, other);
       await attachReady(id, 'VIDEO');
-      const res = await lisa.post(schedule(id)).send(onDeath).expect(409);
+      const res = await lisa.post(schedule(id)).send(later).expect(409);
       expect(res.body.message).toBe(
         `${contentType} messages cannot contain video. Use VIDEO or MIXED.`,
       );
@@ -344,7 +344,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
   it('V — MIXED + VIDEO: video counts as one MIXED part; video alone is not MIXED', async () => {
     const id = await createMessage({ contentType: 'MIXED' });
     await attachReady(id, 'VIDEO');
-    const alone = await lisa.post(schedule(id)).send(onDeath).expect(409);
+    const alone = await lisa.post(schedule(id)).send(later).expect(409);
     expect(alone.body.message).toBe(
       'MIXED messages require at least two content types.',
     );
@@ -352,7 +352,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
       .patch(`/api/v1/messages/${id}`)
       .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), textContent: 'A few words with my video.' })
       .expect(200);
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
     expect(await statusOf(id)).toBe('SCHEDULED');
 
     // Photo + audio + video, no text.
@@ -360,7 +360,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     await attachReady(all, 'PHOTO');
     await attachReady(all, 'AUDIO');
     await attachReady(all, 'VIDEO');
-    await lisa.post(schedule(all)).send(onDeath).expect(201);
+    await lisa.post(schedule(all)).send(later).expect(201);
   });
 
   it('content/media mismatches are 409 and change nothing', async () => {
@@ -369,21 +369,21 @@ describe('Message composition + schedule readiness (e2e)', () => {
       textContent: 'Hi',
     });
     await attachReady(text, 'PHOTO'); // allowed while drafting
-    await lisa.post(schedule(text)).send(onDeath).expect(409);
+    await lisa.post(schedule(text)).send(later).expect(409);
 
     const photo = await createMessage({
       contentType: 'PHOTO',
       textContent: 'A caption makes this MIXED',
     });
     await attachReady(photo, 'PHOTO');
-    await lisa.post(schedule(photo)).send(onDeath).expect(409);
+    await lisa.post(schedule(photo)).send(later).expect(409);
     // Clearing the text (explicit null) makes it a valid PHOTO message.
     const cleared = await lisa
       .patch(`/api/v1/messages/${photo}`)
       .send({ baseRevision: await revisionOf(`/api/v1/messages/${photo}`), textContent: null })
       .expect(200);
     expect(cleared.body.textContent).toBeNull();
-    await lisa.post(schedule(photo)).send(onDeath).expect(201);
+    await lisa.post(schedule(photo)).send(later).expect(201);
   });
 
   it('F — scheduled content is locked; unschedule, edit, reschedule re-validates', async () => {
@@ -391,7 +391,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
       contentType: 'TEXT',
       textContent: 'Keep this text.',
     });
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
     await lisa
       .patch(`/api/v1/messages/${id}`)
       .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), contentType: 'MIXED' })
@@ -414,9 +414,9 @@ describe('Message composition + schedule readiness (e2e)', () => {
       .expect(200);
     expect(mixed.body.textContent).toBe('Keep this text.'); // missing = unchanged
     // Rescheduling re-validates: MIXED with text only is refused...
-    await lisa.post(schedule(id)).send(onDeath).expect(409);
+    await lisa.post(schedule(id)).send(later).expect(409);
     const photoId = await attachReady(id, 'PHOTO');
-    await lisa.post(schedule(id)).send(onDeath).expect(201);
+    await lisa.post(schedule(id)).send(later).expect(201);
 
     // Media on a scheduled message cannot be deleted; switching type never deletes it.
     await lisa.delete(`${media(id)}/${photoId}`).expect(409);
@@ -427,7 +427,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
       .expect(200);
     const list = (await lisa.get(media(id)).expect(200)).body;
     expect(list.map((m: { id: string }) => m.id)).toEqual([photoId]);
-    await lisa.post(schedule(id)).send(onDeath).expect(409); // TEXT + photo
+    await lisa.post(schedule(id)).send(later).expect(409); // TEXT + photo
   });
 
   it('G — cross-user: John gets 404 everywhere; admins get 401', async () => {
@@ -440,7 +440,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
         .patch(`/api/v1/messages/${id}`)
         .send({ baseRevision: await revisionOf(`/api/v1/messages/${id}`), contentType: 'MIXED' })
         .expect(404),
-      await john.post(schedule(id)).send(onDeath).expect(404),
+      await john.post(schedule(id)).send(later).expect(404),
       await john.delete(schedule(id)).expect(404),
       await john.get(media(id)).expect(404),
     ];
@@ -456,7 +456,7 @@ describe('Message composition + schedule readiness (e2e)', () => {
     // Step 16: an admin session needs password + TOTP. Its own cookie is never
     // read on Customer routes, so it gets 401 like any other non-Customer.
     const { agent: admin } = await adminSignIn(app, emails[2], password);
-    await admin.post(schedule(id)).send(onDeath).expect(401);
+    await admin.post(schedule(id)).send(later).expect(401);
     await admin.get(media(id)).expect(401);
   });
 });

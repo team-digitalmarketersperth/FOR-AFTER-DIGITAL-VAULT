@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { storeAfterDeath } from './death-helpers';
 import { API } from './helpers';
 
 // Phase 16 schedule picker against the real local API, PostgreSQL, Redis and
@@ -105,9 +106,30 @@ test('CUSTOM_EVENT: named one-time occasion in its own zone', async ({ page }) =
   expect(schedule).toMatchObject({ triggerType: 'CUSTOM_EVENT', scheduledFor: '2031-06-01T09:30:00.000Z' });
 });
 
-test('after-passing timing is not offered; the form says what a verified death stops', async ({ page }) => {
-  await draftFor(page, [{ firstName: 'Ivy' }]);
+test('after-passing timing is not offered, and the API refuses it; the form says what a verified death stops', async ({ page }) => {
+  const id = await draftFor(page, [{ firstName: 'Ivy' }]);
   await expect(page.getByRole('radio', { name: /Right away/ })).toBeVisible();
   await expect(page.getByRole('radio', { name: /passing/ })).toHaveCount(0);
   await expect(page.getByText(/If For After verifies your death, messages that haven’t been released by then won’t be released/)).toBeVisible();
+  const refused = await page.request.post(`${API}/messages/${id}/schedule`, { data: { triggerType: 'ON_DEATH' } });
+  expect(refused.status()).toBe(400);
+  expect((await refused.json()).message).toBe('After-death delivery is no longer available. Choose another release time.');
+});
+
+test('an after-passing schedule from before: shown as not shared, and moved to a date', async ({ page }) => {
+  const id = await draftFor(page, [{ firstName: 'Otto' }]);
+  await page.getByRole('radio', { name: /On a date you choose/ }).check();
+  await page.getByLabel('Date', { exact: true }).fill('2031-06-01');
+  await scheduled(page);
+  await storeAfterDeath(id, 'ON_DEATH');
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Change timing' }).click();
+  await expect(page.getByRole('radio', { name: /passing/ })).toBeChecked();
+  await expect(page.getByText(/No longer available: this message won’t be shared/)).toBeVisible();
+  await page.getByRole('radio', { name: /On a date you choose/ }).check();
+  await page.getByLabel('Date', { exact: true }).fill('2032-06-01');
+  await page.getByRole('button', { name: 'Save timing' }).click();
+  await expect(page.getByText('Schedule updated')).toBeVisible();
+  expect(await (await page.request.get(`${API}/messages/${id}/schedule`)).json()).toMatchObject({ triggerType: 'FIXED_DATE', afterDeathDays: null });
 });

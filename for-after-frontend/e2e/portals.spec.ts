@@ -125,7 +125,7 @@ test.describe('with the dev OTP log', () => {
     const logStart = fs.statSync(LOG!).size;
     const soon = new Date(Date.now() + 70_000).toISOString();
     expect((await page.request.post(`${API}/messages/${released.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: soon } })).status()).toBe(201);
-    expect((await page.request.post(`${API}/messages/${scheduled.id}/schedule`, { data: { triggerType: 'ON_DEATH' } })).status()).toBe(201);
+    expect((await page.request.post(`${API}/messages/${scheduled.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' } })).status()).toBe(201);
     await expect
       .poll(async () => (await (await page.request.get(`${API}/messages/${released.id}`)).json()).status, { timeout: 4 * 60_000, intervals: [5_000] })
       .toBe('RELEASED');
@@ -195,7 +195,7 @@ test.describe('with the dev OTP log', () => {
     const held = await videoMessage('Unreleased video');
     const soon = new Date(Date.now() + 70_000).toISOString();
     expect((await page.request.post(`${API}/messages/${released.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: soon } })).status()).toBe(201);
-    expect((await page.request.post(`${API}/messages/${held.id}/schedule`, { data: { triggerType: 'ON_DEATH' } })).status()).toBe(201);
+    expect((await page.request.post(`${API}/messages/${held.id}/schedule`, { data: { triggerType: 'FIXED_DATE', scheduledFor: '2035-06-01T00:00:00Z' } })).status()).toBe(201);
     await expect
       .poll(async () => (await (await page.request.get(`${API}/messages/${released.id}`)).json()).status, { timeout: 4 * 60_000, intervals: [5_000] })
       .toBe('RELEASED');
@@ -360,7 +360,8 @@ test('My Wishes → Message: a verified death stops the unreleased message; noth
 
     // Scenario D (before the death: a verified Customer can no longer sign in):
     // editing, then deleting the wish never touches the scheduled message.
-    expect((await page.request.put(`${API}/my-wishes/prompts/${KEY}/response`, { data: { textContent: 'Changed wish.' } })).status()).toBe(200);
+    const { revision } = await (await page.request.get(`${API}/my-wishes/prompts/${KEY}/response`)).json();
+    expect((await page.request.put(`${API}/my-wishes/prompts/${KEY}/response`, { data: { textContent: 'Changed wish.', baseRevision: revision } })).status()).toBe(200);
     expect((await page.request.delete(`${API}/my-wishes/prompts/${KEY}/response`)).status()).toBe(204);
     const scheduled = await (await page.request.get(`${API}/messages/${messageId}`)).json();
     expect(scheduled).toMatchObject({ status: 'SCHEDULED', textContent: text });
