@@ -97,6 +97,10 @@ failed. If the plan cannot be read nothing is hidden and the shell says so ("Che
   transaction, so a row means the update applied; a duplicate returns `{ duplicate: true }`. If the Stripe fetch or the
   database fails, nothing is recorded and a non-2xx makes Stripe retry. Stored: customer/subscription ids, plan key, status,
   cancel flag, period end, sync time. Never stored: payloads, card or payment details, emails, invoices.
+  **Scheduled cancellation:** `cancel_at_period_end`, or `cancel_at` on or before the current period end (how flexible
+  billing mode records a portal cancellation; `cancel_at_period_end` stays false). The stored period end is then
+  `cancel_at`. A `cancel_at` after this period renews first, so it is shown as renewing until its final period starts.
+  Removing or moving the date is picked up by the next sync. Paid coverage and grace are unchanged.
 - **Outages**: Stripe down → checkout/portal fail honestly, webhooks retried by Stripe, access unchanged (the last
   verified state stands until its own period end). Database down → gated writes fail (never granted).
 

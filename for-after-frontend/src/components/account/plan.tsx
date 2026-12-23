@@ -298,10 +298,10 @@ function Current({ b }: { b: BillingStatus }) {
         {b.subscription?.currentPeriodEnd && PAID.includes(b.state) && (
           <div className="grid gap-0.5">
             <dt className="text-sm text-foreground-muted">
-              {b.subscription.cancelAtPeriodEnd
-                ? "Access ends"
-                : b.state === "payment_issue"
-                  ? "Paid until"
+              {b.state === "payment_issue"
+                ? "Paid until"
+                : b.subscription.cancelAtPeriodEnd
+                  ? "Access ends"
                   : "Renews"}
             </dt>
             <dd className="text-[15px]">

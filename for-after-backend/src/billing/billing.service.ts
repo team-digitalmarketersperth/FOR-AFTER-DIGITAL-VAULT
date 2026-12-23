@@ -912,13 +912,17 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   private snapshot(sub: Stripe.Subscription) {
     const items = sub.items?.data ?? [];
     const periodEnds = items.map((i) => i.current_period_end).filter((n): n is number => typeof n === 'number');
+    const periodEnd = periodEnds.length ? Math.max(...periodEnds) : null;
+    // Flexible billing mode records a portal cancellation as cancel_at only. One due in this period ends it on that date;
+    // a later one renews first, so it is not "ending" yet (Stripe shortens the final period to cancel_at when it starts).
+    const endsAt = periodEnd && sub.cancel_at && sub.cancel_at <= periodEnd ? sub.cancel_at : null;
     return {
       id: sub.id,
       created: sub.created ?? 0,
       price: this.prices.resolve(items),
       status: sub.status as string,
-      cancelAtPeriodEnd: sub.cancel_at_period_end,
-      currentPeriodEnd: periodEnds.length ? new Date(Math.max(...periodEnds) * 1000) : null,
+      cancelAtPeriodEnd: sub.cancel_at_period_end || endsAt !== null,
+      currentPeriodEnd: periodEnd ? new Date((endsAt ?? periodEnd) * 1000) : null,
       graceEndsAt: null as Date | null,
     };
   }

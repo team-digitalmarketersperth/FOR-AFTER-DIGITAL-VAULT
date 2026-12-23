@@ -375,6 +375,42 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     await agents.ben.post(api('/billing/portal')).expect(404);
   });
 
+  // Task 21: flexible billing mode records a Customer Portal cancellation as cancel_at, with cancel_at_period_end false.
+  it('cancel_at alone schedules a cancellation: shown, moved, removed; a later date still renews; grace is unchanged', async () => {
+    const acct = await prisma.billingAccount.findUniqueOrThrow({ where: { userId: ids.ana } });
+    const nowS = Math.floor(Date.now() / 1000);
+    const DAY_S = 86_400;
+    const end = nowS + 30 * DAY_S;
+    const iso = (s: number) => new Date(s * 1000).toISOString();
+    const sync = async (cancelAt: number | null, over: object = {}) => {
+      fakeSub('sub_ana1', acct.stripeCustomerId, 'active', new Date(end * 1000));
+      subs.set('sub_ana1', { ...subs.get('sub_ana1')!, cancel_at: cancelAt, ...over } as Stripe.Subscription);
+      await send(event('customer.subscription.updated', { id: 'sub_ana1', customer: acct.stripeCustomerId })).expect(200);
+      return status(agents.ana);
+    };
+    const scheduled = (at: number) => ({ state: 'cancellation_scheduled', hasAccess: true, subscription: { cancelAtPeriodEnd: true, currentPeriodEnd: iso(at) } });
+    const renewing = { state: 'paid_active', hasAccess: true, subscription: { cancelAtPeriodEnd: false, currentPeriodEnd: iso(end) } };
+    expect(await sync(end)).toMatchObject(scheduled(end)); // the portal's end-of-period cancellation
+    expect(await sync(null)).toMatchObject(renewing); // the customer changed their mind
+    expect(await sync(nowS + 10 * DAY_S)).toMatchObject(scheduled(nowS + 10 * DAY_S)); // earlier than the period end
+    expect(await sync(nowS + 20 * DAY_S)).toMatchObject(scheduled(nowS + 20 * DAY_S)); // rescheduled
+    // Beyond this period: it renews first, so nothing ends at this date and no unpaid time is granted.
+    expect(await sync(end + 45 * DAY_S)).toMatchObject(renewing);
+    // The date has passed and the deletion event is late: no access past it.
+    expect(await sync(nowS - 60)).toMatchObject({ state: 'access_ended', hasAccess: false });
+    // Unpaid renewal: coverage and the 7-day grace still come from the paid invoice, not from cancel_at.
+    const covered = nowS - 3600;
+    fake.paidInvoices.mockReset(); // drops a one-time answer an earlier test queued and never used; the default stays
+    const paid = { status: 'paid', lines: { data: [{ parent: { type: 'subscription_item_details', subscription_item_details: { proration: false } }, period: { end: covered } }] } };
+    const inGrace = { state: 'payment_issue', hasAccess: true, subscription: { currentPeriodEnd: iso(covered), graceEndsAt: iso(covered + 7 * DAY_S) } };
+    for (const over of [{ status: 'past_due' }, { status: 'canceled', cancellation_details: { reason: 'payment_failed' } }]) {
+      fake.paidInvoices.mockResolvedValueOnce([paid as unknown as Stripe.Invoice]);
+      expect(await sync(end, over)).toMatchObject(inGrace);
+    }
+    // Cancelled at once by request: access ends now, whatever cancel_at still says.
+    expect(await sync(end, { status: 'canceled', cancellation_details: { reason: 'cancellation_requested' } })).toMatchObject({ state: 'access_ended', hasAccess: false });
+  });
+
   it('admin: billing is SUPER_ADMIN only; filters map to the same states; Users shows the summary to SUPER_ADMIN only', async () => {
     await agents.admin.get(api('/admin/billing/accounts')).expect(403);
     await agents.ana.get(api('/admin/billing/accounts')).expect(401);
