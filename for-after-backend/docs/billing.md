@@ -26,19 +26,19 @@ a redirect away from their own content: see the reading and deleting rule below)
 
 **Still open (needed before launch):** prices and currency (configured in Stripe, not in code); whether both monthly and
 annual plans are offered; paid plan feature or storage differences (every paid state keeps the single
-`STORAGE_LIMIT_BYTES`; the trial's own restrictions are §8); subscription after death (`PROJECT_OVERVIEW.md` §40, "must be finalised before production");
+`STORAGE_LIMIT_BYTES`; the trial's own restrictions are §8); subscription after death is decided (§7);
 content retention after access ends; Stripe dunning settings; billing visibility for ordinary ADMINs; tax and invoicing.
 
 ## 2. Configuration (names only; set values in the host's secret store)
 
 | Name | Meaning |
 |---|---|
-| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no trial, no checkout, no webhooks (503), nothing restricted |
+| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no trial, no checkout, nothing restricted. Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
 | `BILLING_ENFORCE_FROM` | ISO instant, **required** when enabled; only accounts created at/after it are subject to billing |
 | `STRIPE_SECRET_KEY` | `sk_test_…` (test) or `sk_live_…` (live); its mode must match every event |
 | `STRIPE_WEBHOOK_SECRET` | the endpoint's signing secret (`whsec_…`) |
 | `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL` | Stripe price ids; a plan is offered only when its price is set |
-| `BILLING_AFTER_DEATH_POLICY_APPROVED` | `true` only once §7 is decided and built. With `BILLING_ENABLED=true` and a live key the API **refuses to start** without it; test mode and billing off are unaffected |
+| `BILLING_AFTER_DEATH_POLICY_APPROVED` | `true` only once §7 is deployed and the owner approves. With `BILLING_ENABLED=true` and a live key the API **refuses to start** without it; test mode and billing off are unaffected |
 | `FRONTEND_URL` (existing) | the first origin builds the fixed return URLs `/settings/plan?checkout=success|cancelled` |
 
 ## 3. Access states (`src/billing/billing-access.ts`, one definition everywhere)
@@ -55,7 +55,7 @@ media and schedule), memory vault, My Story, My Wishes (prompts, disclaimer, son
 assistant, `users/me/drafts`. The decision reads the matched route's metadata, not the URL (Express routes
 case-insensitively). Never gated: reads, `DELETE`, `/auth`, `/users/me` (profile, password, email, storage view), `/billing`,
 `/support`, `/death-verification/me/confirm-alive`, every Recipient/Trusted Contact/admin route, and the worker (message
-release, death-triggered activation, notifications). A database error during the check fails the request (never
+release, notifications). A database error during the check fails the request (never
 grants access).
 
 **Frontend (UX only):** without access every page stays open under a compact notice (viewing, download, delete; Step 6
@@ -128,31 +128,46 @@ by the enforcement rule), all in one REPEATABLE READ snapshot with the page; rea
 viewers (same function). Read-only: no refunds, charges, extensions, complimentary access, price or key editing, no
 portal or invoice links.
 
-## 7. Open decision: subscriptions after a verified death, and during suspension
+## 7. After a verified death (decided 2026-12-23; built, not released)
 
-**Today nothing touches Stripe when an account changes status.** `DeathVerificationService` sets `User.status = PASSED` when
-an admin verifies a death (VERIFIED is final, never reopened), and suspension is reversible; neither calls billing. A
-subscription therefore keeps renewing and charging the card until Stripe's own dunning ends it. Refund, proration and
-notice rules are not defined anywhere (`PROJECT_OVERVIEW.md` §40: "must be finalised before production").
+**Decision (product owner, 2026-12-23):**
+1. An unverified report changes nothing: no billing change, no delivery change.
+2. When an authorised admin verifies the death, every message occurrence not yet released is stopped for good
+   ([death-verification.md §6](death-verification.md#6-what-a-verified-death-stops)), and the subscription is set to end at the close of
+   its current paid period. It does not renew.
+3. Nothing is deleted and nothing already released is revoked.
+4. No automatic refund and no immediate cancellation. Suspension is unchanged: it does not touch billing.
 
-**The owner must decide:**
-1. Verified death: cancel at once, cancel at period end, or keep billing until someone asks? Is any charge after the verified
-   date of death refunded (`verifiedDeathAt` can predate the verification by weeks), and to whom is that communicated?
-2. Suspension (an account-security state, may be lifted): keep billing, pause collection, or nothing? It need not match 1.
-3. An open, unverified report: normally nothing should change, because the person may be alive.
+**Checkout notice.** The plan page shows the approved notice with an unticked box above the plans; no plan can be bought until
+it is ticked. `POST /billing/checkout` requires `afterDeathPolicyVersion` equal to `AFTER_DEATH_POLICY_VERSION` (400 otherwise) and
+the purchase attempt stores the version and time (`CheckoutAttempt.afterDeathPolicyVersion`, `afterDeathPolicyAcceptedAt`). When the
+wording changes, change the version in `billing-access.ts` and in the frontend's `src/lib/after-death-policy.ts` together, and
+release both together.
 
-**Technical options once decided (not built):**
-- A. Cancel at period end on VERIFIED: no refund logic; at most one further charge is avoided, none is reversed.
-- B. Cancel immediately on VERIFIED: stops renewals now; a refund rule is still a separate decision.
-- C. Manual: list PASSED accounts with a live subscription on the admin billing page; an operator acts in Stripe.
+**How the cancellation runs** (`after-death-cancellation.service.ts`, API process):
+- The verification transaction writes one `AfterDeathCancellation` row, so the request exists exactly when the verification
+  does. Stripe is never called there, and no Stripe failure can undo a verification.
+- A timer (`BILLING_CHECKOUT_RECONCILE_INTERVAL_SECONDS`) works through the open requests whenever Stripe is configured, **also with
+  `BILLING_ENABLED` off**. Each run closes any open Checkout, sets every subscription that would renew to
+  `cancel_at_period_end`, reads Stripe again, and confirms only when nothing there would renew
+  (`confirmedAt`, `endsAt`, audit `AFTER_DEATH_CANCELLATION_CONFIRMED`).
+- An earlier cancellation date is kept. The call carries no idempotency key: repeating it changes nothing, and a replayed
+  Stripe answer could hide that the cancellation was undone since.
+- While a Checkout or a first payment may still complete, the request stays open and is looked at every 5 minutes.
+- A failure is retried after 2, 4, 8 … at most 60 minutes. From the fifth failure `OPS_ALERT_EMAIL` gets at most one email a
+  day per account, and Admin → Billing shows it.
+- A webhook showing a subscription that would renew (a late Checkout, or a cancellation undone in Stripe) reopens the request.
+- The Stripe restricted key needs **Subscriptions: Write** for this.
 
-**Any automatic action must be durable and must not make the verification transaction depend on Stripe:** a row written in
-the same transaction as the status change (an outbox, or the existing queue's reconciler pattern), processed by the worker
-with a Stripe idempotency key per case (`after-death-<caseId>`), retried with backoff, dead-lettered through the existing
-mechanism, and audited; the resulting webhook then syncs through the normal path above.
+**Not handled; needs an owner decision:**
+- *A renewal invoice already unpaid* (`past_due`, `unpaid`): ending at period end stops later renewals, but Stripe may keep retrying
+  that open invoice. Stopping that means voiding or writing it off, or cancelling at once, and neither is approved.
 
-**Prerequisite in code:** with `BILLING_ENABLED=true` and a live key the API refuses to start until
-`BILLING_AFTER_DEATH_POLICY_APPROVED=true`. Test-mode environments and billing-off environments are unaffected.
+**Known limits:** a renewal charged before the verification is kept, so an annual plan can run up to a further year; Stripe refuses
+the change on a subscription controlled by a subscription schedule (this app creates none), which ends in the alert above.
+
+**Release gate.** With `BILLING_ENABLED=true` and a live key the API refuses to start until
+`BILLING_AFTER_DEATH_POLICY_APPROVED=true`. Set it only after this is deployed and the owner approves; building it does not set it.
 
 ## 8. Trial restrictions (revised policy, built in steps)
 

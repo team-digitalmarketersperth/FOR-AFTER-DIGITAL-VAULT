@@ -1,7 +1,7 @@
-import { IsIn, IsISO8601, IsOptional, IsUUID, Matches } from 'class-validator';
+import { Equals, IsIn, IsISO8601, IsOptional, IsUUID, Matches } from 'class-validator';
 import { PageQueryDto } from '../admin/dto/admin.dto.js';
 import { PaidTier } from '../generated/prisma/client.js';
-import { ADMIN_BILLING_FILTERS, type AdminBillingFilter } from './billing-access.js';
+import { ADMIN_BILLING_FILTERS, AFTER_DEATH_POLICY_VERSION, type AdminBillingFilter } from './billing-access.js';
 
 /**
  * Updated Plans Step 6: a tier and an interval only; the server picks the price. Never a price id, amount, currency or
@@ -13,6 +13,12 @@ export class CheckoutDto {
 
   @IsIn(['monthly', 'annual'], { message: 'interval must be one of: monthly, annual' })
   interval: 'monthly' | 'annual';
+
+  /** The version of the after-death notice the Customer ticked. A page showing an older notice is refused. */
+  @Equals(AFTER_DEATH_POLICY_VERSION, {
+    message: 'Please read and accept the after-death cancellation and scheduled messages notice. If you already have, refresh this page.',
+  })
+  afterDeathPolicyVersion: string;
 }
 
 export class BillingAdminQueryDto extends PageQueryDto {

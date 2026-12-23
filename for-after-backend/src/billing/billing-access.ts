@@ -1,5 +1,22 @@
 import { ConflictException, SetMetadata } from '@nestjs/common';
+import type Stripe from 'stripe';
 import { MediaKind, PaidTier, Prisma } from '../generated/prisma/client.js';
+
+/**
+ * The after-death notice shown before Checkout (frontend: src/lib/after-death-policy.ts holds the text). Change both when
+ * the wording changes: a purchase needs the current version, and each attempt records the one accepted.
+ */
+export const AFTER_DEATH_POLICY_VERSION = '2026-12-23';
+
+/** When a subscription ends, from Stripe's own fields (seconds). `ending` = it will not renew. */
+export const subscriptionEnd = (sub: Stripe.Subscription) => {
+  const periodEnds = (sub.items?.data ?? []).map((i) => i.current_period_end).filter((n): n is number => typeof n === 'number');
+  const periodEnd = periodEnds.length ? Math.max(...periodEnds) : null;
+  // Flexible billing mode records a portal cancellation as cancel_at only. One due in this period ends it on that date;
+  // a later one renews first, so it is not "ending" yet (Stripe shortens the final period to cancel_at when it starts).
+  const endsAt = periodEnd && sub.cancel_at && sub.cancel_at <= periodEnd ? sub.cancel_at : null;
+  return { periodEnd, endsAt, ending: sub.cancel_at_period_end || endsAt !== null };
+};
 
 /**
  * The one definition of a Customer's billing/access state (docs/billing.md §3),

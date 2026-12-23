@@ -1,6 +1,6 @@
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { MessageReleaseService } from './message-release.service.js';
+import { MessageReleaseService, OWNER_DEATH_VERIFIED } from './message-release.service.js';
 
 // Phase 16: one Recipient's yearly occurrence (BIRTHDAY / ANNIVERSARY /
 // ANNUAL_AFTER_DEATH). Real concurrency is covered by the e2e suite.
@@ -33,9 +33,11 @@ const setup = ({
   assigned = { recipient: { birthday: new Date('1990-03-10') } } as
     object | null,
   email = 'sofia@example.com' as string | null,
+  owner = 'ACTIVE',
 } = {}) => {
   const tx = {
-    $queryRaw: vi.fn().mockResolvedValue(status ? [{ status }] : []),
+    // The Message lock, then the owner's.
+    $queryRaw: vi.fn().mockResolvedValueOnce(status ? [{ status }] : []).mockResolvedValue([{ status: owner }]),
     messageRecipientRelease: {
       findUnique: vi
         .fn()
@@ -152,6 +154,12 @@ describe('MessageReleaseService.releaseOccurrence', () => {
     await service.releaseOccurrence(OCC, NOW);
     expect(tx.recipientMessageAccessGrant.createMany).toHaveBeenCalled();
     expect(tx.releaseNotification.create).not.toHaveBeenCalled();
+  });
+
+  it('owner death verified: a queued yearly occurrence never releases', async () => {
+    const { tx, service } = setup({ owner: 'PASSED' });
+    expect(await service.releaseOccurrence(OCC, NOW)).toEqual({ result: 'stale', reason: OWNER_DEATH_VERIFIED });
+    nothingWritten(tx);
   });
 
   it('already released occurrence (duplicate job) → no writes', async () => {

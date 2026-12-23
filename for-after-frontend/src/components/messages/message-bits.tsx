@@ -36,7 +36,7 @@ export function recipientSummary(recipients: Message['recipients']) {
   return `For ${first} and ${rest.length} others`;
 }
 
-/** Plain-language schedule. Death triggers only ever follow a verified death. */
+/** Plain-language schedule. After-death triggers are never released (backend docs/billing.md §7). */
 export function describeSchedule(s: Schedule) {
   const at = s.localTime ? ` at ${formatLocalTime(s.localTime)}` : '';
   const zone = s.timezone ? ` (${s.timezone.replaceAll('_', ' ')} time)` : '';
@@ -58,10 +58,8 @@ export function describeSchedule(s: Schedule) {
         ? `${s.eventLabel ?? 'Your occasion'}: ${formatCalendarDate(s.eventDate.slice(0, 10))}${at}${zone}`
         : (s.eventLabel ?? 'On an occasion you chose');
     case 'ON_DEATH':
-      return 'After your death has been verified by the For After team';
     case 'AFTER_DEATH':
-      return `${s.afterDeathDays} ${s.afterDeathDays === 1 ? 'day' : 'days'} after the verified date of death`;
     case 'ANNUAL_AFTER_DEATH':
-      return `Every year on the anniversary of the verified date of death${at}${zone}`;
+      return 'After-passing delivery is no longer available, so this won’t be shared. Choose another time.';
   }
 }

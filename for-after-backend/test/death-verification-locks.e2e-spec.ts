@@ -25,7 +25,7 @@ describe('Death verification lock order (PROD-002, e2e)', () => {
   const run = Date.now();
   const emails: string[] = [];
   let admin: { type: AuditActorType; userId: string };
-  const queue = { afterReport: vi.fn(async () => undefined), afterVerify: vi.fn(async () => undefined) };
+  const queue = { afterReport: vi.fn(async () => undefined) };
   const dto = { verifiedDeathAt: new Date(Date.now() - 86_400_000).toISOString(), confirmVerification: true } as never;
 
   // ─── barrier ──────────────────────────────────────────────────────────────
@@ -125,6 +125,8 @@ describe('Death verification lock order (PROD-002, e2e)', () => {
     });
     return { ownerId: owner.id, caseId: kase.id, b: b as Reporter };
   };
+  /** The after-death cancellation request, written with the verification (never without it). */
+  const cancellations = (userId: string) => prisma.afterDeathCancellation.count({ where: { userId } });
   const state = async (caseId: string, ownerId: string) => {
     const kase = await prisma.deathVerificationCase.findUniqueOrThrow({
       where: { id: caseId },
@@ -158,7 +160,6 @@ describe('Death verification lock order (PROD-002, e2e)', () => {
 
   beforeEach(() => {
     queue.afterReport.mockClear();
-    queue.afterVerify.mockClear();
   });
 
   afterAll(async () => {
@@ -187,7 +188,7 @@ describe('Death verification lock order (PROD-002, e2e)', () => {
       decisions: ['ADMIN_VERIFIED'],
       cases: 1,
     });
-    expect(queue.afterVerify).toHaveBeenCalledOnce();
+    expect(await cancellations(f.ownerId)).toBe(1);
     expect(queue.afterReport).not.toHaveBeenCalled();
   });
 
@@ -209,7 +210,7 @@ describe('Death verification lock order (PROD-002, e2e)', () => {
       decisions: ['ADMIN_VERIFIED'],
       cases: 1,
     });
-    expect(queue.afterVerify).toHaveBeenCalledOnce();
+    expect(await cancellations(f.ownerId)).toBe(1);
     expect(queue.afterReport).not.toHaveBeenCalled(); // not a PENDING_VERIFICATION case
   });
 
@@ -238,7 +239,7 @@ describe('Death verification lock order (PROD-002, e2e)', () => {
       decisions: [event],
       cases: 1,
     });
-    expect(queue.afterVerify).not.toHaveBeenCalled();
+    expect(await cancellations(f.ownerId)).toBe(0);
   });
 
   it.each(['confirmAlive', 'reject'] as const)(
@@ -268,7 +269,7 @@ describe('Death verification lock order (PROD-002, e2e)', () => {
         decisions: ['ADMIN_VERIFIED'],
         cases: 1,
       });
-      expect(queue.afterVerify).toHaveBeenCalledOnce();
+      expect(await cancellations(f.ownerId)).toBe(1);
     },
   );
 });

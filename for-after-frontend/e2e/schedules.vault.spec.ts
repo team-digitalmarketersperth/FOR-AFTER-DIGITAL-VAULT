@@ -3,7 +3,7 @@ import { API } from './helpers';
 
 // Phase 16 schedule picker against the real local API, PostgreSQL, Redis and
 // BullMQ: NOW releases through the worker; BIRTHDAY, ANNIVERSARY,
-// CUSTOM_EVENT and ANNUAL_AFTER_DEATH are scheduled and described. Recipients
+// and CUSTOM_EVENT are scheduled and described. Recipients
 // have no email, so no release email is ever sent. Waiting for real dates is
 // covered by the backend e2e suite (test clock), not here.
 test.use({ storageState: 'e2e/.auth/a.json' });
@@ -105,13 +105,9 @@ test('CUSTOM_EVENT: named one-time occasion in its own zone', async ({ page }) =
   expect(schedule).toMatchObject({ triggerType: 'CUSTOM_EVENT', scheduledFor: '2031-06-01T09:30:00.000Z' });
 });
 
-test('ANNUAL_AFTER_DEATH: explains verification; nothing is released by scheduling', async ({ page }) => {
-  const id = await draftFor(page, [{ firstName: 'Ivy' }]);
-  await page.getByRole('radio', { name: /Every year after my passing/ }).check();
-  await expect(page.getByText(/Nothing is shared until your passing has been formally verified/)).toBeVisible();
-  await expect(page.getByText(/A report from a trusted contact is never enough on its own/)).toBeVisible();
-  await scheduled(page);
-  await expect(page.getByText(/Every year on the anniversary of the verified date of death/)).toBeVisible();
-  const schedule = await (await page.request.get(`${API}/messages/${id}/schedule`)).json();
-  expect(schedule).toMatchObject({ triggerType: 'ANNUAL_AFTER_DEATH', releasedRecipientCount: 0 });
+test('after-passing timing is not offered; the form says what a verified death stops', async ({ page }) => {
+  await draftFor(page, [{ firstName: 'Ivy' }]);
+  await expect(page.getByRole('radio', { name: /Right away/ })).toBeVisible();
+  await expect(page.getByRole('radio', { name: /passing/ })).toHaveCount(0);
+  await expect(page.getByText(/If For After verifies your death, messages that haven’t been released by then won’t be released/)).toBeVisible();
 });

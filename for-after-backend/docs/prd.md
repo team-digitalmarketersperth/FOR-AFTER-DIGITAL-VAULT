@@ -103,9 +103,9 @@ Enable everyday people to build their personal legacy vault in under 15 minutes,
    * `BIRTHDAY` ➔ Annual recurring release on recipient's birthday.
    * `ANNIVERSARY` ➔ Annual recurring release on wedding/milestone date.
    * `CUSTOM_EVENT` ➔ Custom life milestone date.
-   * `ON_DEATH` ➔ Released immediately once death is formally verified.
-   * `AFTER_DEATH` ➔ Released relative time after death (e.g. +6 months, +1 year).
-   * `ANNUAL_AFTER_DEATH` ➔ Recurring annually on death anniversary.
+   * `ON_DEATH` ➔ No longer released (after-death policy 2026-12-23, `death-verification.md` §6).
+   * `AFTER_DEATH` ➔ No longer released (same policy).
+   * `ANNUAL_AFTER_DEATH` ➔ No longer released (same policy).
 
 5. **Guided Life Story & Memoir Engine:**
    * Thoughtful question prompts across **Childhood, Family, Career, Values, and Hard-Earned Lessons** so everyone can leave a meaningful memoir.

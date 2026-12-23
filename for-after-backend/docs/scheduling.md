@@ -8,6 +8,10 @@
 | **Not built** | SMS delivery |
 | **Related** | [Message release](message-release.md) · [Death verification](death-verification.md) · [Message composition](message-composition.md) |
 
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
+> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
+> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
+
 ## 🧭 Contents
 
 1. [Overview](#1-overview)
@@ -111,6 +115,10 @@ This is enforced as a `UNIQUE` constraint on the `deliveries` table in PostgreSQ
 - The reconciliation worker calculates the next UTC occurrence dynamically based on the local time.
 
 ## 9. Death-Triggered Scheduling
+
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
+> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
+> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
 
 *As built (Step 15).* A death report (Step 14) changes nothing. Only an **admin-verified** `DeathVerificationCase`
 activates death triggers. Full workflow: [death-verification.md](death-verification.md).

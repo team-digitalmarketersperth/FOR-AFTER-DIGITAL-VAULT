@@ -57,26 +57,14 @@ describe('Preview how it will be shared (Messages page)', () => {
     expect(await screen.findByRole('heading', { level: 3, name: 'For your wedding day' })).toBeInTheDocument();
     expect(await screen.findByText('Sam Lee')).toBeInTheDocument();
     expect(screen.getByText(/Scheduled · 12 June? 2030/)).toBeInTheDocument();
-    // One option per message (the birthday's two dates are one message).
+    // One option per message (the birthday's two dates are one message); after-death ones are never shared, so never previewed.
     const select = screen.getByLabelText('Message to preview');
-    expect(within(select).getAllByRole('option').map((o) => o.getAttribute('value'))).toEqual(['m-bday', 'm1', 'm-after']);
+    expect(within(select).getAllByRole('option').map((o) => o.getAttribute('value'))).toEqual(['m-bday', 'm1']);
     expect(select).toHaveValue('m1');
     expect(screen.getByText('A private preview only visible to you.')).toBeInTheDocument();
     // Processing media is explained, not shown.
     expect(await screen.findByText(/1 file is still uploading or being checked/)).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent('SECRET NOTE');
-  });
-
-  it('after-death messages show the rule, never a date', async () => {
-    routes({
-      'GET /messages/m-after': json(200, { ...message, id: 'm-after', title: 'When I’m gone', contentType: 'TEXT', recipients: [] }),
-      'GET /messages/m-after/media': json(200, []),
-    });
-    renderWithClient(<SharePreview />);
-    await userEvent.selectOptions(await screen.findByLabelText('Message to preview'), 'm-after');
-    expect(await screen.findByRole('heading', { level: 3, name: 'When I’m gone' })).toBeInTheDocument();
-    expect(screen.getAllByText('30 days after my passing').length).toBeGreaterThan(0);
-    expect(screen.queryByText(/Scheduled ·/)).not.toBeInTheDocument();
   });
 
   it('opens the message and Story previews read-only: real content, no private note, nothing sent; no Reel', async () => {

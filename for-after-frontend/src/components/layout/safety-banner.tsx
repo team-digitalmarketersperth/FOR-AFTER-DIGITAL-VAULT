@@ -32,8 +32,7 @@ export function SafetyBanner() {
           </h2>
           <p className="max-w-2xl text-[15px] leading-relaxed text-foreground-secondary">
             One of your trusted contacts has told us you may have passed away. If you&apos;re reading this, please let
-            us know. Your account stays open while the report is checked, and messages set for after your passing are
-            only released if the For After team verifies it.
+            us know. Your account stays open and your scheduled messages carry on while the report is checked.
           </p>
           {s.safeguardEndsAt && (
             <p className="text-[15px] font-medium">

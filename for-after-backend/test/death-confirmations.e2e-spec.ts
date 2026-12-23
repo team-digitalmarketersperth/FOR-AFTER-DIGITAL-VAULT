@@ -245,7 +245,7 @@ describe('Death verification confirmations (e2e)', () => {
     });
     await verify(kase.id).expect(200);
     expect((await prisma.user.findUniqueOrThrow({ where: { email: users.abe } })).status).toBe('PASSED');
-    await until(async () => (await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })) === 1);
+    expect(await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })).toBe(0); // nothing starts releasing
   });
 
   describe('B: two contacts → 2 required', () => {
@@ -314,13 +314,12 @@ describe('Death verification confirmations (e2e)', () => {
       expect(await prisma.deathVerificationEvidence.count({ where: { deathVerificationCaseId: caseId, status: 'READY' } })).toBe(1);
     });
 
-    it('only the explicit admin verify then verifies, PASSES and activates as before', async () => {
+    it('only the explicit admin verify then verifies and PASSES; it starts no release', async () => {
       await verify(caseId).expect(200);
       expect((await prisma.user.findUniqueOrThrow({ where: { email: users.bea } })).status).toBe('PASSED');
-      await until(async () => (await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })) === 1);
-      // Replayed verify: 409, still one activation.
+      // Replayed verify: 409, still nothing activated.
       await verify(caseId).expect(409);
-      expect(await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })).toBe(1);
+      expect(await prisma.deathTriggeredMessageActivation.count({ where: { messageId } })).toBe(0);
     });
   });
 

@@ -29,7 +29,7 @@ const schedule = (triggerType: string, scheduledFor: Date | null = null, afterDe
 });
 const assess = (over: Record<string, unknown>) =>
   assessRelease(
-    { status: 'SCHEDULED', schedule: null, deathActivation: null, pastDueOccurrences: 0, ...over } as Parameters<
+    { status: 'SCHEDULED', owner: { status: 'ACTIVE' }, schedule: null, deathActivation: null, pastDueOccurrences: 0, ...over } as Parameters<
       typeof assessRelease
     >[0],
     NOW,
@@ -76,13 +76,21 @@ describe('assessRelease (current assessment, evaluated at a stated time)', () =>
     ).toBe('recurring');
   });
 
+  it('a verified death stops whatever was not released: never past due or scheduled', () => {
+    const owner = { status: 'PASSED' };
+    for (const s of [schedule('FIXED_DATE', PAST), schedule('FIXED_DATE', FUTURE), schedule('BIRTHDAY'), schedule('ON_DEATH')]) {
+      expect(assess({ owner, schedule: s, pastDueOccurrences: 1 })).toBe('stopped_death_verified');
+    }
+    expect(assess({ owner, status: 'RELEASED', schedule: schedule('FIXED_DATE', PAST) })).toBe('released');
+  });
+
   it('a scheduled message without a schedule row is reported as such', () => {
     expect(assess({})).toBe('no_schedule');
   });
 
   it('pastDueWhere is the reconciler’s due rule at now, live SCHEDULED messages only', () => {
     const w = pastDueWhere(NOW);
-    expect(w).toMatchObject({ status: 'SCHEDULED', deletedAt: null });
+    expect(w).toMatchObject({ status: 'SCHEDULED', deletedAt: null, owner: { status: { not: 'PASSED' } } });
     expect(JSON.stringify(w)).toContain(NOW.toISOString());
     expect(JSON.stringify(w)).toContain('"VERIFIED"');
   });
@@ -120,6 +128,7 @@ function fakePrisma(tables: Record<string, Record<string, (...a: never[]) => unk
 const row = (over: Record<string, unknown> = {}) => ({
   id: ID,
   ownerUserId: OWNER,
+  owner: { status: 'ACTIVE' },
   status: 'SCHEDULED',
   updatedAt: PAST,
   schedule: schedule('ON_DEATH'),
@@ -231,6 +240,7 @@ describe('AdminReleasesService.detail', () => {
   const detailRow = {
     id: ID,
     ownerUserId: OWNER,
+    owner: { status: 'ACTIVE' },
     status: 'RELEASED',
     schedule: { ...schedule('FIXED_DATE', PAST), updatedAt: new Date('2026-10-02T00:00:00Z') },
     release: { id: 'r1', triggerType: 'FIXED_DATE', scheduledFor: PAST, releasedAt: new Date('2026-10-01T00:00:05Z'), _count: { accessGrants: 2 } },

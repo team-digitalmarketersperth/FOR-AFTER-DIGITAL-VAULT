@@ -2,7 +2,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import {
   createAccessGrants,
-  MessageReleaseService,
+  MessageReleaseService, OWNER_DEATH_VERIFIED,
   senderDisplayName,
 } from './message-release.service.js';
 
@@ -36,9 +36,10 @@ const message = (over: object = {}) => ({
 });
 
 // `status` = what the FOR UPDATE row lock returns (null = no live row).
-const setup = (status: string | null = 'SCHEDULED', row = message()) => {
+const setup = (status: string | null = 'SCHEDULED', row = message(), owner = 'ACTIVE') => {
   const tx = {
-    $queryRaw: vi.fn().mockResolvedValue(status ? [{ status }] : []),
+    // The Message lock, then the owner's.
+    $queryRaw: vi.fn().mockResolvedValueOnce(status ? [{ status }] : []).mockResolvedValue([{ status: owner }]),
     message: {
       findUniqueOrThrow: vi.fn().mockResolvedValue(row),
       update: vi.fn().mockResolvedValue({}),
@@ -133,6 +134,13 @@ describe('MessageReleaseService', () => {
     expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       tx.message.findUniqueOrThrow.mock.invocationCallOrder[0],
     );
+  });
+
+  it('owner death verified: a queued, overdue job never releases; the owner row is locked until commit', async () => {
+    const { tx, service } = setup('SCHEDULED', message(), 'PASSED');
+    expect(await service.release(ID, NOW)).toEqual({ result: 'stale', reason: OWNER_DEATH_VERIFIED });
+    expect(tx.$queryRaw.mock.calls[1][0].join('?')).toMatch(/FROM "User"[\s\S]*FOR SHARE/);
+    noWrites(tx);
   });
 
   it('is idempotent: already RELEASED or an existing MessageRelease → no-op', async () => {

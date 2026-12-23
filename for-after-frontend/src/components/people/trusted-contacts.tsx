@@ -63,7 +63,7 @@ function RoleExplainer() {
       <div className="grid gap-2 text-[15px] leading-relaxed text-foreground-secondary">
         <p>
           A trusted contact can let For After know if you pass away. A report is never enough on its own:
-          our team verifies every report before any message <span className="whitespace-nowrap">is released.</span>
+          our team checks every report before anything <span className="whitespace-nowrap">changes.</span>
         </p>
         <p>
           Being a trusted contact does not give them access to your messages, memories or wishes. We&apos;ll send

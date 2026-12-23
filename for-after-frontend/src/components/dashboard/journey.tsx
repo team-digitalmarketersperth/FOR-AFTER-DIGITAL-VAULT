@@ -426,7 +426,7 @@ function RecordVisual() {
 function ScheduleVisual() {
   return (
     <ul className="grid h-full content-center gap-1.5 text-[13px]">
-      {['Specific date', 'Birthday', 'After I’m gone'].map((label, i) => (
+      {['Specific date', 'Birthday', 'Special occasion'].map((label, i) => (
         <li
           key={label}
           className={cn(

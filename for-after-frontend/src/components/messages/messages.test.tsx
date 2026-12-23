@@ -264,41 +264,12 @@ describe('Scheduling a draft', () => {
     expect(api.called('POST', '/messages/m1/schedule')).toHaveLength(0);
   });
 
-  it('sends ON_DEATH with no date and explains that only verification releases', async () => {
-    const api = routeFetch({ ...draft(), 'POST /messages/m1/schedule': json(201, { ...schedule, triggerType: 'ON_DEATH', scheduledFor: null }) });
+  it('after-passing timing is not offered; the form says what a verified death stops', async () => {
+    routeFetch(draft());
     renderWithClient(<MessageDetail id="m1" />);
-    await userEvent.click(await screen.findByRole('radio', { name: /After my passing/ }));
-    expect(screen.queryByLabelText('Date')).not.toBeInTheDocument();
-    expect(screen.getByText(/A report from a trusted contact is never enough on its own/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Schedule message' }));
-    await waitFor(() =>
-      expect(api.called('POST', '/messages/m1/schedule')[0]?.body).toEqual({
-        triggerType: 'ON_DEATH',
-        scheduledFor: null,
-        afterDeathDays: null,
-      }),
-    );
-  });
-
-  it('sends AFTER_DEATH with a whole number of days', async () => {
-    const api = routeFetch({ ...draft(), 'POST /messages/m1/schedule': json(201, { ...schedule, triggerType: 'AFTER_DEATH' }) });
-    renderWithClient(<MessageDetail id="m1" />);
-    await userEvent.click(await screen.findByRole('radio', { name: /Some time after my passing/ }));
-    const days = screen.getByLabelText('How long after?');
-    await userEvent.clear(days);
-    await userEvent.type(days, '1.5');
-    await userEvent.click(screen.getByRole('button', { name: 'Schedule message' }));
-    expect(await screen.findByText(/Enter a whole number of days/)).toBeInTheDocument();
-    await userEvent.clear(days);
-    await userEvent.type(days, '365');
-    await userEvent.click(screen.getByRole('button', { name: 'Schedule message' }));
-    await waitFor(() =>
-      expect(api.called('POST', '/messages/m1/schedule')[0]?.body).toEqual({
-        triggerType: 'AFTER_DEATH',
-        scheduledFor: null,
-        afterDeathDays: 365,
-      }),
-    );
+    expect(await screen.findByRole('radio', { name: /Right away/ })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: /passing/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/If For After verifies your death, messages that haven’t been released by then won’t be released/)).toBeInTheDocument();
   });
 
   it('shows readiness guidance and the backend 409 composition message', async () => {
@@ -308,7 +279,7 @@ describe('Scheduling a draft', () => {
     });
     renderWithClient(<MessageDetail id="m1" />);
     expect(await screen.findByText('Add at least one photo.')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('radio', { name: /After my passing/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /Right away/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Schedule message' }));
     expect(await screen.findByText('PHOTO messages require at least one ready photo.')).toBeInTheDocument();
   });

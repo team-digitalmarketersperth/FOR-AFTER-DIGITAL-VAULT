@@ -18,6 +18,8 @@ export type AccessState =
 export type PlanKey = 'monthly' | 'annual';
 export type PaidTier = 'PREMIUM' | 'COMPLETE';
 export type CheckoutOption = { tier: PaidTier; interval: PlanKey };
+/** afterDeathPolicyVersion: the notice the Customer ticked just before this request. */
+export type CheckoutInput = CheckoutOption & { afterDeathPolicyVersion: string };
 
 export type BillingStatus = {
   /** The launch gate: false = plans and trials are not available at all. */
@@ -83,6 +85,7 @@ export const billingApi = {
   status: (signal?: AbortSignal) => apiRequest<BillingStatus>('/billing', { signal }),
   startTrial: () => apiRequest<BillingStatus>('/billing/trial', { method: 'POST', body: {} }),
   // Step 6: a tier and an interval only; the server chooses the price.
-  checkout: (option: CheckoutOption) => apiRequest<{ url: string }>('/billing/checkout', { method: 'POST', body: { tier: option.tier, interval: option.interval } }),
+  checkout: ({ tier, interval, afterDeathPolicyVersion }: CheckoutInput) =>
+    apiRequest<{ url: string }>('/billing/checkout', { method: 'POST', body: { tier, interval, afterDeathPolicyVersion } }),
   portal: () => apiRequest<{ url: string }>('/billing/portal', { method: 'POST', body: {} }),
 };

@@ -43,7 +43,7 @@ test('dated deliveries in order, per-Recipient birthday, death-triggered ones wi
     await expect(coming.nth(1)).toContainText('Christmas message to Mum');
     await expect(coming.nth(1)).toContainText(`24 Dec ${nextYear}`);
 
-    const conditional = page.getByRole('region', { name: 'When the time comes' }).getByRole('listitem');
+    const conditional = page.getByRole('region', { name: 'Won’t be shared' }).getByRole('listitem');
     await expect(conditional).toHaveCount(2);
     await expect(conditional.nth(0)).toContainText('After my passing');
     await expect(conditional.nth(0)).toContainText('Letter to family to Mum and Sarah');
@@ -54,18 +54,18 @@ test('dated deliveries in order, per-Recipient birthday, death-triggered ones wi
     // The timeline itself carries no content or contact details (the header's
     // own account menu shows the signed-in Customer's email, which is theirs).
     await expect(page.getByText(PRIVATE)).toHaveCount(0);
-    for (const name of ['Coming up', 'When the time comes']) {
+    for (const name of ['Coming up', 'Won’t be shared']) {
       expect(await page.getByRole('region', { name }).innerText()).not.toMatch(/@|example\.com/);
     }
 
     await coming.nth(1).getByRole('link', { name: /View message/ }).click();
     await expect(page).toHaveURL(new RegExp(`/messages/${christmas}$`));
 
-    // Dashboard preview: dated first, the conditional one keeps a place.
+    // Dashboard preview: dated deliveries only.
     await page.goto('/dashboard');
     const preview = page.getByRole('region', { name: 'Coming up' }).getByRole('listitem');
     await expect(preview.nth(0)).toContainText('Birthday message to Sarah');
-    await expect(preview.nth(2)).toContainText('After my passing');
+    await expect(preview).toHaveCount(2);
     await page.getByRole('link', { name: /View delivery timeline/ }).click();
     await expect(page).toHaveURL(/\/messages\/timeline$/);
   } finally {

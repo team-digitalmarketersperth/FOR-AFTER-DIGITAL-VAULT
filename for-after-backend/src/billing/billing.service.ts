@@ -12,7 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type Stripe from 'stripe';
 import { paginate, writeAuditLog, type AuditActor } from '../audit/audit-log.service.js';
-import { AuditActorType, AuditEventType, BillingNoticeKind, CheckoutAttemptStatus, type PaidTier, Prisma, UserRole } from '../generated/prisma/client.js';
+import { AuditActorType, AuditEventType, BillingNoticeKind, CheckoutAttemptStatus, type PaidTier, Prisma, UserRole, UserStatus } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   ACCESS_STATES,
@@ -31,6 +31,7 @@ import {
   PLAN_IN_EFFECT,
   type PlanDefinition,
   planTier,
+  subscriptionEnd,
   subscriptionRank,
   trialEnd,
   type AccessState,
@@ -119,6 +120,7 @@ const billingSelect = {
       reconcileFailingSince: true,
     },
   },
+  afterDeathCancellation: { select: { requestedAt: true, failingSince: true, confirmedAt: true, endsAt: true } },
 } satisfies Prisma.UserSelect;
 type BillingRow = Prisma.UserGetPayload<{ select: typeof billingSelect }>;
 
@@ -139,7 +141,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   readonly policy: BillingPolicy;
   private readonly prices: PriceCatalog;
   private readonly appUrl: string;
-  private readonly reconcileMs: number;
+  readonly reconcileMs: number;
   private timer?: NodeJS.Timeout;
   private ticking?: Promise<unknown>;
   // Webhook syncs for one Stripe customer, one at a time in this process (the tail of each customer's chain).
@@ -441,7 +443,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
    * - before any new session, Stripe's own subscription list is read: a live subscription refuses the purchase even
    *   when its webhook has not arrived yet.
    */
-  async checkout(userId: string, tier: PaidTier, interval: Plan, now = new Date()) {
+  async checkout(userId: string, tier: PaidTier, interval: Plan, afterDeathPolicyVersion: string, now = new Date()) {
     if (!this.policy.enabled || !this.stripe.configured) throw new ServiceUnavailableException(NOT_AVAILABLE);
     const price = this.prices.priceFor(tier, interval);
     if (!price) throw new BadRequestException('This plan isn’t available.');
@@ -473,6 +475,11 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         const open = await this.resolveAttempt(active, account.stripeCustomerId, samePlan, now);
         if (open) {
           if (samePlan && open.url) {
+            // A session opened under an older notice (or none) now carries this acceptance.
+            await this.prisma.checkoutAttempt.updateMany({
+              where: { id: active.id, OR: [{ afterDeathPolicyVersion: null }, { afterDeathPolicyVersion: { not: afterDeathPolicyVersion } }] },
+              data: { afterDeathPolicyVersion, afterDeathPolicyAcceptedAt: now },
+            });
             this.logger.log(`billing_checkout_reused user ${userId} attempt ${active.id}`);
             return { url: open.url };
           }
@@ -484,8 +491,17 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       await this.refuseIfStripeHolds(userId, account);
       let attempt;
       try {
-        attempt = await this.prisma.checkoutAttempt.create({
-          data: { userId, tier, interval, priceId: price, expiresAt: new Date(now.getTime() + CHECKOUT_TTL_MS) },
+        attempt = await this.prisma.$transaction(async (tx) => {
+          // A request already past the session guard when the death was verified: under the lock verification takes, an
+          // attempt is either there for the after-death cancellation to close, or never made.
+          const [owner] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM "User" WHERE id = ${userId}::uuid FOR SHARE`;
+          if (owner?.status === UserStatus.PASSED) throw new ConflictException(NOT_AVAILABLE);
+          return tx.checkoutAttempt.create({
+            data: {
+              userId, tier, interval, priceId: price, expiresAt: new Date(now.getTime() + CHECKOUT_TTL_MS),
+              afterDeathPolicyVersion, afterDeathPolicyAcceptedAt: now,
+            },
+          });
         });
       } catch (err) {
         if (isUniqueViolation(err)) continue; // a concurrent request (any process) took the slot: resolve theirs
@@ -623,7 +639,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
    * expired by Stripe at its 60-minute TTL) and is logged as an error, never counted as closed.
    * shortcut: PENDING attempts are left to their 60-minute TTL; close them too if one is ever seen paid.
    */
-  private async closeOpenAttempt(userId: string) {
+  async closeOpenAttempt(userId: string) {
     const open = await this.prisma.checkoutAttempt.findFirst({ where: { userId, status: CheckoutAttemptStatus.OPEN } });
     if (!open?.stripeSessionId) return;
     await this.expireAttempt(open, open.stripeSessionId).catch((err: unknown) => {
@@ -857,6 +873,11 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         },
       });
       if (!count) throw new SyncConflict(); // rolls back the event id too, so this event is still processed
+      // After-death policy: a subscription that would still renew (a Checkout that completed late, or a cancellation
+      // undone in Stripe) reopens the request. Only accounts with a verified death have this row.
+      if (candidates.some((c) => isLiveSubscription(c.status) && !c.cancelAtPeriodEnd)) {
+        await tx.afterDeathCancellation.updateMany({ where: { userId: account.userId }, data: { confirmedAt: null, nextAttemptAt: now } });
+      }
       // Step 3 billing emails: cancelled for non-payment is recorded when it happens, in this transaction (the account
       // stores no cancellation time, so a later planner could not tell a new cancellation from an old one).
       if (best.status === 'canceled' && best.graceEndsAt && best.currentPeriodEnd && account.subscriptionStatus !== 'canceled') {
@@ -911,17 +932,13 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
 
   private snapshot(sub: Stripe.Subscription) {
     const items = sub.items?.data ?? [];
-    const periodEnds = items.map((i) => i.current_period_end).filter((n): n is number => typeof n === 'number');
-    const periodEnd = periodEnds.length ? Math.max(...periodEnds) : null;
-    // Flexible billing mode records a portal cancellation as cancel_at only. One due in this period ends it on that date;
-    // a later one renews first, so it is not "ending" yet (Stripe shortens the final period to cancel_at when it starts).
-    const endsAt = periodEnd && sub.cancel_at && sub.cancel_at <= periodEnd ? sub.cancel_at : null;
+    const { periodEnd, endsAt, ending } = subscriptionEnd(sub);
     return {
       id: sub.id,
       created: sub.created ?? 0,
       price: this.prices.resolve(items),
       status: sub.status as string,
-      cancelAtPeriodEnd: sub.cancel_at_period_end || endsAt !== null,
+      cancelAtPeriodEnd: ending,
       currentPeriodEnd: periodEnd ? new Date((endsAt ?? periodEnd) * 1000) : null,
       graceEndsAt: null as Date | null,
     };
@@ -961,6 +978,13 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       lastSyncedAt: r.billingAccount?.syncedAt?.toISOString() ?? null,
       // Reconciliation reads have failed since then (Stripe unreadable or a mismatch): stored state may be stale.
       syncFailingSince: r.billingAccount?.reconcileFailingSince?.toISOString() ?? null,
+      // After-death policy: null = no verified death. confirmedAt null = Stripe has not confirmed the end yet.
+      afterDeathCancellation: r.afterDeathCancellation && {
+        requestedAt: r.afterDeathCancellation.requestedAt.toISOString(),
+        confirmedAt: r.afterDeathCancellation.confirmedAt?.toISOString() ?? null,
+        failingSince: r.afterDeathCancellation.failingSince?.toISOString() ?? null,
+        endsAt: r.afterDeathCancellation.endsAt?.toISOString() ?? null,
+      },
     };
   }
 

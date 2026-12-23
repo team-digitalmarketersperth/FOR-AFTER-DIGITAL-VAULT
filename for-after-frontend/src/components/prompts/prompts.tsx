@@ -453,7 +453,7 @@ export const EXTRAS: Record<PromptArea, { add: string; share: string; shareText:
     add: 'Add something personal',
     share: 'Sharing',
     shareText:
-      'Your wish stays private. This creates a separate message for the people you choose, which you can set to be shared after your passing. Trusted Contacts do not receive it.',
+      'Your wish stays private. This creates a separate message for the people you choose, which you can share now or on a date you pick. Trusted Contacts do not receive it.',
     cta: 'Create message for loved ones',
   },
 };

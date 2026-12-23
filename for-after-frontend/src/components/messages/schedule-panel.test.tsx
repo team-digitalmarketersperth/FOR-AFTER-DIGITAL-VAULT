@@ -7,7 +7,7 @@ import { MessageDetail } from './message-detail';
 
 vi.mock('next/navigation', () => ({ useRouter: () => router, usePathname: () => '/messages' }));
 
-// Phase 16: NOW, BIRTHDAY, ANNIVERSARY, CUSTOM_EVENT, ANNUAL_AFTER_DEATH.
+// Phase 16: NOW, BIRTHDAY, ANNIVERSARY, CUSTOM_EVENT. After-death triggers are no longer offered.
 const message = (over: Partial<Message> = {}): Message => ({
   id: 'm1',
   title: 'For your birthday',
@@ -75,12 +75,10 @@ describe('Schedule picker: Phase 16 triggers', () => {
       /On their birthday, every year/,
       /Every year on a date/,
       /On a special occasion/,
-      /^After my passing/,
-      /Some time after my passing/,
-      /Every year after my passing/,
     ]) {
       expect(await screen.findByRole('radio', { name })).toBeInTheDocument();
     }
+    expect(screen.getAllByRole('radio')).toHaveLength(5);
   });
 
   it('NOW sends no date or extra fields', async () => {
@@ -195,23 +193,6 @@ describe('Schedule picker: Phase 16 triggers', () => {
       }),
     );
   });
-
-  it('ANNUAL_AFTER_DEATH explains that only a verified death starts it', async () => {
-    const api = routeFetch(draft());
-    renderWithClient(<MessageDetail id="m1" />);
-    await pick(/Every year after my passing/);
-    expect(screen.getByText(/Nothing is shared until your passing has been formally verified/)).toBeInTheDocument();
-    expect(screen.getByText(/A report from a trusted contact is never enough on its own/)).toBeInTheDocument();
-    await submit();
-    await waitFor(() =>
-      expect(posted(api)).toMatchObject({
-        triggerType: 'ANNUAL_AFTER_DEATH',
-        scheduledFor: null,
-        afterDeathDays: null,
-        localTime: '09:00',
-      }),
-    );
-  });
 });
 
 describe('Scheduled repeating messages', () => {
@@ -220,6 +201,16 @@ describe('Scheduled repeating messages', () => {
     'GET /messages/m1/media': json(200, []),
     'GET /messages/m1/schedule': json(200, s),
     'GET /recipients': json(200, page([person('r1', 'Sofia', '1990-03-10'), person('r2', 'Tom', '2001-07-24')])),
+  });
+
+  it('an existing after-death schedule says it won’t be shared and can be moved to a date', async () => {
+    routeFetch(scheduled(schedule({ triggerType: 'AFTER_DEATH', afterDeathDays: 30 })));
+    renderWithClient(<MessageDetail id="m1" />);
+    expect((await screen.findAllByText(/After-passing delivery is no longer available, so this won’t be shared/)).length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole('button', { name: /change/i }));
+    expect(screen.getByRole('radio', { name: /Some time after my passing/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /On a date you choose/ })).toBeInTheDocument();
+    expect(screen.getAllByRole('radio')).toHaveLength(6);
   });
 
   it('before anyone has received it: still Scheduled, timing can change (prefilled)', async () => {

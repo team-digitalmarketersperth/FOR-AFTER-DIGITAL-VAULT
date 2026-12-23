@@ -19,6 +19,7 @@ const DEFS: Record<'FREE_TRIAL' | 'PREMIUM' | 'COMPLETE', PlanDefinition> = {
   PREMIUM: { storageBytes: 2_000_000_000, recipients: 10, trustedContacts: 2, answeredQuestions: null, memoryVaultEntries: null, contentMedia: ['PHOTO', 'AUDIO'], memoryLinks: true, aiRequests: { successful: 50, per: 'month' }, support: 'standard' },
   COMPLETE: { storageBytes: 5_000_000_000, recipients: 50, trustedContacts: 2, answeredQuestions: null, memoryVaultEntries: null, contentMedia: ['PHOTO', 'AUDIO', 'VIDEO'], memoryLinks: true, aiRequests: { successful: 200, per: 'month' }, support: 'priority' },
 };
+const ACKNOWLEDGE = /^I understand that if an authorised For After administrator verifies my death/;
 const people = (r: number, rl: number | null, rs: 'trial' | 'plan' | null, c = 0, cl = 2, cs: 'trial' | 'maximum' = 'maximum') => ({
   recipients: { used: r, limit: rl, limitSource: rs },
   trustedContacts: { used: c, limit: cl, limitSource: cs },
@@ -233,7 +234,7 @@ describe('Plan page: summary (Updated Plans Step 7)', () => {
 });
 
 describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
-  it('expired trial: interval by keyboard, checkout sends only { tier, interval }; unpriced Premium is unavailable; no price is invented', async () => {
+  it('expired trial: interval by keyboard, checkout sends only the plan and the accepted notice version; unpriced Premium is unavailable; no price is invented', async () => {
     const assign = vi.fn();
     vi.stubGlobal('location', { ...window.location, assign });
     const { called } = routes(status({ state: 'trial_expired', trialEligible: false, trial: { startedAt: T, endsAt: END } }), {
@@ -262,10 +263,22 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     await userEvent.keyboard('{ArrowRight}');
     expect(within(complete).getByRole('radio', { name: 'Annual' })).toBeChecked();
     expect(within(complete).getByText(/billed annually/)).toBeInTheDocument();
+    // The approved after-death notice, word for word, and an unticked box: nothing can be bought until it is ticked.
+    const notice2 = screen.getByRole('region', { name: 'After-death cancellation and scheduled messages' });
+    expect(notice2).toHaveTextContent('If an authorised For After administrator verifies your death, your subscription will be scheduled to end at the close of your current paid billing period and will not renew.');
+    expect(notice2).toHaveTextContent('Any scheduled messages that have not already been released will not be released after verification, even during the remaining paid period.');
+    const buy = within(complete).getByRole('button', { name: 'Continue to secure checkout' });
+    const accept = within(notice2).getByRole('checkbox', { name: ACKNOWLEDGE });
+    expect(accept).not.toBeChecked();
+    expect(buy).toBeDisabled();
+    await userEvent.click(accept);
+    await userEvent.click(accept);
+    expect(buy).toBeDisabled(); // unticking takes it back
+    await userEvent.click(accept);
     await userEvent.click(within(complete).getByRole('button', { name: 'Continue to secure checkout' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://checkout.stripe.example/c/test'));
     expect(called('POST', '/billing/checkout')).toHaveLength(1);
-    expect(called('POST', '/billing/checkout')[0]!.body).toEqual({ tier: 'COMPLETE', interval: 'annual' });
+    expect(called('POST', '/billing/checkout')[0]!.body).toEqual({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: '2026-12-23' });
     expect(document.body.textContent).not.toMatch(NEVER);
     expect(screen.queryByText(/\bsave \d|saving|% off|months free/i)).not.toBeInTheDocument(); // no annual-saving claim
     vi.unstubAllGlobals();
@@ -292,6 +305,7 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     });
     renderWithClient(<ChoosePlanPage />);
     const complete = await waitFor(() => card('For After Complete'));
+    await userEvent.click(screen.getByRole('checkbox', { name: ACKNOWLEDGE }));
     await userEvent.click(within(complete).getByRole('button', { name: 'Continue to secure checkout' }));
     expect(await screen.findByText(/You already have a subscription, so there’s nothing to buy here/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continue to secure checkout' })).not.toBeInTheDocument();

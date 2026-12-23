@@ -25,7 +25,7 @@ export type UpcomingDelivery = {
   repeatsAnnually: boolean;
 };
 
-/** Waits for a verified death: no calendar date exists yet, so none is given. */
+/** After-death timing, kept from before the after-death policy: never released (docs/billing.md §7), so no date. */
 export type ConditionalDelivery = {
   key: string;
   messageId: string;

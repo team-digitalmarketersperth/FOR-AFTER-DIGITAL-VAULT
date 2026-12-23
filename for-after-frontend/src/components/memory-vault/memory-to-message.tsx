@@ -116,7 +116,7 @@ const COPY_NOTE = {
     'Copies are made for the message. Editing or deleting the memory later won’t change it, and its category and tags are not shared.',
   story:
     'Copies are made for the message. Editing or deleting your story later won’t change it, and memories linked to your story are not shared.',
-  wish: 'Copies are made for the message. Editing or deleting your wish later won’t change or cancel it. To share it after your passing, choose “After death” timing on the message.',
+  wish: 'Copies are made for the message. Editing or deleting your wish later won’t change or cancel it.',
 };
 
 /** Pick people (the normal checklist), the type and what to copy; then open the new draft. */

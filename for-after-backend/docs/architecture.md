@@ -23,7 +23,7 @@
 ---
 
 ## 1. System Overview
-**For After** is a Digital Legacy / Memory Vault SaaS platform. Users can create vaults filled with video messages, audio, text, photos, memories, and wishes. Recipients receive this content on scheduled dates, milestones, or after a verified death event.
+**For After** is a Digital Legacy / Memory Vault SaaS platform. Users can create vaults filled with video messages, audio, text, photos, memories, and wishes. Recipients receive this content on scheduled dates and milestones; a verified death stops whatever has not been released (`death-verification.md` §6).
 
 ## 2. Architecture Principles & Invariants
 - **PostgreSQL as Source of Truth**: Permanent state lives in PostgreSQL (not Redis). Redis is strictly for ephemeral data (sessions, queues, caching).
@@ -169,15 +169,15 @@ Trusted Contact --POST /trusted-contact/accounts/:id/death-reports--> DeathVerif
 A report alone changes no `User`, Message, schedule, release or access grant. Customer, Recipient and Trusted Contact are
 three separate principals with separate cookies, sessions and guards. Details: `docs/trusted-contact-auth.md`.
 
-### Death verification → death-trigger release (Step 15, implemented)
+### Death verification (Step 15, implemented)
 ```
 Report --> safety notice (DeathNoticeDelivery) --success--> SAFEGUARD_ACTIVE (safeguardEndsAt stored)
                                                 --failure--> stays PENDING_VERIFICATION; death reconciler retries
 death-verification queue: delayed job death-verification-safeguard-<caseId> --at safeguardEndsAt--> READY_FOR_REVIEW
 Customer --POST /death-verification/me/confirm-alive--> CANCELLED (any open status)
 Admin (AdminGuard) --POST /admin/death-verifications/:id/verify {verifiedDeathAt}--> VERIFIED + User PASSED (one transaction)
-  --> DeathTriggeredMessageActivation per ON_DEATH / AFTER_DEATH Message (dueAt)
-  --> message-release queue (Step 12) --> MessageRelease + RecipientMessageAccessGrant (Step 13)
+  --> every message not yet released is stopped (after-death policy, 2026-12-23)
+  --> AfterDeathCancellation row --> API timer --> Stripe: subscription ends with the paid period
 ```
 PostgreSQL holds every timestamp and decision; BullMQ only wakes workers, and two reconcilers (death verification +
 message release) rebuild missing jobs. Decisions are conditional updates, so exactly one of confirm-alive / verify /

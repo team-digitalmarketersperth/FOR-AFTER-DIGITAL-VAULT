@@ -207,8 +207,8 @@ A `SCHEDULED` message cannot be edited or deleted here (409): unschedule it firs
 | `DELETE`| `/messages/:messageId/schedule` | Unschedule (204); message returns to `DRAFT` (not `CANCELLED`) |
 
 Implemented in Step 6. Since Step 12 a `FIXED_DATE` schedule is **executed**: at `scheduledFor` an internal worker moves the message to `RELEASED`
-(nothing is sent or delivered yet). Since Step 15 `ON_DEATH`/`AFTER_DEATH` run only after an admin-verified death (see
-`docs/death-verification.md`). See `docs/scheduling.md` and `docs/message-release.md`.
+(nothing is sent or delivered yet). After-death triggers are accepted but never released (after-death policy, see
+`docs/death-verification.md` §6). See `docs/scheduling.md` and `docs/message-release.md`.
 All four routes require a session **and** the `CUSTOMER` role (others get 403). A non-UUID `:messageId` returns 400.
 Scoped through the message owner: a message that is missing, deleted or someone else's gives `404 Message not found.`; an own message without a schedule gives `404 Schedule not found.`
 Body: `triggerType` (required on POST) is one of `NOW`, `FIXED_DATE`, `BIRTHDAY`, `ANNIVERSARY`, `CUSTOM_EVENT`,

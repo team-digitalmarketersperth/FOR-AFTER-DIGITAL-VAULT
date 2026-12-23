@@ -57,7 +57,7 @@ describe('Releases list', () => {
       'href',
       `/admin/users/${ACCOUNT}`,
     );
-    expect(within(table).getByText('Waiting for a verified death')).toBeInTheDocument();
+    expect(within(table).getByText('After-death timing (not released)')).toBeInTheDocument();
     expect(within(table).getByText('Past due, not yet released')).toBeInTheDocument();
     // The worker's refusal reasons are not stored: said, never guessed.
     expect(within(table).getByText('Reason not recorded')).toBeInTheDocument();

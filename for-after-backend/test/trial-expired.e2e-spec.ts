@@ -6,7 +6,7 @@ import session from 'express-session';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { AuthModule } from '../src/auth/auth.module.js';
-import { TRIAL_DAYS } from '../src/billing/billing-access.js';
+import { AFTER_DEATH_POLICY_VERSION, TRIAL_DAYS } from '../src/billing/billing-access.js';
 import { BILLING_REQUIRED } from '../src/billing/billing-access.interceptor.js';
 import { BillingModule } from '../src/billing/billing.module.js';
 import { CommunicationsModule } from '../src/communications/communications.module.js';
@@ -247,7 +247,7 @@ describe('Expired trial: read-only access (e2e, PostgreSQL)', () => {
 
   it('a billing return without a verified subscription unlocks nothing (checkout unavailable here, no Stripe)', async () => {
     at(200_000);
-    expect((await agents.eve.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly' })).status).toBe(503);
+    expect((await agents.eve.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION })).status).toBe(503);
     // The app's success return URL is only a page: the API still sees an expired trial.
     expect((await agents.eve.get(api('/billing')).expect(200)).body).toMatchObject({ state: 'trial_expired', hasAccess: false });
     expectRefused(await agents.eve.post(api('/memory-vault')).send({ title: 'After checkout', category: 'OTHER' }));

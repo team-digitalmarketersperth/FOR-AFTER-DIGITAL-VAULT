@@ -5,9 +5,9 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import {
-  DeathVerificationCaseStatus,
   MessageStatus,
   ReleaseTriggerType,
+  UserStatus,
 } from '../generated/prisma/client.js';
 import { errorCode, PrismaService } from '../prisma/prisma.service.js';
 import { MessageReleaseQueue } from './message-release-queue.service.js';
@@ -21,9 +21,8 @@ export interface ReconcileResult {
 /**
  * Rebuilds release jobs from PostgreSQL: at startup (Redis may have been
  * flushed) and then every RELEASE_RECONCILE_INTERVAL_SECONDS. Every scheduled
- * FIXED_DATE / CUSTOM_EVENT / NOW message, every VERIFIED ON_DEATH /
- * AFTER_DEATH activation (Step 15) and every pending per-Recipient yearly
- * occurrence (Phase 16) due within the lookahead window gets a job; overdue ones
+ * FIXED_DATE / CUSTOM_EVENT / NOW message and every pending per-Recipient
+ * yearly occurrence (Phase 16) of a living owner due within the lookahead window gets a job; overdue ones
  * run immediately. Safe to run on several instances at once: job ids are
  * deterministic and the worker re-checks PostgreSQL.
  */
@@ -69,6 +68,8 @@ export class MessageReleaseReconciler
       scheduledFor: Date | null;
       occurrenceId?: string;
     }[];
+    // A verified death stops everything not yet released (the worker re-checks it under the owner's lock).
+    const live = { status: MessageStatus.SCHEDULED, deletedAt: null, owner: { status: { not: UserStatus.PASSED } } };
     const horizon = new Date(now.getTime() + this.queue.settings.lookaheadMs);
     try {
       // ponytail: unpaginated; page by scheduledFor if thousands fall due in one window.
@@ -89,7 +90,7 @@ export class MessageReleaseReconciler
           ],
           // Readiness S2-005: a schedule the worker found blocked waits for the Customer, not the next minute.
           releaseBlockedAt: null,
-          message: { status: MessageStatus.SCHEDULED, deletedAt: null },
+          message: live,
         },
         select: { messageId: true, scheduledFor: true, createdAt: true },
         orderBy: { scheduledFor: 'asc' },
@@ -100,39 +101,16 @@ export class MessageReleaseReconciler
         where: {
           releasedAt: null,
           dueAt: { lte: horizon },
-          message: { status: MessageStatus.SCHEDULED, deletedAt: null },
+          message: live,
         },
         select: { id: true, messageId: true, dueAt: true },
         orderBy: { dueAt: 'asc' },
         take: 1000,
       });
-      // Step 15: VERIFIED death-trigger activations, same lookahead rule.
-      const activations =
-        await this.prisma.deathTriggeredMessageActivation.findMany({
-          where: {
-            dueAt: {
-              lte: new Date(now.getTime() + this.queue.settings.lookaheadMs),
-            },
-            // ANNUAL_AFTER_DEATH releases through its occurrences instead.
-            triggerType: {
-              in: [ReleaseTriggerType.ON_DEATH, ReleaseTriggerType.AFTER_DEATH],
-            },
-            deathVerificationCase: {
-              status: DeathVerificationCaseStatus.VERIFIED,
-            },
-            message: { status: MessageStatus.SCHEDULED, deletedAt: null, schedule: { releaseBlockedAt: null } },
-          },
-          select: { messageId: true, dueAt: true },
-          orderBy: { dueAt: 'asc' },
-        });
       due = [
         ...fixedDate.map((s) => ({
           messageId: s.messageId,
           scheduledFor: s.scheduledFor ?? s.createdAt,
-        })),
-        ...activations.map((a) => ({
-          messageId: a.messageId,
-          scheduledFor: a.dueAt,
         })),
         ...occurrences.map((o) => ({
           messageId: o.messageId,

@@ -33,6 +33,10 @@ import type {
   PaidTier,
   PlanKey,
 } from "@/lib/api/billing";
+import {
+  AFTER_DEATH_POLICY,
+  AFTER_DEATH_POLICY_VERSION,
+} from "@/lib/after-death-policy";
 import type { ApiError } from "@/lib/api/errors";
 import {
   ACCESS_LABEL,
@@ -778,6 +782,7 @@ export function ChoosePlanPage({ intent }: { intent?: CheckoutOption | null }) {
 
 function ChooseBody({ b, intent }: { b: BillingStatus; intent: CheckoutOption | null }) {
   const checkout = useBillingRedirect("checkout");
+  const [accepted, setAccepted] = useState(false);
   const { options, holds, tiers, cantBuy } = purchase(b);
   const url = b.enabled ? plansUrl() : null;
   if (!b.enabled)
@@ -813,6 +818,29 @@ function ChooseBody({ b, intent }: { b: BillingStatus; intent: CheckoutOption | 
     return <Note tone="info">Plans can’t be bought online just yet.</Note>;
   return (
     <>
+      <section
+        aria-labelledby="after-death-policy"
+        className="grid gap-4 rounded-xl border border-border-strong bg-surface p-6"
+      >
+        <h2 id="after-death-policy" className="font-heading text-[26px] leading-tight">
+          {AFTER_DEATH_POLICY.title}
+        </h2>
+        {AFTER_DEATH_POLICY.paragraphs.map((p) => (
+          <p key={p} className="text-[15px] leading-relaxed">
+            {p}
+          </p>
+        ))}
+        <label className="flex cursor-pointer items-start gap-3 border-t border-border pt-4 text-[15px] leading-relaxed has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring">
+          <input
+            type="checkbox"
+            checked={accepted}
+            disabled={checkout.isPending}
+            onChange={(e) => setAccepted(e.target.checked)}
+            className="mt-1 size-4 shrink-0 accent-primary"
+          />
+          {AFTER_DEATH_POLICY.acknowledgement}
+        </label>
+      </section>
       <FormError error={checkout.error} />
       <ul className="grid gap-5 sm:grid-cols-2">
         {tiers.map((tier) => (
@@ -833,6 +861,7 @@ function ChooseBody({ b, intent }: { b: BillingStatus; intent: CheckoutOption | 
               tier={tier}
               options={options}
               checkout={checkout}
+              accepted={accepted}
               initial={intent?.tier === tier ? intent.interval : undefined}
             />
           </li>
@@ -859,11 +888,14 @@ function TierCheckout({
   tier,
   options,
   checkout,
+  accepted,
   initial,
 }: {
   tier: PaidTier;
   options: CheckoutOption[];
   checkout: ReturnType<typeof useBillingRedirect>;
+  /** The after-death notice above is ticked. */
+  accepted: boolean;
   initial?: PlanKey;
 }) {
   const offered = INTERVALS.filter((i) =>
@@ -915,16 +947,29 @@ function TierCheckout({
       </fieldset>
       <Button
         className="w-full sm:w-fit"
-        disabled={checkout.isPending}
+        disabled={checkout.isPending || !accepted}
+        aria-describedby={accepted ? undefined : `${name}-accept`}
         onClick={() =>
           once((done) =>
-            checkout.mutate({ tier, interval: chosen }, { onSettled: done }),
+            checkout.mutate(
+              {
+                tier,
+                interval: chosen,
+                afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION,
+              },
+              { onSettled: done },
+            ),
           )
         }
       >
         {pending ? <Spinner /> : <Lock aria-hidden strokeWidth={1.5} />}
         Continue to secure checkout
       </Button>
+      {!accepted && (
+        <p id={`${name}-accept`} className="text-sm text-foreground-secondary">
+          Tick the after-death notice above to continue.
+        </p>
+      )}
       <p className="text-xs text-foreground-muted">
         {TIER_LABEL[tier]}, billed {chosen === "annual" ? "annually" : "monthly"}.
         Your plan starts once payment is confirmed.

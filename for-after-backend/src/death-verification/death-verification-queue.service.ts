@@ -2,18 +2,13 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import {
   DeathVerificationCaseStatus as Status,
-  MessageStatus,
 } from '../generated/prisma/client.js';
 import {
-  MessageReleaseQueue,
   PENDING_JOB_STATES,
   withTimeout,
 } from '../message-release/message-release-queue.service.js';
 import { errorCode, PrismaService } from '../prisma/prisma.service.js';
-import {
-  DEATH_TRIGGERS,
-  DeathVerificationWorkflow,
-} from './death-verification-workflow.service.js';
+import { DeathVerificationWorkflow } from './death-verification-workflow.service.js';
 
 // The only thing stored in Redis: no names, notes or report data.
 export interface SafeguardJobData {
@@ -29,7 +24,6 @@ const JOB_NAME = 'safeguard';
 export interface DeathReconcileResult {
   notices: number;
   safeguards: number;
-  activations: number;
   failed: number;
 }
 
@@ -41,8 +35,7 @@ export interface DeathReconcileResult {
  * DEATH_VERIFICATION_RECONCILE_INTERVAL_SECONDS):
  *  - PENDING cases whose safety notice was never sent (incl. Step 14 cases),
  *  - SAFEGUARD_ACTIVE cases (overdue → advanced now; otherwise job ensured),
- *  - VERIFIED cases whose death-trigger activation is missing or incomplete.
- * Message release jobs stay in the Step 12 message-release queue.
+ * A VERIFIED case needs no job here: verification releases nothing (docs/billing.md §7).
  */
 export const DEATH_RECONCILE_BATCH = 200;
 
@@ -56,7 +49,6 @@ export class DeathVerificationQueue implements OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     private readonly workflow: DeathVerificationWorkflow,
-    private readonly releases: MessageReleaseQueue,
   ) {
     const { queueName, connection } = workflow.settings;
     this.queue = new Queue<SafeguardJobData>(queueName, {
@@ -84,17 +76,6 @@ export class DeathVerificationQueue implements OnModuleDestroy {
     }
   }
 
-  /** After admin verification: build activations and queue releases. Never throws. */
-  async afterVerify(caseId: string): Promise<void> {
-    try {
-      await this.activate(caseId);
-    } catch (err) {
-      this.logger.warn(
-        `death_trigger_activation_deferred case ${caseId} (code: ${errorCode(err)}); the reconciler will retry`,
-      );
-    }
-  }
-
   // One run at a time per instance; a call during a run joins it.
   reconcile(now = new Date()): Promise<DeathReconcileResult> {
     this.running ??= this.run(now).finally(() => (this.running = undefined));
@@ -102,7 +83,7 @@ export class DeathVerificationQueue implements OnModuleDestroy {
   }
 
   private async run(now: Date): Promise<DeathReconcileResult> {
-    const result = { notices: 0, safeguards: 0, activations: 0, failed: 0 };
+    const result = { notices: 0, safeguards: 0, failed: 0 };
     // Keyset batches by id: bounded reads, but every eligible case is still processed in this run (never capped).
     // A case that leaves the set while processed is simply not read again; one that joins behind the cursor waits for
     // the next run.
@@ -125,24 +106,6 @@ export class DeathVerificationQueue implements OnModuleDestroy {
                     reports: { some: {} },
                   },
                   { status: Status.SAFEGUARD_ACTIVE },
-                  {
-                    status: Status.VERIFIED,
-                    OR: [
-                      { deathTriggersActivatedAt: null },
-                      {
-                        owner: {
-                          messages: {
-                            some: {
-                              status: MessageStatus.SCHEDULED,
-                              deletedAt: null,
-                              deathActivation: { is: null },
-                              schedule: { triggerType: { in: DEATH_TRIGGERS } },
-                            },
-                          },
-                        },
-                      },
-                    ],
-                  },
                 ],
               },
               after ? { id: { gt: after } } : {},
@@ -161,16 +124,13 @@ export class DeathVerificationQueue implements OnModuleDestroy {
         try {
           if (kase.status === Status.PENDING_VERIFICATION) {
             if (await this.startSafeguard(kase.id, now)) result.notices++;
-          } else if (kase.status === Status.SAFEGUARD_ACTIVE) {
+          } else {
             if (kase.safeguardEndsAt && kase.safeguardEndsAt <= now) {
               await this.workflow.elapseSafeguard(kase.id, now);
             } else if (kase.safeguardEndsAt) {
               await this.ensureSafeguardJob(kase.id, kase.safeguardEndsAt, now);
             }
             result.safeguards++;
-          } else {
-            await this.activate(kase.id);
-            result.activations++;
           }
         } catch (err) {
           // One failure never stops the rest; PostgreSQL stays authoritative.
@@ -246,27 +206,5 @@ export class DeathVerificationQueue implements OnModuleDestroy {
         );
       })(),
     );
-  }
-
-  // VERIFIED case → activation rows (PostgreSQL) → message-release jobs.
-  private async activate(caseId: string): Promise<void> {
-    const waiting = await this.workflow.activateTriggers(caseId);
-    for (const { messageId, dueAt } of waiting ?? []) {
-      // The message-release reconciler repairs any job that fails here.
-      await this.releases
-        .ensure(messageId, dueAt)
-        .then((queued) => {
-          if (queued) {
-            this.logger.log(
-              `death_trigger_release_queued case ${caseId} message ${messageId} due ${dueAt.toISOString()}`,
-            );
-          }
-        })
-        .catch((err: unknown) =>
-          this.logger.warn(
-            `death_trigger_release_queue_failed message ${messageId} (code: ${errorCode(err)})`,
-          ),
-        );
-    }
   }
 }

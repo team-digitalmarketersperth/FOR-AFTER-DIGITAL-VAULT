@@ -700,7 +700,8 @@ Examples:
 
 ### ON_DEATH
 
-Release when the user's death is approved.
+Superseded 2026-12-23: after-death triggers are never released ([death-verification.md §6](death-verification.md)). This also applies to
+`AFTER_DEATH` and `ANNUAL_AFTER_DEATH` below.
 
 ### AFTER_DEATH
 
@@ -891,7 +892,7 @@ No death-based content should release before required verification is completed.
 
 > ✅ **As built (Steps 14–15):** report → account-holder safety notice (email, console in development) → safeguard
 > waiting period (default 14 days, starts only after a successful notice) → Customer can confirm alive (cancel) →
-> admin review → verify or reject → verified: user marked `PASSED`, `ON_DEATH`/`AFTER_DEATH` schedules activate.
+> admin review → verify or reject → verified: user marked `PASSED`, unreleased messages stopped (2026-12-23).
 > **Not built:** evidence upload and second-confirmation rules (a second report is supporting information only).
 > See [death-verification.md](death-verification.md).
 
@@ -1381,18 +1382,8 @@ Exact commercial plans remain a business decision.
 
 ## 40. Subscription After Death
 
-This is still a business decision.
-
-Possible approaches:
-
-- Stop billing
-- Transfer billing to family
-- One-time preservation fee
-- Lifetime preservation plan
-- Export period and account closure
-- Release content then delete after notice
-
-This must be finalised before production.
+Decided 2026-12-23: when an admin verifies a death, the subscription ends with its current paid period and does not renew, and
+messages not yet released are not released. No automatic refund. See [billing.md §7](billing.md).
 
 ---
 

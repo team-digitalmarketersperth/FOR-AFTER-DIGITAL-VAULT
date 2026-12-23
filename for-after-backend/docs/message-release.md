@@ -19,6 +19,10 @@
 > `AFTER_DEATH` Message gets a `DeathTriggeredMessageActivation` with a `dueAt`, and is released through this same
 > queue, service and transaction ([death-verification.md](death-verification.md) §6).
 
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
+> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
+> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
+
 ## 🧭 Contents
 
 1. [Source of truth](#1-source-of-truth)

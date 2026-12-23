@@ -1214,8 +1214,11 @@ describe('Admin backend (e2e)', () => {
       return { caseId: caseId as string, messageId };
     };
 
-    it('list (paginated) → detail (audited) → verify → PASSED → release → grant; PASSED cannot be reactivated', async () => {
+    it('list (paginated) → detail (audited) → verify → PASSED; a living release stays; PASSED cannot be reactivated', async () => {
       const { caseId, messageId } = await setupDeathCase('noah');
+      // Released while Noah is living: the verified death below neither releases nor revokes anything.
+      await agents.noah.patch(api(`/messages/${messageId}/schedule`)).send({ triggerType: 'NOW' }).expect(200);
+      await until(async () => (await prisma.message.findUniqueOrThrow({ where: { id: messageId } })).status === 'RELEASED');
       const list = await agents.admin
         .get(api('/admin/death-verifications'))
         .query({ status: 'READY_FOR_REVIEW', limit: 100 })
@@ -1260,11 +1263,6 @@ describe('Admin backend (e2e)', () => {
         where: { email: users.noah },
       });
       expect(noah.status).toBe('PASSED');
-      await until(
-        async () =>
-          (await prisma.message.findUniqueOrThrow({ where: { id: messageId } }))
-            .status === 'RELEASED',
-      );
       expect(
         await prisma.recipientMessageAccessGrant.count({
           where: { messageId },
@@ -1433,12 +1431,11 @@ describe('Admin backend (e2e)', () => {
       reference: released.id,
       status: 'RELEASED',
       assessment: 'released',
-      release: { triggerType: 'ON_DEATH', accessGrants: 1 },
-      deathActivation: { triggerType: 'ON_DEATH' },
-      deathCase: { status: 'VERIFIED' },
+      release: { triggerType: 'NOW', accessGrants: 1 },
+      deathActivation: null,
     });
     expect(detail.body.history.map((h: { event: string }) => h.event)).toEqual(
-      expect.arrayContaining(['released', 'death_trigger_activated', 'schedule_saved']),
+      expect.arrayContaining(['released', 'schedule_saved']),
     );
 
     for (const body of [list.body, one.body, detail.body]) {

@@ -1,6 +1,7 @@
 import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import { AFTER_DEATH_POLICY_VERSION } from './billing-access.js';
 import { BillingService } from './billing.service.js';
 import { StripeGateway } from './stripe-gateway.js';
 
@@ -14,7 +15,7 @@ describe('BillingService launch gate', () => {
     expect(billing.policy).toEqual({ enabled: false, enforceFrom: null });
     await expect(billing.hasAccess('u')).resolves.toBe(true);
     await expect(billing.startTrial('u', { type: 'CUSTOMER', userId: 'u' })).rejects.toThrow(NotFoundException);
-    await expect(billing.checkout('u', 'COMPLETE', 'monthly')).rejects.toThrow(ServiceUnavailableException);
+    await expect(billing.checkout('u', 'COMPLETE', 'monthly', AFTER_DEATH_POLICY_VERSION)).rejects.toThrow(ServiceUnavailableException);
     await expect(billing.portal('u')).rejects.toThrow(ServiceUnavailableException);
     await expect(billing.webhook(Buffer.from('{}'), 't=1,v1=x')).rejects.toThrow(ServiceUnavailableException);
   });

@@ -287,9 +287,9 @@ as an admin: an operator sets `User.role`.
   `409 Another independent Trusted Contact confirmation is required before this case can be verified.` (or `409 This
   case has no recorded confirmation requirement and cannot be verified.` for an older case without one).
 - One transaction sets `VERIFIED`, `verifiedAt = now`, `verifiedDeathAt`, `verifiedByUserId`, `adminDecisionNote`,
-  `resolvedAt`, sets the account holder to `PASSED` (§7) and writes `ADMIN_VERIFIED`. Death triggers are activated
-  after commit (§6).
-- Already `VERIFIED`, `REJECTED` or `CANCELLED` → `409` (never a second activation).
+  `resolvedAt`, sets the account holder to `PASSED` (§7), writes the subscription cancellation request
+  (`AfterDeathCancellation`, [billing.md §7](billing.md)) and `ADMIN_VERIFIED`. Unreleased messages stop there (§6).
+- Already `VERIFIED`, `REJECTED` or `CANCELLED` → `409` (never a second verification).
 
 ### Reject
 
@@ -303,8 +303,8 @@ admin, subject the case) in the same transaction (Step 16). `DeathVerificationAu
 
 | Field | Meaning | Used for |
 |---|---|---|
-| `verifiedDeathAt` | the approved time of death (admin-supplied) | `AFTER_DEATH` due times |
-| `verifiedAt` | when For After approved the verification | `ON_DEATH` due time |
+| `verifiedDeathAt` | the approved time of death (admin-supplied) | the record only |
+| `verifiedAt` | when For After approved the verification | the record only (§6) |
 
 ### Races
 
@@ -314,34 +314,27 @@ transaction. PostgreSQL row locking guarantees exactly one wins; the others see 
 
 ---
 
-## 6. Death-trigger activation and release
+## 6. What a verified death stops
 
-Only `DeathVerificationCase.status = VERIFIED` authorizes activation. A `DeathReport` or `reportedDateOfDeath` never does.
+After-death policy (product owner, 2026-12-23; billing side: [billing.md §7](billing.md#7-after-a-verified-death-decided-2026-12-23-built-not-released)).
+A report, a safeguard or a review changes no delivery: scheduled messages carry on until an admin verifies.
 
-**`DeathTriggeredMessageActivation`** (one per Message, `messageId` unique) is the durable execution record.
-`MessageSchedule` keeps its original meaning; `scheduledFor` stays `FIXED_DATE`-only.
+**From the moment the verification commits, nothing more is released:** one-time dates, yearly occurrences and the after-death
+triggers (`ON_DEATH`, `AFTER_DEATH`, `ANNUAL_AFTER_DEATH`), including overdue ones and ones with a job already queued. The rows
+are kept as they were (`SCHEDULED`); nothing is deleted. Messages released before stay available to their Recipients.
 
-| Trigger | `dueAt` | Example |
-|---|---|---|
-| `ON_DEATH` | `verifiedAt` (release as soon as verification succeeds, never at the historical time of death) | verified 2026-09-29T05:00Z → due then |
-| `AFTER_DEATH` | `verifiedDeathAt + afterDeathDays` (UTC days) | died 2026-09-20T10:00Z, 30 days → 2026-10-20T10:00Z |
-| `AFTER_DEATH`, 0 days | `verifiedDeathAt` | usually due immediately |
-| `ANNUAL_AFTER_DEATH` (Phase 16) | first anniversary of `verifiedDeathAt` (local date in the schedule's zone, at its local time); one `MessageRecipientRelease` per live Recipient created in the same transaction, then yearly | died 2026-09-20 18:00 Perth, 09:00 Perth → 2027-09-20T01:00Z |
-| `BIRTHDAY`, `ANNIVERSARY`, `CUSTOM_EVENT` | not death triggers | |
+**The boundary is the account holder's `User` row.** Verification locks it `FOR UPDATE` and sets `PASSED`. Every release
+(`MessageReleaseService.release` and `releaseOccurrence`, the only two ways to release) locks it `FOR SHARE` and refuses when it is
+`PASSED` (`stale: owner death verified`). Whichever commits first wins:
+- verification first: the waiting release finds `PASSED` and writes nothing;
+- release first: verification waits, then commits. That release stands and **cannot be recalled**; its email or SMS notice may be
+  sent after the verification.
 
-- **Activation** (after commit, and by the reconciler): for every `SCHEDULED`, non-deleted Message of the Customer with an
-  `ON_DEATH`/`AFTER_DEATH` schedule and no activation yet → one row (`createMany … skipDuplicates`), under a row lock on
-  the case. Sets `deathTriggersActivatedAt` once (activation state built, **not** proof of release) with audit
-  `DEATH_TRIGGER_ACTIVATION_STARTED`/`_COMPLETED`. Re-running is safe.
-- **Execution** reuses the Step 12 `message-release` queue and `MessageReleaseService`: job `{messageId}`, the worker
-  re-reads PostgreSQL. A death-trigger Message releases only if `SCHEDULED`, the schedule trigger matches the activation,
-  the case is `VERIFIED`, `afterDeathDays` is valid (AFTER_DEATH) and `dueAt ≤ now`.
-- **Overdue** (`dueAt ≤ now`, e.g. death 60 days ago + `AFTER_DEATH` 30) → queued with no delay, releases promptly.
-  **Future** → delayed job when within the 24 h lookahead; otherwise the release reconciler queues it later.
-- **Same release transaction as Step 12/13:** exactly one `MessageRelease` (`triggerType` `ON_DEATH`/`AFTER_DEATH`,
-  `scheduledFor` = the activation `dueAt`), `SCHEDULED → RELEASED`, and `RecipientMessageAccessGrant` rows. The
-  Recipient Portal needs no special casing.
-- **Idempotent:** `MessageRelease.messageId` unique + row lock; retries never duplicate releases, grants or transitions.
+The release reconciler no longer queues anything for a `PASSED` account holder. Since verification was the only thing that ever
+released an after-death trigger, those triggers can now **never** be released. The app no longer offers them, and a message that
+still has one tells its owner to choose another time. The API still accepts them (unchanged contract).
+
+`DeathTriggeredMessageActivation` and `deathTriggersActivatedAt` are no longer written; existing rows are history.
 
 ---
 
@@ -356,8 +349,7 @@ The verify transaction sets `User.status = PASSED` and `User.passedAt = verified
   gets `401` immediately. No session index is needed.
 - **Admins** are other `User` rows and are unaffected.
 
-The verified `DeathVerificationCase` stays the only authority for death-trigger execution; `PASSED` is the account-access
-consequence, written in the same transaction so the two cannot disagree. No `isDead` flag was added.
+The verified `DeathVerificationCase` is the decision; `PASSED` is its consequence for account access and releases (§6), written in the same transaction so the two cannot disagree. No `isDead` flag was added.
 
 ---
 
@@ -369,8 +361,8 @@ PostgreSQL is the source of truth; Redis/BullMQ only accelerates execution.
 |---|---|
 | `death-verification` queue | One delayed job per active safeguard: id `death-verification-safeguard-<caseId>` (BullMQ forbids a single `:` in custom ids), payload `{caseId}` only |
 | Safeguard worker | Re-reads PostgreSQL. Due → `READY_FOR_REVIEW`. Early → moved back to delayed for the stored `safeguardEndsAt`. Cancelled/rejected/verified/advanced → no-op |
-| Death reconciler (startup + every `DEATH_VERIFICATION_RECONCILE_INTERVAL_SECONDS`) | ① `PENDING` cases with a report and no notice → send notice (retry). ② `SAFEGUARD_ACTIVE` → overdue ones advance now, others get their job ensured. ③ `VERIFIED` cases with `deathTriggersActivatedAt = null` or a death-trigger Message missing an activation → activate + queue |
-| Release reconciler (Step 12, extended) | Also queues every `VERIFIED`, still-`SCHEDULED` activation due within the lookahead |
+| Death reconciler (startup + every `DEATH_VERIFICATION_RECONCILE_INTERVAL_SECONDS`) | ① `PENDING` cases with a report and no notice → send notice (retry). ② `SAFEGUARD_ACTIVE` → overdue ones advance now, others get their job ensured. |
+| Release reconciler (Step 12) | Skips every message of a `PASSED` account holder (§6) |
 
 The safeguard worker and the death reconciler run only in the worker process (`DeathVerificationProcessor`, Phase 17B);
 the API sends the safety notice right after a report and queues the safeguard job, and the reconciler retries anything
@@ -380,7 +372,7 @@ that step missed.
 |---|---|
 | Notice provider down | Case stays `PENDING_VERIFICATION`; retried; the timer never starts early |
 | Redis down during safeguard | Timestamps in PostgreSQL stay authoritative; when Redis returns the reconciler recreates the job, or advances an overdue case directly |
-| Redis down after verification | `VERIFIED` is **not** rolled back; activations are in PostgreSQL; the reconcilers re-queue releases when Redis returns |
+| Redis down after verification | Nothing depends on it: the stop and the cancellation request are in PostgreSQL |
 | Duplicate / stale jobs | Deterministic job ids; every worker decision re-reads PostgreSQL; releases are unique per Message |
 
 ---

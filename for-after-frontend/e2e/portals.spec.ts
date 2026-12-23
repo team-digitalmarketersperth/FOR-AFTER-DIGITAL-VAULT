@@ -303,14 +303,12 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
 // Phase 15B (approved policy), scenarios C + D. A fresh, fictional Customer
 // (a verified death ends their sign-in, so never the shared vault Customers)
 // writes a wish with a photo, makes a message from it in the UI for Recipient
-// Iris with "After my passing" timing, then edits and deletes the wish. A
-// Trusted Contact's report releases nothing; Iris has no grant (so no sign-in
-// code) and no email through the safeguard and review; only the admin's verification (the
-// current API path, with TOTP) releases it through the normal queue. Iris then
-// reads the original snapshot and its photo, and never reaches My Wishes.
+// Iris with a future date, then edits and deletes the wish. A Trusted
+// Contact's report changes nothing; the admin's verification (the current API
+// path, with TOTP) stops the message for good: no release and no email to Iris.
 // Needs the API to run with a short DEATH_VERIFICATION_SAFEGUARD_SECONDS and a
 // fictional local admin: E2E_ADMIN_EMAIL, E2E_ADMIN_PASSWORD, E2E_ADMIN_TOTP_SECRET.
-test('My Wishes → Message: after-death release only after a verified death; the Recipient never reaches the wish', async ({
+test('My Wishes → Message: a verified death stops the unreleased message; nothing reaches the Recipient', async ({
   browser,
   playwright,
   bucketFiles,
@@ -346,7 +344,7 @@ test('My Wishes → Message: after-death release only after a verified death; th
     await (await chooser).setFiles({ name: 'walk.png', mimeType: 'image/png', buffer: PNG });
     await expect(page.getByText('Photo added')).toBeVisible();
 
-    // Create message → person → type → content → the normal message page → ON_DEATH.
+    // Create message → person → type → content → the normal message page → a date.
     await page.getByRole('link', { name: 'Create message for loved ones' }).click();
     await page.getByRole('checkbox', { name: /Iris/ }).check();
     await page.getByRole('radio', { name: /Mixed/ }).check();
@@ -355,7 +353,8 @@ test('My Wishes → Message: after-death release only after a verified death; th
     await page.getByRole('button', { name: 'Create draft message' }).click();
     await expect(page).toHaveURL(/\/messages\/[0-9a-f-]{36}$/);
     messageId = page.url().split('/').pop()!;
-    await page.getByRole('radio', { name: /After my passing/ }).check();
+    await page.getByRole('radio', { name: /On a date you choose/ }).check();
+    await page.getByLabel('Date', { exact: true }).fill('2031-06-01');
     await page.getByRole('button', { name: 'Schedule message' }).click();
     await expect(page.getByText('Scheduled', { exact: true })).toBeVisible();
 
@@ -403,25 +402,9 @@ test('My Wishes → Message: after-death release only after a verified death; th
     });
     expect(verified.status()).toBe(200);
 
-    // Released by the normal queue, with the normal minimal email (nothing of the wish).
-    const released = await emailFromLog(LOG!, 'message-released', iris, releaseLogFrom).catch(async () => {
-      await new Promise((r) => setTimeout(r, 30_000)); // the queue may still be working
-      return emailFromLog(LOG!, 'message-released', iris, releaseLogFrom);
-    });
-    expect(released).toContain('A message is waiting for you');
-    expect(released).not.toContain('long walks');
-    expect(released).not.toContain(`For Iris ${RUN}`);
-    const rcContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
-    const rcPage = await rcContext.newPage();
-    await signInWithCode(rcPage, 'recipient', iris);
-    await expect(rcPage).toHaveURL(/\/recipient\/messages$/, { timeout: 60_000 });
-    await rcPage.getByRole('link', { name: new RegExp(`For Iris ${RUN}`) }).click();
-    await expect(rcPage.getByText(text)).toBeVisible();
-    await expect(rcPage.getByText('Changed wish.')).toHaveCount(0);
-    await expect(rcPage.getByRole('img', { name: 'walk.png' })).toBeVisible();
-    for (const path of ['/my-wishes/prompts', '/my-wishes/disclaimer', `/my-wishes/prompts/${KEY}/response`, `/my-wishes/prompts/${KEY}/response/media`])
-      expect(await status(rcPage.request, path)).toBe(401);
-    await rcContext.close();
+    const release = await (await admin.get(`${API}/admin/releases/${messageId}`)).json();
+    expect(release).toMatchObject({ status: 'SCHEDULED', assessment: 'stopped_death_verified', release: null });
+    expect(fs.readFileSync(LOG!, 'utf8').slice(releaseLogFrom)).not.toMatch(/Email \(message-released\) to i\*\*\*@/);
   } finally {
     if (messageId) for (const id of await messageMediaKeys([messageId])) bucketFiles.add(id);
     // Only reachable if the test stopped before the death; the delete removes the wish's file too.

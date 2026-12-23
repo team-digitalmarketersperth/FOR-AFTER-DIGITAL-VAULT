@@ -708,7 +708,7 @@ describe('Email delivery (e2e, fake provider)', () => {
       await reader.get(api(`/recipient/messages/${multiId}`)).expect(200);
     });
 
-    it('death triggers: nothing at report or safeguard; ON_DEATH at verification; AFTER_DEATH only when it releases', async () => {
+    it('a verified death sends no message email: nothing at report, safeguard or verification', async () => {
       await agents.ivy
         .post(api('/trusted-contacts'))
         .send({ firstName: 'Juno', email: JUNO })
@@ -769,44 +769,17 @@ describe('Email delivery (e2e, fake provider)', () => {
       await sleep(300);
       expect(released(KIT)).toHaveLength(0);
 
-      // Death one day ago minus 8 s: AFTER_DEATH (1 day) falls due 8 s later.
       await agents.admin
         .post(api(`/admin/death-verifications/${kase.id}/verify`))
         .send({
-          verifiedDeathAt: new Date(
-            Date.now() - 86_400_000 + 8000,
-          ).toISOString(),
+          verifiedDeathAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
           confirmVerification: true,
           decisionNote: 'Fictional Step 24.1 verification test.',
         })
         .expect(200);
-      await until(
-        async () => (await notificationRows(onDeath))[0]?.status === 'SENT',
-      );
-      expect(released(KIT)).toHaveLength(1);
-      const pending = await prisma.message.findUniqueOrThrow({
-        where: { id: afterDeath },
-        include: { deathActivation: true },
-      });
-      expect(pending.status).toBe('SCHEDULED');
-      expect(await notificationRows(afterDeath)).toHaveLength(0);
-
-      await until(
-        async () => (await notificationRows(afterDeath))[0]?.status === 'SENT',
-        25_000,
-      );
-      const [row] = await notificationRows(afterDeath);
-      expect(row.sentAt!.getTime()).toBeGreaterThanOrEqual(
-        pending.deathActivation!.dueAt.getTime(),
-      );
-      expect(released(KIT)).toHaveLength(2);
-      expect(released(KIT)[1].text).toContain('Hi Kit,');
-      const reader = await otpSignIn('recipient-auth', KIT);
-      const list = JSON.stringify(
-        (await reader.get(api('/recipient/messages')).expect(200)).body,
-      );
-      expect(list).toContain(onDeath);
-      expect(list).toContain(afterDeath);
+      await sleep(1500);
+      expect(released(KIT)).toHaveLength(0);
+      for (const id of [onDeath, afterDeath]) expect(await notificationRows(id)).toHaveLength(0);
     }, 45_000);
   });
 });
