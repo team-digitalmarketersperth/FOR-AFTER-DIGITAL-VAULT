@@ -400,6 +400,12 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     expect(await screen.findByText(/so your subscription was cancelled/)).toBeInTheDocument();
     expect(screen.getByText('Full access until')).toBeInTheDocument();
     cancelled.unmount();
+    // Task 21: a scheduled cancellation during grace never labels the past paid-until date as when access ends.
+    routes(status({ ...PREMIUM, state: 'payment_issue', subscription: { ...grace, cancelAtPeriodEnd: true, status: 'past_due' } }));
+    const both = renderWithClient(<PlanPage />);
+    expect(await screen.findByText('Paid until')).toBeInTheDocument();
+    expect(screen.queryByText('Access ends')).toBeNull();
+    both.unmount();
     routes(status({ ...PREMIUM, state: 'cancellation_scheduled', subscription: { plan: 'monthly', cancelAtPeriodEnd: true, currentPeriodEnd: END, mapping: 'mapped' } }));
     renderWithClient(<PlanPage />);
     expect(await screen.findByText('Access ends')).toBeInTheDocument();
