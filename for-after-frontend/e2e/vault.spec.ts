@@ -53,7 +53,7 @@ test('People I Love: add → view → edit → remove', async ({ page }) => {
   await page.goto('/people');
   await page.getByRole('link', { name: 'Add someone you love' }).first().click();
   await page.getByLabel('First name').fill('Sofia');
-  await page.getByLabel(/^Relationship/).fill('Daughter');
+  await page.getByLabel(/^Relationship/).selectOption('Child');
   await page.getByLabel(/^Birthday/).fill('2010-01-01');
   await page.getByRole('button', { name: 'Add person' }).click();
 

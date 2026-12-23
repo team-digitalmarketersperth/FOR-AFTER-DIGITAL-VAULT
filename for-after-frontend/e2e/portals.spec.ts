@@ -275,7 +275,8 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
       .toBe('RELEASED');
 
     // Change and then delete the memory: the released message is a snapshot.
-    expect((await page.request.patch(`${API}/memory-vault/${memory.id}`, { data: { textContent: 'Changed memory text.' } })).status()).toBe(200);
+    const { revision } = await (await page.request.get(`${API}/memory-vault/${memory.id}`)).json();
+    expect((await page.request.patch(`${API}/memory-vault/${memory.id}`, { data: { textContent: 'Changed memory text.', baseRevision: revision } })).status()).toBe(200);
     expect((await page.request.delete(`${API}/memory-vault/${memory.id}`)).status()).toBe(204);
 
     const rc = await browser.newContext({ storageState: { cookies: [], origins: [] } });
@@ -284,7 +285,7 @@ test('Memory → Message: copy text + media, release, Recipient reads it; the me
     await rcPage.getByRole('link', { name: new RegExp(`For Mira ${RUN}`) }).click();
     await expect(rcPage.getByText('Original memory text.')).toBeVisible();
     await expect(rcPage.getByText('Changed memory text.')).toHaveCount(0);
-    await expect(rcPage.getByRole('img', { name: 'lake.png' })).toBeVisible();
+    await expect(rcPage.getByRole('img', { name: 'Photo shared with you' })).toBeVisible();
     await rcPage.getByRole('button', { name: 'Listen' }).click();
     await expect(rcPage.getByLabel('Play loons.wav')).toBeVisible();
     // Nothing of the memory itself: no category, tags or Memory Vault access.
@@ -483,7 +484,8 @@ test('My Story → Message: rich answer, copy, release, Recipient reads it; the 
       .toBe('RELEASED');
 
     // Change and then delete the story: the released message is a snapshot.
-    expect((await page.request.put(`${API}/my-story/prompts/${KEY}/response`, { data: { textContent: 'Changed story.' } })).status()).toBe(200);
+    const { revision } = await (await page.request.get(`${API}/my-story/prompts/${KEY}/response`)).json();
+    expect((await page.request.put(`${API}/my-story/prompts/${KEY}/response`, { data: { textContent: 'Changed story.', baseRevision: revision } })).status()).toBe(200);
     expect((await page.request.delete(`${API}/my-story/prompts/${KEY}/response`)).status()).toBe(204);
 
     const rc = await browser.newContext({ storageState: { cookies: [], origins: [] } });
@@ -492,7 +494,7 @@ test('My Story → Message: rich answer, copy, release, Recipient reads it; the 
     await rcPage.getByRole('link', { name: new RegExp(`For Nina ${RUN}`) }).click();
     await expect(rcPage.getByText(`My first trip was by train. ${RUN}`)).toBeVisible();
     await expect(rcPage.getByText('Changed story.')).toHaveCount(0);
-    await expect(rcPage.getByRole('img', { name: 'platform.png' })).toBeVisible();
+    await expect(rcPage.getByRole('img', { name: 'Photo shared with you' })).toBeVisible();
     await rcPage.getByRole('button', { name: 'Listen' }).click();
     await expect(rcPage.getByLabel('Play whistle.wav')).toBeVisible();
     await rcPage.getByRole('button', { name: 'Watch' }).click();
