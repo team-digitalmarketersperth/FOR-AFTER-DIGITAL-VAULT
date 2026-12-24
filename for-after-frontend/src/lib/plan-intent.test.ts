@@ -27,4 +27,23 @@ describe('plan intent', () => {
     rememberPlanIntent('?plan=premium', 0);
     expect(takePlanIntent(8 * 86_400_000)).toBeNull();
   });
+
+  it('keeps an explicit trial choice and leads to the plan page, where the server decides eligibility', () => {
+    rememberPlanIntent('?plan=Trial&next=https://evil.example');
+    expect(takePlanIntent()).toBe('/settings/plan');
+    expect(takePlanIntent()).toBeNull();
+    rememberPlanIntent('?plan=trial', 0);
+    expect(takePlanIntent(8 * 86_400_000)).toBeNull();
+  });
+
+  it('the newest website choice replaces an older one; a page without a choice keeps it', () => {
+    rememberPlanIntent('?plan=complete&interval=annual');
+    rememberPlanIntent('?plan=trial');
+    rememberPlanIntent('?registered=1');
+    expect(takePlanIntent()).toBe('/settings/plan');
+    rememberPlanIntent('?plan=trial');
+    rememberPlanIntent('?plan=premium&interval=annual');
+    rememberPlanIntent('?plan=complete&interval=monthly');
+    expect(takePlanIntent()).toBe('/settings/plan/choose?plan=complete&interval=monthly');
+  });
 });

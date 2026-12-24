@@ -81,7 +81,7 @@ function NotACustomer() {
 
 const LINK_PAGES = new Set(['/verify-email', '/settings/verify-email-change', '/unsubscribe']);
 
-/** Wraps sign-in pages: a signed-in Customer goes straight to the dashboard. */
+/** Wraps sign-in pages and is the only place that decides where a Customer goes after sign-in. */
 export function GuestGate({ children }: { children: ReactNode }) {
   const router = useRouter();
   const qc = useQueryClient();
@@ -93,7 +93,7 @@ export function GuestGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     // A plan picked on the marketing site (?plan=&interval=) waits here for sign-in.
     rememberPlanIntent(window.location.search);
-    // After an expired session, the same account returns to its page (set at sign-in); otherwise the dashboard.
+    // After an expired session, only the same account returns to its page (set at sign-in); otherwise the dashboard.
     if (isCustomer) router.replace(takePlanIntent() ?? qc.getQueryData<string>(queryKeys.returnTo) ?? planReturn() ?? '/dashboard');
   }, [isCustomer, router, qc]);
 

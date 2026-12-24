@@ -2,7 +2,6 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
@@ -12,12 +11,10 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useLogin } from '@/hooks/use-auth';
 import { hasLocalDrafts } from '@/lib/local-drafts';
-import { planReturn, takePlanIntent } from '@/lib/plan-intent';
 import { queryKeys, type SessionEnded } from '@/lib/query/query-client';
 import { loginSchema, type LoginValues } from '@/schemas/auth';
 
 export function LoginForm() {
-  const router = useRouter();
   const login = useLogin();
   // The server ended the session (not a sign-out): read once, before sign-in clears it.
   const qc = useQueryClient();
@@ -33,9 +30,8 @@ export function LoginForm() {
     if (login.isPending) return;
     login.mutate(values, {
       onSuccess: (result) => {
-        // Only the same account goes back to where it was; nothing is restored or submitted automatically.
-        if (result.kind === 'customer') router.replace(takePlanIntent() ?? qc.getQueryData<string>(queryKeys.returnTo) ?? planReturn() ?? '/dashboard');
-        else form.resetField('password');
+        // A signed-in Customer is sent on by GuestGate, which wraps this form: a second redirect here would race it.
+        if (result.kind !== 'customer') form.resetField('password');
       },
       onError: () => form.resetField('password'),
     });

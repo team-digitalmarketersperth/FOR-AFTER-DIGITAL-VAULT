@@ -17,11 +17,14 @@ async function fillAndSubmit(email = 'ada@example.com', password = 'correct hors
 describe('LoginForm', () => {
   beforeEach(() => renderWithClient(<LoginForm />));
 
-  it('logs in, confirms the session with /auth/me, then opens the dashboard', async () => {
+  // Where sign-in leads is GuestGate's decision: see plan-handoff.test.tsx.
+  it('logs in and confirms the session with /auth/me, leaving the redirect to its gate', async () => {
     const fetchMock = mockFetch(json(200, customer), json(200, customer));
     await fillAndSubmit();
 
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/dashboard'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled());
+    expect(router.replace).not.toHaveBeenCalled();
     const [loginUrl, loginInit] = fetchMock.mock.calls[0];
     expect(loginUrl).toBe(`${API}/auth/login`);
     expect(loginInit?.credentials).toBe('include');
