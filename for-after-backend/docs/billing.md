@@ -7,6 +7,29 @@
 | **Frontend** | `/settings/plan` (`components/account/plan.tsx`), Account settings "Plan" card, shell notice and blocker; admin `/admin/billing`, Users "Plan" column/panel |
 | **Provider** | Stripe, Node SDK `stripe@23.1.0` (API version `2026-10-28`), hosted Checkout + Customer Portal |
 
+## Access restriction update — 24 December 2026
+
+Owner decision: unpaid Customers must not receive default write access or the configured fallback storage allowance.
+
+- **Rule:** every Customer, including accounts created before `BILLING_ENFORCE_FROM`, needs an active trial, paid coverage
+  or renewal grace to create, edit, schedule, upload or use AI. It is independent of `BILLING_ENABLED`, which only controls
+  selling: with sales off, new trials and Checkout stay closed and unpaid accounts are read-only.
+- **Fails closed:** this is the default. Only `BILLING_REQUIRE_PLAN=false` (exactly) brings back the billing-off and
+  grandfathered exemptions, for local work and the general test suites. Never set it to `false` in production.
+- **Storage:** without an entitlement, usage reports `allowanceApplies=false`, `limitBytes=0`, `remainingBytes=0`, and
+  reservations refuse new bytes. Stored bytes stay counted and nothing is removed. `STORAGE_LIMIT_BYTES` applies only to
+  exempt accounts and to a paid subscription with no recorded tier.
+- **Unchanged:** reads, downloads, deleting own content, settings, support, safety actions, admin authorization, the
+  after-death policy, trial and plan limits, cancellation dates and renewal grace. Messages already scheduled still release.
+
+**Release:** deploy the API and then the frontend from the reviewed commit. The restriction starts with the API deployment;
+no variable, migration or Stripe change is needed. Keep `BILLING_ENABLED=false` and the after-death approval flag unset.
+Then check that an unpaid account is read-only with no storage allowance and that `/api/ready` is healthy. Existing unpaid
+accounts lose create/edit/upload at that moment. Statements below about billing-off or older accounts keeping free access
+apply only with `BILLING_REQUIRE_PLAN=false`.
+
+Tests: `billing-read-only.spec.ts`, `test/unpaid-access.e2e-spec.ts`.
+
 ## 1. Decisions
 
 **Confirmed (2026-10-31, product owner):** Stripe is the provider; the trial is **app-run and card-free**; it lasts
@@ -33,7 +56,8 @@ content retention after access ends; Stripe dunning settings; billing visibility
 
 | Name | Meaning |
 |---|---|
-| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no trial, no checkout, nothing restricted. Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
+| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no new trial or checkout; accounts without a plan stay read-only (`BILLING_REQUIRE_PLAN`). Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
+| `BILLING_REQUIRE_PLAN` | Leave unset: every Customer needs an active trial/paid entitlement, even while sales are off. Only `false` restores the billing-off and grandfathered exemptions (local/tests) |
 | `BILLING_ENFORCE_FROM` | ISO instant, **required** when enabled; only accounts created at/after it are subject to billing |
 | `STRIPE_SECRET_KEY` | `sk_test_…` (test) or `sk_live_…` (live); its mode must match every event |
 | `STRIPE_WEBHOOK_SECRET` | the endpoint's signing secret (`whsec_…`) |

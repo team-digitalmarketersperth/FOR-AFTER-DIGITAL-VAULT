@@ -110,6 +110,7 @@ export default defineConfig({
       // the developer .env says. Billing, trial, plan and Stripe suites enable it
       // explicitly (test/setup-e2e.ts refuses one that does not).
       BILLING_ENABLED: 'false',
+      BILLING_REQUIRE_PLAN: 'false',
     },
     // Both projects run at the same time; only the release-worker suites are
     // serialised among themselves.

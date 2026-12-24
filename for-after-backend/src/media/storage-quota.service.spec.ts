@@ -36,10 +36,13 @@ const setup = (ready: number, pending: number, limit?: number) => {
   const quota = new StorageQuota(
     prisma as unknown as PrismaService,
     {
+      // The quota arithmetic itself: an exempt account (the default is covered in billing-read-only.spec.ts).
       get: (key: string) =>
-        key === 'STORAGE_LIMIT_BYTES' && limit !== undefined
-          ? String(limit)
-          : undefined,
+        key === 'BILLING_REQUIRE_PLAN'
+          ? 'false'
+          : key === 'STORAGE_LIMIT_BYTES' && limit !== undefined
+            ? String(limit)
+            : undefined,
     } as unknown as ConfigService,
   );
   return { quota, prisma, $queryRaw };
@@ -163,7 +166,7 @@ describe('StorageQuota', () => {
       const prisma = { $queryRaw, user: { findUniqueOrThrow } };
       const quota = new StorageQuota(
         prisma as unknown as PrismaService,
-        { get: (key: string) => env[key] } as unknown as ConfigService,
+        { get: (key: string) => ({ BILLING_REQUIRE_PLAN: 'false', ...env })[key] } as unknown as ConfigService,
       );
       const tx = prisma as unknown as Parameters<StorageQuota['reserve']>[0];
       return { quota, tx, $queryRaw, findUniqueOrThrow };
@@ -196,13 +199,14 @@ describe('StorageQuota', () => {
       await expect(s.quota.reserve(s.tx, 'owner-a', 1)).rejects.toThrow(STORAGE_FULL);
     });
 
-    it('paid access wins over trial dates; an expired trial keeps the configured limit', async () => {
+    it('paid access wins over trial dates; an expired trial has no new storage allowance', async () => {
       const paid = { plan: 'monthly', subscriptionStatus: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: new Date(now + 86_400_000) };
-      for (const user of [trialUser(now + 3_600_000, paid), trialUser(now - 1)]) {
-        const s = billed(150_000_000, 0, user);
-        expect((await s.quota.usage('owner-a')).limitBytes).toBe(5 * GIB);
-        await expect(s.quota.reserve(s.tx, 'owner-a', 1)).resolves.toBeUndefined();
-      }
+      const active = billed(150_000_000, 0, trialUser(now + 3_600_000, paid));
+      expect((await active.quota.usage('owner-a')).limitBytes).toBe(5 * GIB);
+      await expect(active.quota.reserve(active.tx, 'owner-a', 1)).resolves.toBeUndefined();
+      const expired = billed(150_000_000, 0, trialUser(now - 1));
+      expect(await expired.quota.usage('owner-a')).toMatchObject({ limitBytes: 0, remainingBytes: 0, percentage: 0, allowanceApplies: false, usedBytes: 150_000_000 });
+      await expect(expired.quota.reserve(expired.tx, 'owner-a', 1)).rejects.toThrow(STORAGE_FULL);
     });
 
     it('allowanceApplies: only when the account is entitled or exempt; the enforced fallback is never presented as one', async () => {
@@ -210,10 +214,10 @@ describe('StorageQuota', () => {
       const paid = { plan: 'monthly', tier: 'PREMIUM', subscriptionStatus: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: future };
       const user = (trial: object | null, account: object | null, createdAt = new Date(now - 3_600_000)) => ({ createdAt, trial, billingAccount: account });
       const cases: [string, object, boolean, number][] = [
-        ['trial not started', user(null, null), false, 5 * GIB],
-        ['trial expired', trialUser(now - 1), false, 5 * GIB],
-        ['payment pending', user(null, { ...paid, subscriptionStatus: 'incomplete', currentPeriodEnd: null }), false, 5 * GIB],
-        ['plan unresolved', user(null, { ...paid, priceUnresolved: true }), false, 5 * GIB],
+        ['trial not started', user(null, null), false, 0],
+        ['trial expired', trialUser(now - 1), false, 0],
+        ['payment pending', user(null, { ...paid, subscriptionStatus: 'incomplete', currentPeriodEnd: null }), false, 0],
+        ['plan unresolved', user(null, { ...paid, priceUnresolved: true }), false, 0],
         ['trial active', trialUser(now + 3_600_000), true, TRIAL],
         ['mapped paid (Premium)', user(null, paid), true, 2_000_000_000],
         ['exempt (created before enforcement)', user(null, null, new Date(now - 2 * 86_400_000)), true, 5 * GIB],

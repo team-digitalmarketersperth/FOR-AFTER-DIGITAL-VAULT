@@ -184,7 +184,7 @@ describe('billing access state', () => {
 
   it('gate: only a Customer without access, only on a write to a marked route, whatever the URL looks like', async () => {
     const writeAccess = vi.fn(async () => ({ hasAccess: false, state: 'trial_expired' }));
-    const billing = { policy: { enabled: true }, writeAccess } as unknown as BillingService;
+    const billing = { accessPolicy: { enabled: true }, writeAccess } as unknown as BillingService;
     const result = (method: string, controller: object, role?: UserRole) =>
       (async () => {
         try {
@@ -212,7 +212,7 @@ describe('billing access state', () => {
 
   it('Step 6: the 402 keeps its message and adds a stable reason code for each state without access', async () => {
     const body = async (state: string) => {
-      const billing = { policy: { enabled: true }, writeAccess: async () => ({ hasAccess: false, state }) } as unknown as BillingService;
+      const billing = { accessPolicy: { enabled: true }, writeAccess: async () => ({ hasAccess: false, state }) } as unknown as BillingService;
       try {
         await new BillingAccessInterceptor(billing, new Reflector()).intercept(
           {

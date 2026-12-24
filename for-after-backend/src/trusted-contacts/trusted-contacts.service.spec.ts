@@ -69,7 +69,7 @@ const setup = (env: Record<string, string> = {}, owner: object = inTrial()) => {
         $transaction: (fn: (tx: typeof db) => unknown) => fn(db),
       } as unknown as PrismaService,
       invitations as unknown as TrustedContactInvitationsService,
-      { get: (key: string) => env[key] } as unknown as ConfigService,
+      { get: (key: string) => ({ BILLING_REQUIRE_PLAN: 'false', ...env })[key] } as unknown as ConfigService,
     ),
   };
 };

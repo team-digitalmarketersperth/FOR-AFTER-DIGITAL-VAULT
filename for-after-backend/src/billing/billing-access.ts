@@ -76,6 +76,19 @@ export function billingPolicy(
   return { enabled, enforceFrom };
 }
 
+/**
+ * Access enforcement is independent of selling plans: every Customer, including older accounts, needs an active trial
+ * or plan to write, while BILLING_ENABLED still controls new trials and Checkout. Fails closed: only an explicit
+ * BILLING_REQUIRE_PLAN=false (local work, general tests) brings back the billing-off and grandfathered exemptions, so
+ * an unset or mistyped value never gives unpaid accounts storage.
+ */
+export function billingAccessPolicy(get: (key: string) => string | undefined): BillingPolicy {
+  const policy = billingPolicy(get);
+  return get('BILLING_REQUIRE_PLAN') === 'false'
+    ? policy
+    : { enabled: true, enforceFrom: new Date(0) };
+}
+
 /** The User fields accessState() reads, for callers that resolve it inside their own transaction. */
 export const accessInputsSelect = {
   createdAt: true,
@@ -382,8 +395,8 @@ type Access = {
 const inEnforcedTrial = (a: Access) => a.enforced && a.state === 'trial_active';
 /**
  * Whether the account's storage/count allowances actually apply now: unenforced (billing off, grandfathered) or
- * entitled. Otherwise (trial not started or ended, payment pending, plan unresolved, access ended) the numbers
- * entitlements() returns are only the enforcement fallback and must not be shown as an entitlement.
+ * entitled. Otherwise (trial not started or ended, payment pending, plan unresolved, access ended) StorageQuota uses 0,
+ * never the configured fallback that entitlements() returns.
  */
 export const allowanceApplies = (a: Access) => !a.enforced || ENTITLED_STATES.includes(a.state);
 

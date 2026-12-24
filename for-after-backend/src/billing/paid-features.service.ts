@@ -5,7 +5,7 @@ import { MediaKind, type Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   allowedMediaKinds,
-  billingPolicy,
+  billingAccessPolicy,
   type BillingPolicy,
   paidFeatureError,
   resolveAccess,
@@ -28,7 +28,7 @@ export class PaidFeatures {
     private readonly prisma: PrismaService,
     config: ConfigService,
   ) {
-    this.policy = billingPolicy((key) => config.get<string>(key));
+    this.policy = billingAccessPolicy((key) => config.get<string>(key));
   }
 
   /**

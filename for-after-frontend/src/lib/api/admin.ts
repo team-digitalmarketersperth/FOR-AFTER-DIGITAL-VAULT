@@ -682,6 +682,8 @@ export type BillingFilters = {
 export type BillingPage = Page<BillingSummary> & {
   evaluatedAt: string;
   enabled: boolean;
+  /** Access can remain enforced while new trials and purchases are disabled. */
+  accessEnforced?: boolean;
   enforceFrom: string | null;
   /** multipleSubscriptions (Readiness S2-001): accounts holding more than one live subscription, over every filter. */
   /** openCheckoutsBesideSubscription: open Checkout sessions whose expiry hasn't succeeded although the account holds a subscription. */

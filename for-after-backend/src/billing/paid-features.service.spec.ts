@@ -39,7 +39,7 @@ const setup = (env: Record<string, string>, row: object) => {
   const prisma = { user: { findUniqueOrThrow } };
   const features = new PaidFeatures(
     prisma as unknown as PrismaService,
-    { get: (k: string) => env[k] } as unknown as ConfigService,
+    { get: (k: string) => ({ BILLING_REQUIRE_PLAN: 'false', ...env })[k] } as unknown as ConfigService,
   );
   return { features, findUniqueOrThrow };
 };

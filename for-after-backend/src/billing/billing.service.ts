@@ -22,6 +22,7 @@ import {
   answeredQuestions,
   billingListedWhere,
   billingPolicy,
+  billingAccessPolicy,
   creationCaps,
   recipientLimit,
   featureAccess,
@@ -139,6 +140,7 @@ const RECONCILE_LEASE_MS = 10 * 60 * 1000;
 export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(BillingService.name);
   readonly policy: BillingPolicy;
+  readonly accessPolicy: BillingPolicy;
   private readonly prices: PriceCatalog;
   private readonly appUrl: string;
   readonly reconcileMs: number;
@@ -158,6 +160,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       throw new Error('Live billing needs the subscription-after-death decision first: see docs/billing.md §7 (BILLING_AFTER_DEATH_POLICY_APPROVED).');
     }
     this.policy = { enabled, enforceFrom };
+    this.accessPolicy = billingAccessPolicy((key) => config.get<string>(key));
     // Updated Plans Step 6: explicit tier/interval price settings, validated here (a duplicate id fails start-up).
     this.prices = PriceCatalog.fromConfig((key) => config.get<string>(key));
     // Fixed return URLs on the app's own origin; never from the request.
@@ -300,7 +303,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private state(row: BillingRow, now: Date) {
-    return accessState({ userCreatedAt: row.createdAt, trial: row.trial, account: row.billingAccount }, this.policy, now);
+    return accessState({ userCreatedAt: row.createdAt, trial: row.trial, account: row.billingAccount }, this.accessPolicy, now);
   }
 
   private async row(userId: string) {
@@ -312,9 +315,9 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     return (await this.writeAccess(userId, now)).hasAccess;
   }
 
-  /** hasAccess plus the state it came from (Step 6: the 402's reason code). Server time; billing off reads nothing. */
+  /** hasAccess plus the state it came from. Only disabled access enforcement skips the database read. */
   async writeAccess(userId: string, now = new Date()): Promise<{ hasAccess: boolean; state: AccessState }> {
-    if (!this.policy.enabled) return { hasAccess: true, state: 'no_billing_record' };
+    if (!this.accessPolicy.enabled) return { hasAccess: true, state: 'no_billing_record' };
     const { hasAccess, state } = this.state(await this.row(userId), now);
     return { hasAccess, state };
   }
@@ -327,6 +330,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     return {
       enabled: this.policy.enabled,
       ...a,
+      trialEligible: this.policy.enabled && a.trialEligible,
       // Trial Step 3: the caps the create routes enforce (null = no trial cap); the app counts with the live lists.
       trialCaps: creationCaps(a),
       // Trial Step 5: question slots in use (My Story + My Wishes with written words), the count the saves enforce.
@@ -387,7 +391,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private productTier(a: ReturnType<BillingService['state']>, acct: { plan: string | null; tier: PaidTier | null } | null) {
-    const t = planTier(a, this.policy, acct);
+    const t = planTier(a, this.accessPolicy, acct);
     const definition = t.tier ? PLAN_DEFINITIONS[t.tier] : null;
     const inEffect = t.tier ? PLAN_IN_EFFECT[t.tier] : [];
     return {
@@ -1024,7 +1028,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const summarySql = Prisma.sql`
       SELECT state, count(*)::int AS n, count(*) FILTER (WHERE synced)::int AS verified
       FROM (
-        SELECT ${accessStateSql(this.policy, now)} AS state, b."syncedAt" IS NOT NULL AS synced
+        SELECT ${accessStateSql(this.accessPolicy, now)} AS state, b."syncedAt" IS NOT NULL AS synced
         FROM "User" u
         LEFT JOIN "CustomerTrial" t ON t."userId" = u.id
         LEFT JOIN "BillingAccount" b ON b."userId" = u.id
@@ -1064,7 +1068,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     return {
       evaluatedAt: now.toISOString(),
       enabled: this.policy.enabled,
-      enforceFrom: this.policy.enforceFrom?.toISOString() ?? null,
+      accessEnforced: this.accessPolicy.enabled,
+      enforceFrom: this.accessPolicy.enforceFrom?.toISOString() ?? null,
       // Accounts in scope (each once, in exactly one state: the states add up to `accounts`); `verified` = accounts
       // with a stored Stripe verification time (syncedAt).
       summary: { accounts: records, verified, states, multipleSubscriptions, openCheckoutsBesideSubscription, checkoutsAwaitingOutcome },

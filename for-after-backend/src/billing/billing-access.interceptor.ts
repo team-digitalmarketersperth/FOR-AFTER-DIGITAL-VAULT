@@ -13,7 +13,7 @@ export const PLAN_UNRESOLVED_MESSAGE = 'We couldn’t match your subscription to
 
 /**
  * Runs after the route guards, so req.user is the session's Customer. Only
- * Customers are ever gated; billing off means nothing is gated. Reads the matched
+ * Customers are ever gated; access policy is independent of new purchases. Reads the matched
  * route's metadata (@RequiresPlan), never the URL: Express routes case-insensitively,
  * so a URL check can be walked around with /MESSAGES.
  */
@@ -27,7 +27,7 @@ export class BillingAccessInterceptor implements NestInterceptor {
   async intercept(context: ExecutionContext, next: CallHandler) {
     const req = context.switchToHttp().getRequest<Request>();
     if (
-      this.billing.policy.enabled &&
+      this.billing.accessPolicy.enabled &&
       req.user?.role === UserRole.CUSTOMER &&
       WRITES.has(req.method) &&
       this.reflector.getAllAndOverride<boolean>(REQUIRES_PLAN, [context.getHandler(), context.getClass()])

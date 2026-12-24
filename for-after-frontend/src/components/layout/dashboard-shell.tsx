@@ -111,7 +111,7 @@ const readOnlyHref = (pathname: string) => {
 };
 
 /**
- * Billing on and no access (Step 6: an ended trial, or another state without access): what is saved stays readable,
+ * No access, whether or not plans are on sale (Step 6: an ended trial, or another state without access): what is saved stays readable,
  * downloadable and deletable, so every page stays open under a compact notice. Pages only for adding or changing
  * content explain instead (with a way back to read-only viewing, no redirect), and links to them open the shared plan
  * dialog. The plan is re-read when the trial ends, on tab focus and after any refused write. UX only: the API refuses
@@ -148,7 +148,7 @@ function PlanAccess({ children }: { children: ReactNode }) {
   };
   const planLink = data && (
     <Button asChild size="sm">
-      <Link href="/settings/plan">{PLAN_ACTION[data.state] ?? 'View your plan'}</Link>
+      <Link href="/settings/plan">{data.enabled ? (PLAN_ACTION[data.state] ?? 'View your plan') : 'View your plan'}</Link>
     </Button>
   );
   const back = readOnlyHref(pathname);

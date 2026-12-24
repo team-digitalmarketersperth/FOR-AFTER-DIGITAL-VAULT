@@ -65,7 +65,7 @@ const setup = (env: Record<string, string> = {}, user: object = inTrial()) => {
     service: new RecipientsService(
       { recipient, recipientPhoto, $transaction, customerActivity } as unknown as PrismaService,
       cleanup as unknown as MediaCleanup,
-      { get: (key: string) => env[key] } as unknown as ConfigService,
+      { get: (key: string) => ({ BILLING_REQUIRE_PLAN: 'false', ...env })[key] } as unknown as ConfigService,
     ),
   };
 };

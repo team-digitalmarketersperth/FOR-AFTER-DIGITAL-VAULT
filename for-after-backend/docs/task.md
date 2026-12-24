@@ -64,6 +64,9 @@ Snapshot of the working tree on **2026-11-03**: last commit `345ad28` (2026-11-0
 - [~] **Billing** — built and disabled; needs Stripe products/prices, keys, live webhook and the §50 replay test
       (Updated Plans Steps 2–8 verified locally with fake Stripe on 2026-11-19; open: sandbox payment test, marketing
       pricing URL, Premium/live prices, legacy-tier migration, grandfathered policy, tier switching, unresolved-price approval)
+- [~] **Task 22: controlled live purchase and portal test** — not complete. The unpaid-storage correction (PR #17) is
+      ready for review, not merged or deployed; the purchase and portal tests have not started. Details:
+      [Task 22](#task-22--unpaid-storage-correction-and-live-purchase-test-2026-12-24)
 - [~] **Email (Microsoft Graph)** — live-verified locally 2026-10-22; production credential + SPF/DKIM/DMARC open
 - [~] **Media** — production ImageKit keys and retiring the legacy B2 bucket open
 - [~] **Staging** — Railway demo live; worker service, CI, separate secrets and QA open
@@ -1486,6 +1489,33 @@ Frontend testing (component + Playwright E2E) is tracked in phase 24 and applies
 > 9/9, account-recovery e2e, backend unit, oxlint, tsc; frontend Create admin/invitation tests 5/5 and admin/auth/
 > account/layout 184/184, typecheck, eslint. **Not run:** `next build`, backend `npm run build`, Playwright, a manual
 > sign-in as the promoted account.
+
+### Task 22 · Unpaid storage correction and live purchase test (2026-12-24)
+
+**Status: open.** The correction is built and tested in PR #17. It is **not merged or deployed**, so production still has the
+issue. The live purchase and portal tests have not started.
+
+**Issue:** after a cancelled Checkout, an unpaid customer still saw a 5 GB allowance and could create and upload.
+**Root cause:** cancelling granted nothing; the access was already there. With `BILLING_ENABLED` off, or for an account older
+than `BILLING_ENFORCE_FROM`, every customer counted as exempt: writes were open and storage fell back to
+`STORAGE_LIMIT_BYTES` (default 5 GiB). An ended trial or plan also reported that fallback, though its writes were refused.
+
+- [x] Backend: `billingAccessPolicy()` separates access from selling. Every customer needs an active trial, paid coverage or
+      renewal grace. It fails closed: only `BILLING_REQUIRE_PLAN=false` (local work, general tests) restores the exemptions
+- [x] Enforced on the server: the write gate on every content, media, draft, schedule and AI route (402); storage
+      reservation and usage (0 bytes); the per-feature, people, memory, question and AI limits use the same decision
+- [x] Frontend: read-only notice "Creating and editing are paused", no 5 GB, no trial or purchase offer while sales are off
+- [x] Saved content stays readable, downloadable and deletable; no migration and no data change
+- [x] Tests on `71f71a5`: GitHub Actions all pass: backend unit 1787, e2e 988 (two full runs), frontend 991, secret scans.
+      New `test/unpaid-access.e2e-spec.ts` fails when the old exemption is restored
+- [x] Real browser against the corrected local API and PostgreSQL (one synthetic unpaid account, sales off): dashboard, plan
+      page after a cancelled Checkout, storage, new message, people; direct API create 402, Checkout 503
+- [ ] Review and merge PR #17; deploy the API, then the frontend (owner approval)
+- [ ] Check an unpaid account in production after deployment
+- [ ] Controlled live purchase (AUD 5.99) and customer portal test (owner approval and payment method)
+- [ ] Before live billing: unpaid renewal invoices after a verified death; Terms, Privacy and marketing wording
+
+Stripe is a fake in all these tests: no sandbox or live payment was made for this correction. FE-20 is not part of this task.
 
 ### 22 · Admin portal — 🟡 6 (+1 partly) of 7
 

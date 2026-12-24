@@ -238,3 +238,24 @@ describe('Expired trial: read-only access (Step 6)', () => {
     expect(box).toHaveValue('Something small. More. Still typing.');
   }, 15_000);
 });
+
+describe('Read-only while sales are disabled', () => {
+  it('blocks a direct create route and does not offer an unavailable free trial', async () => {
+    shell('/messages/new', json(200, status({ enabled: false, state: 'trial_available', trial: null })));
+    expect(await screen.findByRole('heading', { name: 'Creating and editing are paused' })).toBeInTheDocument();
+    expect(screen.queryByText('Page content')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Start free trial' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View your plan' })).toHaveAttribute('href', '/settings/plan');
+  });
+
+  it('keeps existing content readable with an accurate notice', async () => {
+    shell('/messages', json(200, status({ enabled: false, state: 'trial_available', trial: null })));
+    expect(await screen.findByRole('region', { name: 'Creating and editing are paused' })).toBeInTheDocument();
+    expect(screen.getByText('Page content')).toBeInTheDocument();
+  });
+
+  it('a payment still being confirmed keeps its own explanation', async () => {
+    shell('/messages', json(200, status({ enabled: false, state: 'payment_pending', trial: null })));
+    expect(await screen.findByRole('region', { name: 'Your payment hasn’t been confirmed yet' })).toBeInTheDocument();
+  });
+});

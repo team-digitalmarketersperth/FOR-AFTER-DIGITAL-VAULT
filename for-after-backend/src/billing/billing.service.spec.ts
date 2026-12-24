@@ -5,7 +5,7 @@ import { AFTER_DEATH_POLICY_VERSION } from './billing-access.js';
 import { BillingService } from './billing.service.js';
 import { StripeGateway } from './stripe-gateway.js';
 
-const config = (env: Record<string, string> = {}) => ({ get: (k: string) => env[k] }) as unknown as ConfigService;
+const config = (env: Record<string, string> = {}) => ({ get: (k: string) => ({ BILLING_REQUIRE_PLAN: 'false', ...env })[k] }) as unknown as ConfigService;
 // Any database use fails the test: the disabled state must not even read.
 const noDb = new Proxy({}, { get: () => { throw new Error('database used'); } }) as unknown as PrismaService;
 
