@@ -699,8 +699,9 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       const { url } = await this.stripe.createPortal(account.stripeCustomerId, `${this.appUrl}/settings/plan`);
       return { url };
     } catch (err) {
-      // The code only (e.g. resource_missing): Stripe's message can carry the customer id.
-      this.logger.error(`billing_portal_failed user ${userId} code ${(err as { code?: string }).code ?? 'unknown'}`);
+      // Type, status and code only (a permission or configuration error has no code): Stripe's message can carry the customer id.
+      const { type, statusCode, code } = err as { type?: string; statusCode?: number; code?: string };
+      this.logger.error(`billing_portal_failed user ${userId} type ${type ?? 'unknown'} status ${statusCode ?? 'none'} code ${code ?? 'none'}`);
       throw new ServiceUnavailableException(PORTAL_UNAVAILABLE);
     }
   }

@@ -35,10 +35,12 @@ for (const f of git('ls-files', '-z').split('\0').filter(Boolean)) {
 }
 const base = process.argv[2];
 if (base && !/^0+$/.test(base)) {
+  // By name, so renames, quoted paths and files added in a merge commit are seen too (the patch below shows none of them).
+  for (const f of git('log', '-m', '--no-renames', '--diff-filter=d', '--name-only', '-z', '--format=', `${base}..HEAD`).split('\0'))
+    if (LOCAL_ONLY.test(f.trim())) bad.add(`tracked-postman-workspace: history ${f.trim()}`);
   let file = '';
   for (const line of git('log', '-p', '--no-color', '--format=', `${base}..HEAD`).split('\n')) {
     if (line.startsWith('diff --git ')) file = line.split(' b/')[1] ?? '';
-    else if (line.startsWith('new file') && LOCAL_ONLY.test(file)) bad.add(`tracked-postman-workspace: history ${file}`);
     else if (line.startsWith('+') && !line.startsWith('+++')) check(line.slice(1), `history ${file}`);
   }
 }

@@ -650,6 +650,18 @@ describe('Sales disabled with access enforcement', () => {
     routes({ ...PREMIUM, ...OFF, state: 'payment_issue', subscription: { ...PREMIUM.subscription!, status: 'canceled', graceEndsAt: END } });
     renderWithClient(<PlanPage />);
     expect(await screen.findByText(/New plans aren’t available right now\./)).toBeInTheDocument();
-    expect(screen.queryByText(/Choose a plan|subscription isn’t affected/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Choose a plan|subscription isn’t affected|keeps its current access/)).not.toBeInTheDocument();
+  });
+
+  it('a failed payment never points at a Manage billing button that isn’t there; an unresolved plan isn’t called unaffected', async () => {
+    routes({ ...PREMIUM, ...OFF, canManageSubscription: false, state: 'payment_issue', subscription: { ...PREMIUM.subscription!, status: 'past_due', graceEndsAt: END } });
+    const { unmount } = renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/Update your payment details to keep your plan/)).toBeInTheDocument();
+    expect(screen.queryByText(/with Manage billing/)).not.toBeInTheDocument();
+    unmount();
+    routes({ ...PREMIUM, ...OFF, state: 'plan_unresolved', hasAccess: false });
+    renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/couldn’t match it to one of our/)).toBeInTheDocument();
+    expect(screen.queryByText(/isn’t affected/)).not.toBeInTheDocument();
   });
 });

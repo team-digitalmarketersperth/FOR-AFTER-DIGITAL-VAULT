@@ -264,6 +264,10 @@ function Current({ b }: { b: BillingStatus }) {
   const portal = useBillingRedirect("portal");
   const once = useOnce();
   const { name, detail } = planName(b);
+  // Never points at a button that isn't there.
+  const withPortal = b.canManageSubscription ? " with Manage billing" : "";
+  // An unresolved plan and a subscription cancelled for non-payment have their own full explanation below.
+  const explained = b.state === "plan_unresolved" || (b.state === "payment_issue" && !purchase(b).holds);
   return (
     <section
       aria-labelledby="current-plan"
@@ -321,7 +325,7 @@ function Current({ b }: { b: BillingStatus }) {
         )}
       </dl>
       {!b.enabled ? (
-        <p className="text-[15px] text-foreground-secondary">
+        !explained && <p className="text-[15px] text-foreground-secondary">
           {purchase(b).holds
             ? "New plans and free trials aren’t available right now. Your existing subscription isn’t affected."
             : b.hasAccess
@@ -364,7 +368,7 @@ function Current({ b }: { b: BillingStatus }) {
         ) : (
           <Note tone="warning">
             Your last payment didn’t go through. Update your payment details
-            with Manage billing to keep your plan. After the date above you can
+            {withPortal} to keep your plan. After the date above you can
             still view, download and delete what you’ve saved, but not add or
             change anything.
           </Note>
@@ -372,7 +376,7 @@ function Current({ b }: { b: BillingStatus }) {
       {retrying(b) && (
         <Note tone="warning">
           Your payment still hasn’t gone through. Update your payment details
-          with Manage billing to restore your plan. Until then you can still
+          {withPortal} to restore your plan. Until then you can still
           view, download and delete what you’ve saved, but not add or change
           anything.
         </Note>

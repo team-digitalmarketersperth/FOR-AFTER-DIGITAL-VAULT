@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -245,6 +246,15 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
     expect(await billing(off.saved)).toMatchObject({ canManageSubscription: false });
     await off.saved.post(portal).send({ customer: cus }).expect(404);
     expect(fake.createPortal).toHaveBeenCalledTimes(1);
+    // A suspended or deceased owner's open session is refused before anything reaches Stripe.
+    for (const status of ['SUSPENDED', 'PASSED'] as const) {
+      const other = (await signIn(salesOff)).fresh;
+      await prisma.user.update({ where: { id: ids.fresh }, data: { status } });
+      await other.post(portal).expect(401);
+      await prisma.user.update({ where: { id: ids.fresh }, data: { status: 'ACTIVE' } });
+    }
+    expect(fake.createPortal).toHaveBeenCalledTimes(1);
+    off = await signIn(salesOff);
     // Managing is not buying: a subscriber gets no Checkout or trial either.
     await off.fresh.post(api('/billing/checkout')).send({ tier: 'PREMIUM', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(503);
     await off.fresh.post(api('/billing/trial')).expect(404);
@@ -257,8 +267,13 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
       expect(res.body.message).toMatch(/^Billing management isn’t available right now\. Your subscription hasn’t changed\./);
       expect(JSON.stringify(res.body)).not.toMatch(/cus_|sub_|stripe\.example/);
     };
-    fake.createPortal.mockRejectedValueOnce(Object.assign(new Error(`No such customer: '${cus}'`), { code: 'resource_missing' }));
+    fake.createPortal.mockRejectedValueOnce(Object.assign(new Error(`No such customer: '${cus}'`), { type: 'StripePermissionError', statusCode: 403 }));
+    const logged = vi.spyOn(Logger.prototype, 'error');
     await refused(off.fresh, true);
+    const lines = logged.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('billing_portal_'));
+    logged.mockRestore();
+    // Enough to tell a permission fault from an outage; never Stripe's text.
+    expect(lines).toEqual([`billing_portal_failed user ${ids.fresh} type StripePermissionError status 403 code none`]);
     fake.createPortal.mockClear();
     await prisma.billingAccount.update({ where: { userId: ids.fresh }, data: { livemode: true } });
     await refused(off.fresh, false);

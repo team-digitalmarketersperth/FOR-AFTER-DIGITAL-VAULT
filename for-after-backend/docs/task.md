@@ -1527,7 +1527,8 @@ than `BILLING_ENFORCE_FROM`, every customer counted as exempt: writes were open 
 - [~] Manage billing with sales off: the button showed but the server refused the portal (`portal()` checked
       `BILLING_ENABLED`). Now it needs only Stripe, a matching stored customer and a subscription; new trials and Checkouts
       stay off. Tested with a fake Stripe; **not deployed**, and no live subscriber exists to try it with
-- [ ] Secrets audit: one owner action open (details given to the owner directly, not here: this repository is public)
+- [~] Secrets audit: the reported password was changed, **confirmed by the owner** 2026-12-24, not independently verified.
+      Other old sign-in fields are still for the owner to check (listed to the owner directly: this repository is public)
 - [ ] Controlled live purchase (AUD 5.99) and customer portal test (owner approval and payment method)
 - [ ] Before live billing: unpaid renewal invoices after a verified death; Terms, Privacy and marketing wording
 
