@@ -1526,7 +1526,16 @@ than `BILLING_ENFORCE_FROM`, every customer counted as exempt: writes were open 
       customer without a plan, 402 `TRIAL_NOT_STARTED`, in the edge log; nothing was created
 - [~] Manage billing with sales off: the button showed but the server refused the portal (`portal()` checked
       `BILLING_ENABLED`). Now it needs only Stripe, a matching stored customer and a subscription; new trials and Checkouts
-      stay off. Tested with a fake Stripe; **not deployed**, and no live subscriber exists to try it with
+      stay off. PR #19 merged at the independently reviewed commit `aa3e1b4` (merge `9fae8d1`, same files) and **deployed**
+      2026-12-24: API `4150b71b` live 09:41 UTC, then frontend `655533c7` live 09:43 UTC. No migration, variable or Stripe
+      change. Tested with a fake Stripe only: **opening the real Stripe portal is still unverified** (no live subscriber)
+- [x] PR #19 post-release checks. Automated: services online, frontend on `9fae8d1`, no application error, signed-out billing
+      requests 401. Signed in, **reported by the owner from Claude in Chrome** with an authorised unpaid QA account,
+      2026-12-24 09:56:08 UTC: `GET /billing` 200 with `enabled: false`, no access, subscription or trial; one empty
+      `POST /recipients` 402 `TRIAL_NOT_STARTED`; recipients 0 before and after. The edge log shows that single 402 at
+      09:56:08.791 UTC on the new release, and no other signed-in write; it does not record the account, code or body
+- Rollback for PR #19: API to `00f61e6c`, frontend to `5f4a1d81` (both `7ffd979`); keeps the after-death policy and the
+  unpaid restriction, but Manage billing is refused again while sales are off
 - [~] Secrets audit: the reported password was changed, **confirmed by the owner** 2026-12-24, not independently verified.
       Other old sign-in fields are still for the owner to check (listed to the owner directly: this repository is public)
 - [ ] Controlled live purchase (AUD 5.99) and customer portal test (owner approval and payment method)
