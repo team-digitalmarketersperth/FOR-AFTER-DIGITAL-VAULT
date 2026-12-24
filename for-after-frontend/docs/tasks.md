@@ -572,6 +572,9 @@ Report: `for-after-backend/docs/updated-plans-step-7-report.md` (Refinement 2).
 
 ## Task 22: no default access for unpaid customers (2026-12-24, PR #17, deployed `7ffd979`)
 
+- [~] Manage billing works with sales off (not deployed yet): the button follows the server's `canManageSubscription`; a
+      subscriber it can't open the portal for sees "Contact support"; no "choose a plan" advice while none is on sale
+
 Details: `for-after-backend/docs/task.md` (Task 22). Affects the FE-9 storage meter; FE-9 keeps its status; the owner's
 signed-in production check passed on 2026-12-24.
 - `plan-lock.tsx`, `trial-cap.tsx`, `dashboard-shell.tsx`: locked whenever the API says `hasAccess: false`, whether or not

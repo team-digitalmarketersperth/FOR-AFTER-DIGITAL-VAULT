@@ -22,7 +22,7 @@ export type CheckoutOption = { tier: PaidTier; interval: PlanKey };
 export type CheckoutInput = CheckoutOption & { afterDeathPolicyVersion: string };
 
 export type BillingStatus = {
-  /** The launch gate: false = plans and trials are not available at all. */
+  /** The sales switch: false = no new plan or trial. An existing subscription can still be managed. */
   enabled: boolean;
   state: AccessState;
   enforced: boolean;
@@ -57,6 +57,7 @@ export type BillingStatus = {
   };
   /** Step 7: the server's approved plan matrix (the comparison's numbers come only from here). */
   planDefinitions?: Record<'FREE_TRIAL' | PaidTier, PlanDefinition>;
+  /** The server would open Stripe's portal for this account now; independent of `enabled`. */
   canManageSubscription: boolean;
   /** Trial caps the API enforces on creating records; null = no trial cap (paid, exempt, billing off). */
   trialCaps?: { recipients: number | null; trustedContacts: number | null; questions?: number | null; memories?: number | null };

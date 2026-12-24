@@ -105,6 +105,11 @@ failed. If the plan cannot be read nothing is hidden and the shell says so ("Che
   of record) on by default and Stripe then refuses `adaptive_pricing` off, so the opt-out must be explicit. It applies per
   session; the account default is unchanged. This does not settle tax: any obligation stays with For After (unverified).
 - **Portal** `POST /billing/portal`: Stripe's Customer Portal for an account with a subscription (cancel, payment details).
+  **Works with `BILLING_ENABLED` off** (since 2026-12-24): that switch stops new trials and Checkouts, never the
+  management of a subscription that exists. It needs Stripe configured and a stored customer from the same Stripe mode;
+  `canManageSubscription` in `GET /billing` uses the same rule, so the button shows only when the route can answer. Only the
+  stored customer and the fixed return URL are sent (the account's default portal configuration). No subscription: 404.
+  Stripe not configured, other mode or a Stripe error: 503 with nothing private; logged as `billing_portal_*`, never a URL.
 - **Webhook** `POST /webhooks/stripe` (no session; `rawBody` enabled in `main.ts`): `Stripe.webhooks.constructEvent`
   over the raw body; missing/invalid signature 400; `livemode` must match the key's mode (400 otherwise). Handled:
   `checkout.session.completed`, `customer.subscription.*`, `invoice.*`. The customer must be one this app created (else

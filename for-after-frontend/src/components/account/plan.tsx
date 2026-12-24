@@ -322,9 +322,11 @@ function Current({ b }: { b: BillingStatus }) {
       </dl>
       {!b.enabled ? (
         <p className="text-[15px] text-foreground-secondary">
-          {b.hasAccess
-            ? "Plans and free trials aren’t available yet. Your account keeps its current access."
-            : "Plans and free trials aren’t available right now. Creating, editing and uploads need an active trial or plan. You can still view, download and delete your existing content."}
+          {purchase(b).holds
+            ? "New plans and free trials aren’t available right now. Your existing subscription isn’t affected."
+            : b.hasAccess
+              ? "Plans and free trials aren’t available yet. Your account keeps its current access."
+              : "Plans and free trials aren’t available right now. Creating, editing and uploads need an active trial or plan. You can still view, download and delete your existing content."}
         </p>
       ) : b.state === "no_billing_record" ? (
         <p className="text-[15px] text-foreground-secondary">
@@ -354,8 +356,10 @@ function Current({ b }: { b: BillingStatus }) {
           <Note tone="warning">
             Your payment didn’t go through, so your subscription was cancelled.
             You keep full access until the date above. After that you can still
-            view, download and delete what you’ve saved. Choose a plan below to
-            continue.
+            view, download and delete what you’ve saved.{" "}
+            {b.enabled
+              ? "Choose a plan below to continue."
+              : "New plans aren’t available right now."}
           </Note>
         ) : (
           <Note tone="warning">
@@ -419,6 +423,16 @@ function Current({ b }: { b: BillingStatus }) {
         </Note>
       )}
       <PlanActions b={b} />
+      {!b.canManageSubscription && purchase(b).holds && b.state !== "plan_unresolved" && (
+        <Note tone="info">
+          Billing management isn’t available right now. Your subscription hasn’t
+          changed.{" "}
+          <Link href="/support/new" className="underline underline-offset-2">
+            Contact support
+          </Link>{" "}
+          to change or cancel it.
+        </Note>
+      )}
       {b.canManageSubscription && (
         <div className="grid gap-2">
           <FormError error={portal.error} />
