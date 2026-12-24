@@ -572,8 +572,8 @@ Report: `for-after-backend/docs/updated-plans-step-7-report.md` (Refinement 2).
 
 ## Task 22: no default access for unpaid customers (2026-12-24, PR #17, deployed `7ffd979`)
 
-Details: `for-after-backend/docs/task.md` (Task 22). Affects the FE-9 storage meter; FE-9 keeps its status, and this change
-still needs its signed-in production check.
+Details: `for-after-backend/docs/task.md` (Task 22). Affects the FE-9 storage meter; FE-9 keeps its status; the owner's
+signed-in production check passed on 2026-12-24.
 - `plan-lock.tsx`, `trial-cap.tsx`, `dashboard-shell.tsx`: locked whenever the API says `hasAccess: false`, whether or not
   plans are on sale. While sales are off: "Creating and editing are paused", with no trial or purchase offer.
 - `account/plan.tsx`: "No plan yet", "Read-only", usage without an allowance; admin Billing separates sales from enforcement.
