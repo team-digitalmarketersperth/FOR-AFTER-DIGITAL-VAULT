@@ -65,7 +65,7 @@ Snapshot of the working tree on **2026-11-03**: last commit `345ad28` (2026-11-0
       (Updated Plans Steps 2–8 verified locally with fake Stripe on 2026-11-19; open: sandbox payment test, marketing
       pricing URL, Premium/live prices, legacy-tier migration, grandfathered policy, tier switching, unresolved-price approval)
 - [~] **Task 22: controlled live purchase and portal test** — not complete. The unpaid-storage correction (PR #17) is
-      ready for review, not merged or deployed; the purchase and portal tests have not started. Details:
+      deployed (`7ffd979`, 2026-12-24); signed-in production check, purchase and portal tests still open. Details:
       [Task 22](#task-22--unpaid-storage-correction-and-live-purchase-test-2026-12-24)
 - [~] **Email (Microsoft Graph)** — live-verified locally 2026-10-22; production credential + SPF/DKIM/DMARC open
 - [~] **Media** — production ImageKit keys and retiring the legacy B2 bucket open
@@ -1492,8 +1492,8 @@ Frontend testing (component + Playwright E2E) is tracked in phase 24 and applies
 
 ### Task 22 · Unpaid storage correction and live purchase test (2026-12-24)
 
-**Status: open.** The correction is built and tested in PR #17. It is **not merged or deployed**, so production still has the
-issue. The live purchase and portal tests have not started.
+**Status: open.** The correction (PR #17, merge `7ffd979`) is **deployed to production** since 2026-12-24. The signed-in
+production check, the live purchase and the portal test are still to do.
 
 **Issue:** after a cancelled Checkout, an unpaid customer still saw a 5 GB allowance and could create and upload.
 **Root cause:** cancelling granted nothing; the access was already there. With `BILLING_ENABLED` off, or for an account older
@@ -1510,8 +1510,15 @@ than `BILLING_ENFORCE_FROM`, every customer counted as exempt: writes were open 
       New `test/unpaid-access.e2e-spec.ts` fails when the old exemption is restored
 - [x] Real browser against the corrected local API and PostgreSQL (one synthetic unpaid account, sales off): dashboard, plan
       page after a cancelled Checkout, storage, new message, people; direct API create 402, Checkout 503
-- [ ] Review and merge PR #17; deploy the API, then the frontend (owner approval)
-- [ ] Check an unpaid account in production after deployment
+- [x] Owner approved the release. PR #17 merged at the reviewed commit `931ac2b` (merge `7ffd979`, same files). API deployment
+      `00f61e6c` live 05:15 UTC, then frontend `5f4a1d81` live 05:17 UTC. No migration, variable or Stripe change
+- [x] Billing confirmed off: `BILLING_ENFORCE_FROM` is absent and the API refuses to start with billing on without it.
+      `BILLING_REQUIRE_PLAN` and `BILLING_AFTER_DEATH_POLICY_APPROVED` are absent
+- [x] Production signed-out checks: readiness ok, frontend on `7ffd979`, public pages 200, customer API 401, unsigned Stripe
+      webhook 400, wrong login 401
+- [ ] Signed-in production check with an unpaid account: sign-in, 0 storage, create/edit/upload refused, saved content opens
+      (owner). Until then enforcement is proven by tests only, not in production
+- Rollback: API to `7dcd7ad3`, frontend to `8c6614de` (both `73cc1eb`); it reopens unpaid access. Never earlier than `73cc1eb`
 - [ ] Controlled live purchase (AUD 5.99) and customer portal test (owner approval and payment method)
 - [ ] Before live billing: unpaid renewal invoices after a verified death; Terms, Privacy and marketing wording
 
