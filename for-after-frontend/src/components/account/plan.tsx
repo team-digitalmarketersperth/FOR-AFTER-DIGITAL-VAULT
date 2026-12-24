@@ -395,7 +395,8 @@ function Current({ b }: { b: BillingStatus }) {
           Your plan won’t renew. You keep full access until the date above.
         </Note>
       )}
-      {b.enforced &&
+      {b.enabled &&
+        b.enforced &&
         !b.hasAccess &&
         b.state !== "plan_unresolved" &&
         b.state !== "payment_pending" &&

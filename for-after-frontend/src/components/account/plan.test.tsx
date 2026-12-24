@@ -614,6 +614,7 @@ describe('Sales disabled with access enforcement', () => {
     expect(m).not.toHaveTextContent(/5\.0 GB/);
     expect(within(m).queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.queryByText(/Your current access|keeps its current access/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Choose a plan/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Start free trial' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /checkout/i })).not.toBeInTheDocument();
   });

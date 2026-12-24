@@ -570,6 +570,16 @@ Report: `for-after-backend/docs/updated-plans-step-7-report.md` (Refinement 2).
   - Grandfathered accounts still see Choose a plan (policy open).
   - Sandbox payments.
 
+## Task 22: no default access for unpaid customers (2026-12-24, PR #17, not merged or deployed)
+
+Details: `for-after-backend/docs/task.md` (Task 22). Affects the FE-9 storage meter; FE-9 keeps its status, and this change
+still needs its production check.
+- `plan-lock.tsx`, `trial-cap.tsx`, `dashboard-shell.tsx`: locked whenever the API says `hasAccess: false`, whether or not
+  plans are on sale. While sales are off: "Creating and editing are paused", with no trial or purchase offer.
+- `account/plan.tsx`: "No plan yet", "Read-only", usage without an allowance; admin Billing separates sales from enforcement.
+- `expiry-draft.test.tsx`: the CI failure was a race in the test (it read the tab copy before the effect that writes it).
+- Verified: 73 files, 991/991; type check and lint clean; browser check against the real local API.
+
 ## ⏭️ Next: Step 23 (proposal, not started)
 
 See the backend roadmap (`for-after-backend/docs/task.md`). FE-20 (billing) and FE-29/30 (WordPress) are the remaining
