@@ -35,6 +35,14 @@ describe('BillingService launch gate', () => {
     expect(build({ STRIPE_SECRET_KEY: 'sk_live_x' }).policy.enabled).toBe(false);
   });
 
+  it('the portal opens with the account default configuration: only the stored customer and the return URL are sent', async () => {
+    const gateway = new StripeGateway(config({ STRIPE_SECRET_KEY: 'sk_test_x' }));
+    const create = vi.fn(async () => ({ url: 'https://billing.stripe.example/p/x' }));
+    Object.assign(gateway, { stripe: { billingPortal: { sessions: { create } } } });
+    await gateway.createPortal('cus_x', 'https://app.example.test/settings/plan');
+    expect(create.mock.calls).toEqual([[{ customer: 'cus_x', return_url: 'https://app.example.test/settings/plan' }]]);
+  });
+
   it('test keys are test mode; only a live key is live mode', () => {
     expect(new StripeGateway(config({ STRIPE_SECRET_KEY: 'sk_test_x' })).livemode).toBe(false);
     expect(new StripeGateway(config({ STRIPE_SECRET_KEY: 'sk_live_x' })).livemode).toBe(true);

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -39,6 +40,7 @@ import { verifyEmail } from './verify-email.js';
 const WHSEC = 'whsec_test_fictional_secret_for_unpaid';
 const DAY = 86_400_000;
 const PREMIUM = 'price_unpaid_premium_month';
+const PORTAL_URL = 'https://billing.stripe.example/p/unpaid';
 
 describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)', () => {
   type Agent = ReturnType<typeof request.agent>;
@@ -51,6 +53,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
   const ENV = {
     BILLING_ENABLED: 'true',
     BILLING_REQUIRE_PLAN: '',
+    FRONTEND_URL: 'http://localhost:3000',
     BILLING_ENFORCE_FROM: new Date(run - 60_000).toISOString(),
     STRIPE_SECRET_KEY: 'sk_test_fictional_not_a_real_key',
     STRIPE_WEBHOOK_SECRET: WHSEC,
@@ -67,6 +70,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
   let prisma: PrismaService;
   let onSale: NestExpressApplication;
   let salesOff: NestExpressApplication;
+  let noStripe: NestExpressApplication;
   let on: Record<Name, Agent>;
   let off: Record<Name, Agent>;
 
@@ -85,6 +89,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
     retrievePrice: vi.fn(async (id: string) => ({ id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: 599, recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price),
     retrieveSubscription: vi.fn(async () => subscription),
     listSubscriptions: vi.fn(async () => (subscription ? [subscription] : [])),
+    createPortal: vi.fn(async (_customer: string, _returnUrl: string) => ({ url: PORTAL_URL }) as Stripe.BillingPortal.Session),
     paidInvoices: vi.fn(async (): Promise<Stripe.Invoice[]> => []),
   };
 
@@ -173,6 +178,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
   beforeAll(async () => {
     onSale = await boot();
     salesOff = await boot({ BILLING_ENABLED: 'false', BILLING_ENFORCE_FROM: '' });
+    noStripe = await boot({ BILLING_ENABLED: 'false', BILLING_ENFORCE_FROM: '', STRIPE_SECRET_KEY: '' });
     prisma = onSale.get(PrismaService);
     // fresh: the real registration and email confirmation. saved: an older account with content. trial: a trial in progress.
     await request(onSale.getHttpServer()).post(api('/auth/register')).send({ email: email('fresh'), password, firstName: 'Fresh', lastName: 'Test' }).expect(202);
@@ -198,6 +204,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
     await prisma?.user.deleteMany({ where: { email: { in: names.map(email) } } });
     await onSale?.close();
     await salesOff?.close();
+    await noStripe?.close();
   });
 
   it('a new account has nothing until it pays: opening, cancelling and failing a Checkout all leave it at zero', async () => {
@@ -223,6 +230,56 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
       expect(await storage(a)).toMatchObject({ allowanceApplies: true, limitBytes: 2_000_000_000 });
       await a.post(api('/recipients')).send({ firstName: 'Allowed' }).expect(201);
     }
+  });
+
+  it('sales off: a subscriber still manages their own subscription in the portal, and nobody else’s', async () => {
+    const portal = api('/billing/portal');
+    fake.createPortal.mockClear();
+    expect(await billing(off.fresh)).toMatchObject({ enabled: false, canManageSubscription: true, checkoutOptions: [] });
+    // Anything the client sends is ignored: the stored customer, the fixed return URL.
+    const opened = await off.fresh.post(portal).send({ customer: 'cus_someone_else', configuration: 'bpc_x', return_url: 'https://evil.example' }).expect(200);
+    expect(opened.body).toEqual({ url: PORTAL_URL });
+    expect(opened.headers['cache-control']).toBe('no-store');
+    expect(fake.createPortal.mock.calls).toEqual([[cus, 'http://localhost:3000/settings/plan']]);
+    // Signed out, or signed in without a subscription (even naming the subscriber's customer): Stripe is never asked.
+    await request(salesOff.getHttpServer()).post(portal).expect(401);
+    expect(await billing(off.saved)).toMatchObject({ canManageSubscription: false });
+    await off.saved.post(portal).send({ customer: cus }).expect(404);
+    expect(fake.createPortal).toHaveBeenCalledTimes(1);
+    // A suspended or deceased owner's open session is refused before anything reaches Stripe.
+    for (const status of ['SUSPENDED', 'PASSED'] as const) {
+      const other = (await signIn(salesOff)).fresh;
+      await prisma.user.update({ where: { id: ids.fresh }, data: { status } });
+      await other.post(portal).expect(401);
+      await prisma.user.update({ where: { id: ids.fresh }, data: { status: 'ACTIVE' } });
+    }
+    expect(fake.createPortal).toHaveBeenCalledTimes(1);
+    off = await signIn(salesOff);
+    // Managing is not buying: a subscriber gets no Checkout or trial either.
+    await off.fresh.post(api('/billing/checkout')).send({ tier: 'PREMIUM', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(503);
+    await off.fresh.post(api('/billing/trial')).expect(404);
+  });
+
+  it('the portal fails safely: Stripe error, a record from the other Stripe mode, Stripe not configured', async () => {
+    const refused = async (a: Agent, button: boolean) => {
+      expect((await billing(a)).canManageSubscription).toBe(button);
+      const res = await a.post(api('/billing/portal')).expect(503);
+      expect(res.body.message).toMatch(/^Billing management isn’t available right now\. Your subscription hasn’t changed\./);
+      expect(JSON.stringify(res.body)).not.toMatch(/cus_|sub_|stripe\.example/);
+    };
+    fake.createPortal.mockRejectedValueOnce(Object.assign(new Error(`No such customer: '${cus}'`), { type: 'StripePermissionError', statusCode: 403 }));
+    const logged = vi.spyOn(Logger.prototype, 'error');
+    await refused(off.fresh, true);
+    const lines = logged.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('billing_portal_'));
+    logged.mockRestore();
+    // Enough to tell a permission fault from an outage; never Stripe's text.
+    expect(lines).toEqual([`billing_portal_failed user ${ids.fresh} type StripePermissionError status 403 code none`]);
+    fake.createPortal.mockClear();
+    await prisma.billingAccount.update({ where: { userId: ids.fresh }, data: { livemode: true } });
+    await refused(off.fresh, false);
+    await prisma.billingAccount.update({ where: { userId: ids.fresh }, data: { livemode: false } });
+    await refused((await signIn(noStripe)).fresh, false);
+    expect(fake.createPortal).not.toHaveBeenCalled();
   });
 
   it('an older unpaid account keeps everything it saved, readable and deletable, but cannot write; sales on or off', async () => {

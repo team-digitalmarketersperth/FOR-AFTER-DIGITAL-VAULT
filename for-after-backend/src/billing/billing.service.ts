@@ -85,6 +85,7 @@ export const SUBSCRIPTION_CONFIRMING =
   'You already have a subscription. It can take a few minutes to appear on your plan page; if it doesn’t, contact support.';
 export const PAYMENT_CONFIRMING = 'Your payment is being confirmed. Your plan page will update shortly.';
 const CHECKOUT_UNAVAILABLE = 'Checkout isn’t available right now. Please try again.';
+export const PORTAL_UNAVAILABLE = 'Billing management isn’t available right now. Your subscription hasn’t changed. Please try again later or contact support.';
 export const CHECKOUT_BUSY = 'Checkout is already being prepared. Please try again in a moment.';
 const ACTIVE_ATTEMPT = [CheckoutAttemptStatus.PENDING, CheckoutAttemptStatus.OPEN];
 // Stripe accepts 30 minutes to 24 hours. Short keeps the payable window of an abandoned tab small.
@@ -116,6 +117,7 @@ const billingSelect = {
       currentPeriodEnd: true,
       graceEndsAt: true,
       stripeSubscriptionId: true,
+      livemode: true,
       additionalSubscriptionIds: true,
       syncedAt: true,
       reconcileFailingSince: true,
@@ -368,7 +370,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       // configuration only: no Stripe call on a read. `plans` (kept for existing consumers) = their intervals.
       checkoutOptions: this.offered(),
       plans: PLANS.filter((p) => this.offered().some((o) => o.interval === p)),
-      canManageSubscription: !!acct?.stripeSubscriptionId && this.stripe.configured,
+      canManageSubscription: this.canOpenPortal(acct),
     };
   }
 
@@ -680,12 +682,28 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     await this.prisma.checkoutAttempt.updateMany({ where: { id: attempt.id, status: { in: ACTIVE_ATTEMPT } }, data: { status } });
   }
 
+  /** The portal's one rule, for the button and the route. Never the sales switch: a subscriber can always manage or cancel. */
+  private canOpenPortal(account: { stripeSubscriptionId: string | null; livemode: boolean } | null) {
+    return this.stripe.configured && !!account?.stripeSubscriptionId && account.livemode === this.stripe.livemode;
+  }
+
   async portal(userId: string) {
-    if (!this.policy.enabled || !this.stripe.configured) throw new ServiceUnavailableException(NOT_AVAILABLE);
+    if (!this.stripe.configured) throw new ServiceUnavailableException(PORTAL_UNAVAILABLE);
     const account = await this.prisma.billingAccount.findUnique({ where: { userId } });
     if (!account?.stripeSubscriptionId) throw new NotFoundException('There is no subscription to manage.');
-    const session = await this.stripe.createPortal(account.stripeCustomerId, `${this.appUrl}/settings/plan`);
-    return { url: session.url };
+    if (!this.canOpenPortal(account)) {
+      this.logger.error(`billing_portal_wrong_mode user ${userId}`);
+      throw new ServiceUnavailableException(PORTAL_UNAVAILABLE);
+    }
+    try {
+      const { url } = await this.stripe.createPortal(account.stripeCustomerId, `${this.appUrl}/settings/plan`);
+      return { url };
+    } catch (err) {
+      // Type, status and code only (a permission or configuration error has no code): Stripe's message can carry the customer id.
+      const { type, statusCode, code } = err as { type?: string; statusCode?: number; code?: string };
+      this.logger.error(`billing_portal_failed user ${userId} type ${type ?? 'unknown'} status ${statusCode ?? 'none'} code ${code ?? 'none'}`);
+      throw new ServiceUnavailableException(PORTAL_UNAVAILABLE);
+    }
   }
 
   // The trusted mapping: our own Stripe customer per account, created here, never from a browser.

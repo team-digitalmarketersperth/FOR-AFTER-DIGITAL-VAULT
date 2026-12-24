@@ -88,7 +88,7 @@ Snapshot of the working tree on **2026-11-03**: last commit `345ad28` (2026-11-0
 - [ ] Data export, account deletion workflow, dependency scanning, threat-model review (Phase 23)
 - [ ] WordPress login/signup integration (Phase 25, FE-29/30)
 - [ ] Production: infrastructure, secrets manager, backups with restore test, monitoring, legal pages (Phase 27)
-- [ ] Housekeeping: Postman plain-text passwords, `jiya@gmail.com` reset, Prisma install-script approval
+- [ ] Housekeeping: Postman plain-text passwords, Gmail dev account reset, Prisma install-script approval
 
 ### 🗺️ Architecture and status
 
@@ -1493,7 +1493,7 @@ Frontend testing (component + Playwright E2E) is tracked in phase 24 and applies
 ### Task 22 · Unpaid storage correction and live purchase test (2026-12-24)
 
 **Status: open.** The correction (PR #17, merge `7ffd979`) is **deployed to production** since 2026-12-24. The owner's
-signed-in production check passed the same day; one direct server refusal is still to be seen in production. The live
+signed-in production check passed the same day, and a direct server refusal has been seen in production. The live
 purchase and the portal test have not started.
 
 **Issue:** after a cancelled Checkout, an unpaid customer still saw a 5 GB allowance and could create and upload.
@@ -1521,10 +1521,14 @@ than `BILLING_ENFORCE_FROM`, every customer counted as exempt: writes were open 
       messages, people, Memory Vault, My Story and My Wishes, and saved content all reported as passed
 - [x] Production logs 05:15-05:29 UTC: signed-in session active 05:27-05:28; no 5xx, no application error, no successful
       write or delete by any customer since the release, and no migration, so stored customer data was not changed
-- [ ] See one direct server refusal (402) in production. The app blocked writing before anything was sent, so the logs hold no
-      refused write; they also hold no new sign-in (existing session) and no single saved item being opened. The server rule
-      itself is proven by the e2e tests on the deployed code
 - Rollback: API to `7dcd7ad3`, frontend to `8c6614de` (both `73cc1eb`); it reopens unpaid access. Never earlier than `73cc1eb`
+- [x] One direct server refusal seen in production, 2026-12-24 07:51:13 UTC: empty create request from a signed-in synthetic
+      customer without a plan, 402 `TRIAL_NOT_STARTED`, in the edge log; nothing was created
+- [~] Manage billing with sales off: the button showed but the server refused the portal (`portal()` checked
+      `BILLING_ENABLED`). Now it needs only Stripe, a matching stored customer and a subscription; new trials and Checkouts
+      stay off. Tested with a fake Stripe; **not deployed**, and no live subscriber exists to try it with
+- [~] Secrets audit: the reported password was changed, **confirmed by the owner** 2026-12-24, not independently verified.
+      Other old sign-in fields are still for the owner to check (listed to the owner directly: this repository is public)
 - [ ] Controlled live purchase (AUD 5.99) and customer portal test (owner approval and payment method)
 - [ ] Before live billing: unpaid renewal invoices after a verified death; Terms, Privacy and marketing wording
 
@@ -2892,13 +2896,13 @@ rules, scanning or recipient permissions. Details: `media-storage.md` §2d.
 
 - [ ] Commit the current working tree (170 uncommitted paths on 2026-11-03; last commit `345ad28`, 2026-11-02)
 - [x] `for-after-frontend` under version control: root monorepo `D:\FOR-AFTER-DIGITAL-VAULT` (79 commits; checked 2026-11-03)
-- [ ] Dev account `jiya@gmail.com` was re-registered with a password other than the one the Postman collection uses; reset it
+- [ ] The Gmail dev account was re-registered with a password other than the one the Postman collection uses; reset it
 - [ ] Approve Prisma install script (`npm install-scripts approve prisma`) after the npm warning
 - [x] Run Prettier on 7 older files flagged by `prettier --check` (done during Step 15; formatting only)
 - [x] Fix 2 `tsc` errors in test files outside the build (`message-release.service.spec.ts`, `test/app.e2e-spec.ts`):
       already fixed in the working tree before Step 16; `npx tsc --noEmit` (includes tests) verified clean at Step 16
 - [ ] Postman workspace collection (`postman/collections/FOR-AFTER/.resources/definition.yaml`) stores passwords as
       plain collection variables (`customerPassword`, `adminPassword`, `dvCustomerPassword`); move them to local current
-      values and rotate the `jiya@gmail.com` dev password before that folder is ever committed
+      values and change the Gmail dev account's password wherever it was used. The secret scan refuses that folder since 2026-12-24
 - [ ] Parallel e2e files share one database, so a release reconciler can queue another file's due messages: tests
       must assert on their own job ids, not global queue counts (fixed in `trusted-contact-portal.e2e-spec.ts` in Step 16)

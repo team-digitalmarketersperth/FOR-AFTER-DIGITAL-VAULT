@@ -264,6 +264,10 @@ function Current({ b }: { b: BillingStatus }) {
   const portal = useBillingRedirect("portal");
   const once = useOnce();
   const { name, detail } = planName(b);
+  // Never points at a button that isn't there.
+  const withPortal = b.canManageSubscription ? " with Manage billing" : "";
+  // An unresolved plan and a subscription cancelled for non-payment have their own full explanation below.
+  const explained = b.state === "plan_unresolved" || (b.state === "payment_issue" && !purchase(b).holds);
   return (
     <section
       aria-labelledby="current-plan"
@@ -321,10 +325,12 @@ function Current({ b }: { b: BillingStatus }) {
         )}
       </dl>
       {!b.enabled ? (
-        <p className="text-[15px] text-foreground-secondary">
-          {b.hasAccess
-            ? "Plans and free trials aren’t available yet. Your account keeps its current access."
-            : "Plans and free trials aren’t available right now. Creating, editing and uploads need an active trial or plan. You can still view, download and delete your existing content."}
+        !explained && <p className="text-[15px] text-foreground-secondary">
+          {purchase(b).holds
+            ? "New plans and free trials aren’t available right now. Your existing subscription isn’t affected."
+            : b.hasAccess
+              ? "Plans and free trials aren’t available yet. Your account keeps its current access."
+              : "Plans and free trials aren’t available right now. Creating, editing and uploads need an active trial or plan. You can still view, download and delete your existing content."}
         </p>
       ) : b.state === "no_billing_record" ? (
         <p className="text-[15px] text-foreground-secondary">
@@ -354,13 +360,15 @@ function Current({ b }: { b: BillingStatus }) {
           <Note tone="warning">
             Your payment didn’t go through, so your subscription was cancelled.
             You keep full access until the date above. After that you can still
-            view, download and delete what you’ve saved. Choose a plan below to
-            continue.
+            view, download and delete what you’ve saved.{" "}
+            {b.enabled
+              ? "Choose a plan below to continue."
+              : "New plans aren’t available right now."}
           </Note>
         ) : (
           <Note tone="warning">
             Your last payment didn’t go through. Update your payment details
-            with Manage billing to keep your plan. After the date above you can
+            {withPortal} to keep your plan. After the date above you can
             still view, download and delete what you’ve saved, but not add or
             change anything.
           </Note>
@@ -368,7 +376,7 @@ function Current({ b }: { b: BillingStatus }) {
       {retrying(b) && (
         <Note tone="warning">
           Your payment still hasn’t gone through. Update your payment details
-          with Manage billing to restore your plan. Until then you can still
+          {withPortal} to restore your plan. Until then you can still
           view, download and delete what you’ve saved, but not add or change
           anything.
         </Note>
@@ -419,9 +427,28 @@ function Current({ b }: { b: BillingStatus }) {
         </Note>
       )}
       <PlanActions b={b} />
+      {!b.canManageSubscription && purchase(b).holds && b.state !== "plan_unresolved" && (
+        <Note tone="info">
+          Billing management isn’t available right now. Your subscription hasn’t
+          changed.{" "}
+          <Link href="/support/new" className="underline underline-offset-2">
+            Contact support
+          </Link>{" "}
+          to change or cancel it.
+        </Note>
+      )}
       {b.canManageSubscription && (
         <div className="grid gap-2">
-          <FormError error={portal.error} />
+          <FormError error={portal.error} title="We couldn’t open billing management" />
+          {portal.error && (
+            <p className="text-[15px] text-foreground-secondary">
+              Your subscription hasn’t changed. If this keeps happening,{" "}
+              <Link href="/support/new" className="underline underline-offset-2">
+                contact support
+              </Link>
+              .
+            </p>
+          )}
           <Button
             variant="outline"
             className="w-fit"

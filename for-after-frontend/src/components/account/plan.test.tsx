@@ -617,5 +617,51 @@ describe('Sales disabled with access enforcement', () => {
     expect(screen.queryByText(/Choose a plan/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Start free trial' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /checkout/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Manage billing' })).not.toBeInTheDocument(); // nothing to manage
+    expect(screen.queryByText(/Billing management isn’t available/)).not.toBeInTheDocument();
+  });
+
+  const OFF = { enabled: false, checkoutOptions: [], plans: [] };
+  it('an existing subscriber can still manage billing; a failure says nothing changed, offers support and never asks for a new purchase', async () => {
+    const { calls } = routes({ ...PREMIUM, ...OFF }, { 'POST /billing/portal': json(503, { statusCode: 503, message: 'raw server text' }) });
+    renderWithClient(<PlanPage />);
+    const button = await screen.findByRole('button', { name: 'Manage billing' });
+    expect(screen.getByText(/Your existing subscription isn’t affected/)).toBeInTheDocument();
+    await userEvent.click(button);
+    expect(await screen.findByText('We couldn’t open billing management')).toBeInTheDocument();
+    expect(screen.getByText(/Your subscription hasn’t changed/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'contact support' })).toHaveAttribute('href', '/support/new');
+    expect(screen.queryByText(/raw server text/)).not.toBeInTheDocument(); // 5xx text is never shown
+    expect(calls.filter((c) => c.path === '/billing/portal')).toEqual([expect.objectContaining({ method: 'POST', body: {} })]);
+    expect(button).toBeEnabled();
+    expect(chooseLink()).not.toBeInTheDocument();
+    expect(screen.queryByText(/[Cc]hoose a plan/)).not.toBeInTheDocument();
+  });
+
+  it('a subscriber the server can’t open the portal for gets support, not a button that fails', async () => {
+    routes({ ...PREMIUM, ...OFF, canManageSubscription: false });
+    renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/Billing management isn’t available right now/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Contact support' })).toHaveAttribute('href', '/support/new');
+    expect(screen.queryByRole('button', { name: 'Manage billing' })).not.toBeInTheDocument();
+  });
+
+  it('retries exhausted: no "choose a plan" while none is on sale', async () => {
+    routes({ ...PREMIUM, ...OFF, state: 'payment_issue', subscription: { ...PREMIUM.subscription!, status: 'canceled', graceEndsAt: END } });
+    renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/New plans aren’t available right now\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Choose a plan|subscription isn’t affected|keeps its current access/)).not.toBeInTheDocument();
+  });
+
+  it('a failed payment never points at a Manage billing button that isn’t there; an unresolved plan isn’t called unaffected', async () => {
+    routes({ ...PREMIUM, ...OFF, canManageSubscription: false, state: 'payment_issue', subscription: { ...PREMIUM.subscription!, status: 'past_due', graceEndsAt: END } });
+    const { unmount } = renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/Update your payment details to keep your plan/)).toBeInTheDocument();
+    expect(screen.queryByText(/with Manage billing/)).not.toBeInTheDocument();
+    unmount();
+    routes({ ...PREMIUM, ...OFF, state: 'plan_unresolved', hasAccess: false });
+    renderWithClient(<PlanPage />);
+    expect(await screen.findByText(/couldn’t match it to one of our/)).toBeInTheDocument();
+    expect(screen.queryByText(/isn’t affected/)).not.toBeInTheDocument();
   });
 });

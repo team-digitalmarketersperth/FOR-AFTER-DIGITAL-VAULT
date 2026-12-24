@@ -17,6 +17,10 @@ const RULES = [
 // Deliberate placeholders: obviously fake values, never a real credential's shape.
 const PLACEHOLDER = /not-a-real-secret|-NotReal_|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=|ci-not-a-secret|fake-(user|password)|example\.invalid|\$\{\{|<[A-Za-z_-]+>|x{8,}|0{16,}/i;
 
+// Postman's local workspace folder (gitignored) holds real sign-in values as plain variables: refuse it in the tree and in
+// pushed history. The generated collection in for-after-backend/postman is separate and synthetic.
+const LOCAL_ONLY = /^postman\//;
+
 const bad = new Set();
 const check = (text, where) => {
   for (const line of text.split('\n'))
@@ -25,11 +29,15 @@ const check = (text, where) => {
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', maxBuffer: 1 << 30 });
 for (const f of git('ls-files', '-z').split('\0').filter(Boolean)) {
   if (/(^|\/)\.env(\.|$)/.test(f) && !f.endsWith('.env.example')) bad.add(`tracked-env-file: ${f}`);
+  if (LOCAL_ONLY.test(f)) bad.add(`tracked-postman-workspace: ${f}`);
   let b; try { b = readFileSync(f); } catch { continue; }
   if (!b.includes(0)) check(b.toString('utf8'), f);
 }
 const base = process.argv[2];
 if (base && !/^0+$/.test(base)) {
+  // By name, so renames, quoted paths and files added in a merge commit are seen too (the patch below shows none of them).
+  for (const f of git('log', '-m', '--no-renames', '--diff-filter=d', '--name-only', '-z', '--format=', `${base}..HEAD`).split('\0'))
+    if (LOCAL_ONLY.test(f.trim())) bad.add(`tracked-postman-workspace: history ${f.trim()}`);
   let file = '';
   for (const line of git('log', '-p', '--no-color', '--format=', `${base}..HEAD`).split('\n')) {
     if (line.startsWith('diff --git ')) file = line.split(' b/')[1] ?? '';

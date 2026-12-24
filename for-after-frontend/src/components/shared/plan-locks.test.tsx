@@ -3,8 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { Film, ImagePlus, UserPlus } from 'lucide-react';
 import { describe, expect, it, vi } from 'vitest';
 import { CreateGateNotice, PaidMediaButton, PeopleCounter, TrialLockedButton, useCreateGate } from '@/components/shared/trial-cap';
-import { planLockCopy } from '@/components/shared/plan-lock';
-import { json, renderWithClient, routeFetch, router } from '@/test/utils';
+import { planLockCopy, usePlanLock } from '@/components/shared/plan-lock';
+import { BILLING_OFF, json, renderWithClient, routeFetch, router } from '@/test/utils';
 
 vi.mock('next/navigation', () => ({ useRouter: () => router, usePathname: () => '/people' }));
 
@@ -146,5 +146,15 @@ describe('planLockCopy after grace', () => {
     }
     expect(planLockCopy('access_ended', 'canceled').title).toBe('Your plan has ended');
     expect(planLockCopy('access_ended').title).toBe('Your plan has ended');
+  });
+
+  it.each([
+    ['past_due', 'Your payment didn’t go through'],
+    ['canceled', 'Creating and editing are paused'],
+  ])('sales off, %s: %s (updating the card still works, buying does not)', async (status, title) => {
+    const Lock = () => <p>{usePlanLock().copy.title}</p>;
+    routeFetch({ 'GET /billing': json(200, { ...BILLING_OFF, enforced: true, hasAccess: false, state: 'access_ended', subscription: { plan: 'monthly', cancelAtPeriodEnd: false, currentPeriodEnd: null, status } }) });
+    renderWithClient(<Lock />);
+    expect(await screen.findByText(title)).toBeInTheDocument();
   });
 });

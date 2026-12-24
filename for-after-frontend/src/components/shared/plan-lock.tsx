@@ -72,14 +72,16 @@ export function usePlanLock() {
   const billing = useBilling(false);
   const d = billing.data;
   const locked = !!d && !d.hasAccess;
-  // Sales off: no "start a trial" or "choose a plan" advice nobody can follow. A payment being confirmed or matched keeps its own explanation.
-  const copy = locked && !d.enabled && d.state !== 'payment_pending' && d.state !== 'plan_unresolved'
+  const own = planLockCopy(d?.state, d?.subscription?.status);
+  // Sales off: no "start a trial" or "choose a plan" advice nobody can follow. A payment being confirmed, matched or
+  // retried keeps its own explanation (Manage billing works with sales off).
+  const copy = locked && !d.enabled && d.state !== 'payment_pending' && d.state !== 'plan_unresolved' && own !== PAYMENT_RETRYING
     ? {
         title: 'Creating and editing are paused',
         description: 'An active trial or plan is required. New plans and trials aren’t available right now. You can still view, download and delete your existing content.',
         action: { label: 'View your plan', href: '/settings/plan' },
       }
-    : planLockCopy(d?.state, d?.subscription?.status);
+    : own;
   return { locked, state: d?.state, copy, billing };
 }
 
