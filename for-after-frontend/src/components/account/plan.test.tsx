@@ -622,14 +622,16 @@ describe('Sales disabled with access enforcement', () => {
   });
 
   const OFF = { enabled: false, checkoutOptions: [], plans: [] };
-  it('an existing subscriber can still manage billing; a refusal shows the server’s reason and never asks for a new purchase', async () => {
-    const reason = 'Billing management isn’t available right now. Your subscription hasn’t changed. Please try again later or contact support.';
-    const { calls } = routes({ ...PREMIUM, ...OFF }, { 'POST /billing/portal': json(503, { statusCode: 503, message: reason }) });
+  it('an existing subscriber can still manage billing; a failure says nothing changed, offers support and never asks for a new purchase', async () => {
+    const { calls } = routes({ ...PREMIUM, ...OFF }, { 'POST /billing/portal': json(503, { statusCode: 503, message: 'raw server text' }) });
     renderWithClient(<PlanPage />);
     const button = await screen.findByRole('button', { name: 'Manage billing' });
     expect(screen.getByText(/Your existing subscription isn’t affected/)).toBeInTheDocument();
     await userEvent.click(button);
-    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(await screen.findByText('We couldn’t open billing management')).toBeInTheDocument();
+    expect(screen.getByText(/Your subscription hasn’t changed/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'contact support' })).toHaveAttribute('href', '/support/new');
+    expect(screen.queryByText(/raw server text/)).not.toBeInTheDocument(); // 5xx text is never shown
     expect(calls.filter((c) => c.path === '/billing/portal')).toEqual([expect.objectContaining({ method: 'POST', body: {} })]);
     expect(button).toBeEnabled();
     expect(chooseLink()).not.toBeInTheDocument();

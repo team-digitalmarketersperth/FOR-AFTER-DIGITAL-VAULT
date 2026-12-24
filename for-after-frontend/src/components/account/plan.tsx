@@ -435,7 +435,16 @@ function Current({ b }: { b: BillingStatus }) {
       )}
       {b.canManageSubscription && (
         <div className="grid gap-2">
-          <FormError error={portal.error} />
+          <FormError error={portal.error} title="We couldn’t open billing management" />
+          {portal.error && (
+            <p className="text-[15px] text-foreground-secondary">
+              Your subscription hasn’t changed. If this keeps happening,{" "}
+              <Link href="/support/new" className="underline underline-offset-2">
+                contact support
+              </Link>
+              .
+            </p>
+          )}
           <Button
             variant="outline"
             className="w-fit"
