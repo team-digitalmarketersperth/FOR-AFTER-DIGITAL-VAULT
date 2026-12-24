@@ -92,7 +92,7 @@ const setup = () => {
       prisma as unknown as PrismaService,
       cleanup as unknown as MediaCleanup,
       // Billing off: no trial question cap, no lock.
-      { get: () => undefined } as unknown as ConfigService,
+      { get: (key: string) => (key === 'BILLING_REQUIRE_PLAN' ? 'false' : undefined) } as unknown as ConfigService,
     ),
   };
 };

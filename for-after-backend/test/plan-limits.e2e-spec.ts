@@ -230,7 +230,7 @@ describe('Paid plan storage and recipient limits (e2e, PostgreSQL)', () => {
     const id = await anyRecipient('lapsed');
     expect((await photoUpload('lapsed', id, 1000)).status).toBe(402);
     await agents.lapsed.get(api('/recipients')).expect(200);
-    expect((await usage('lapsed')).limitBytes).toBe(CONFIGURED);
+    expect(await usage('lapsed')).toMatchObject({ allowanceApplies: false, limitBytes: 0 });
     await agents.lapsed.delete(api(`/recipients/${id}`)).expect(204);
   });
 

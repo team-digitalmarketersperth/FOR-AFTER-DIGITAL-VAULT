@@ -33,7 +33,7 @@ export type StorageUsage = {
   level: StorageLevel;
   /**
    * False when no allowance applies to the account now (trial not started or ended, payment pending, plan
-   * unresolved, access ended): limitBytes is then only the enforcement fallback, never an entitlement to display.
+   * unresolved, access ended): limitBytes is then 0 and nothing new can be stored.
    */
   allowanceApplies: boolean;
   /** READY bytes per source (Storage Manager); sums to usedBytes. */
@@ -89,7 +89,8 @@ type Client = PrismaService | Prisma.TransactionClient;
  * provider). Approved policy (2026-10-08): one limit per Customer,
  * STORAGE_LIMIT_BYTES (default 5 GiB); since 2026-11-12 an enforced active
  * trial gets TRIAL_STORAGE_BYTES instead (billing-access entitlements()),
- * resolved from the account's own billing rows, never the request. Counted:
+ * resolved from the account's own billing rows, never the request; without an
+ * active trial or plan it is 0. Counted:
  * Message media, Memory Vault media, Recipient photos, My Story media
  * (Phase 14B) and My Wishes media (Phase 15B) that are READY, plus
  * uploads in progress (PENDING_UPLOAD reserves its declared size). FAILED and
@@ -100,7 +101,7 @@ type Client = PrismaService | Prisma.TransactionClient;
 export class StorageQuota {
   /** The configured limit; an account's own allowance comes from allowance(). */
   readonly limitBytes: number;
-  // Same billingAccessPolicy() as BillingService, read here so MediaModule needs no BillingModule and reserve() can resolve the allowance through its own transaction.
+  // The same billingAccessPolicy() as BillingService, read here so MediaModule needs no BillingModule and reserve() can resolve the allowance through its own transaction.
   private readonly policy: BillingPolicy;
 
   constructor(

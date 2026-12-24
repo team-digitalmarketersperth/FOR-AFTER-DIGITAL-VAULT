@@ -11,7 +11,7 @@ import { StripeGateway } from './stripe-gateway.js';
 
 const NOW = new Date('2026-12-24T00:00:00Z');
 const FUTURE = new Date('2027-01-24T00:00:00Z');
-const env = { BILLING_ENABLED: 'false', BILLING_REQUIRE_PLAN: 'true' };
+const env = { BILLING_ENABLED: 'false' }; // BILLING_REQUIRE_PLAN unset: the default must already restrict
 const get = (key: string) => (env as Record<string, string>)[key];
 const config = { get } as unknown as ConfigService;
 const input = { userCreatedAt: new Date('2025-01-01'), trial: null, account: null };
@@ -24,6 +24,12 @@ describe('Require a plan independently of selling one', () => {
       expect(a).toMatchObject({ enforced: true, hasAccess: false, state: 'trial_available' });
       expect(planTier(a, billingAccessPolicy(get), null)).toMatchObject({ tier: null, exemption: null });
     }
+  });
+
+  it('fails closed: only an explicit "false" restores the exemptions', () => {
+    const access = (value?: string) => accessState(input, billingAccessPolicy((k) => ({ BILLING_REQUIRE_PLAN: value })[k as 'BILLING_REQUIRE_PLAN']), NOW).hasAccess;
+    expect([undefined, '', 'true', 'FALSE', '0', 'no'].map(access)).toEqual([false, false, false, false, false, false]);
+    expect(access('false')).toBe(true);
   });
 
   it('does not start a trial automatically and preserves a still-active trial', () => {

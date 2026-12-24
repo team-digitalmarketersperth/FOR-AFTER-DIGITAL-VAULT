@@ -113,7 +113,7 @@ flowchart LR
 | `APP_BASE_URL` | `https://app.forafter.com.au` (https required) |
 | `DEATH_VERIFICATION_SAFEGUARD_SECONDS` | `1209600` (14 days) or the approved value; **never** a testing value like 60 |
 | `STORAGE_LIMIT_BYTES` | per-Customer storage limit; default 5 GiB (Phase 12C, approved 2026-10-08). An enforced active trial gets 100,000,000 bytes instead (`billing.md` §8) |
-| `BILLING_ENABLED`, `BILLING_ENFORCE_FROM` | **API only** (the worker reads neither). Billing is off unless `BILLING_ENABLED` is exactly `true`; then `BILLING_ENFORCE_FROM` (ISO instant) is required and a missing/invalid value stops the API at startup. Full list: `billing.md` §2 |
+| `BILLING_ENABLED`, `BILLING_ENFORCE_FROM` | **API only** (the worker reads neither). Selling plans is off unless `BILLING_ENABLED` is exactly `true` (customers without a plan stay read-only either way; never set `BILLING_REQUIRE_PLAN=false` in production); then `BILLING_ENFORCE_FROM` (ISO instant) is required and a missing/invalid value stops the API at startup. Full list: `billing.md` §2 |
 | `MEDIA_MALWARE_SCAN_TIMEOUT_MS` | 120000 (download + scan of one file) |
 
 ### One-off tasks

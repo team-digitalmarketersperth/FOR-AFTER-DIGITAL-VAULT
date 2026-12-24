@@ -95,12 +95,10 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
   const write = (agent: Agent) => agent.post(api('/recipients')).send({ firstName: 'Mia' });
 
   // One API process: its own BillingService (so its own webhook sync queue) on the shared database and fake Stripe.
-  const apiProcess = async (overrides: Record<string, string> = {}) => {
+  const apiProcess = async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [ConfigModule.forRoot({ isGlobal: true }), PrismaModule, RedisModule, AuthModule, BillingModule, RecipientsModule, AdminModule],
     })
-      .overrideProvider(ConfigService)
-      .useValue(new ConfigService({ ...process.env, ...overrides }))
       .overrideProvider(StripeGateway)
       .useFactory({
         factory: (config: ConfigService) => Object.assign(new StripeGateway(config), fake),
@@ -151,26 +149,6 @@ describe('Billing (e2e, PostgreSQL, Stripe mocked)', () => {
     await prisma?.user.deleteMany({ where: { email: { in: Object.values(emails) } } });
     await prisma?.user.deleteMany({ where: { email: { startsWith: `billing.fx.${run}.` } } });
     await app?.close();
-  });
-
-  it('sales off + require-plan: an older unpaid Customer is read-only, cannot start trials or Checkout, and Stripe is not called', async () => {
-    const off = await apiProcess({ BILLING_ENABLED: 'false', BILLING_REQUIRE_PLAN: 'true', BILLING_ENFORCE_FROM: '' });
-    try {
-      const agent = request.agent(off.getHttpServer());
-      await agent.post(api('/auth/login')).send({ email: emails.old, password }).expect(200);
-      const before = await prisma.recipient.count({ where: { ownerUserId: ids.old } });
-      const stripeCreates = fake.createCustomer.mock.calls.length + fake.createCheckout.mock.calls.length;
-      const b = (await agent.get(api('/billing')).expect(200)).body;
-      expect(b).toMatchObject({ enabled: false, enforced: true, hasAccess: false, trialEligible: false, checkoutOptions: [], productTier: { tier: null, exemption: null } });
-      await agent.get(api('/recipients')).expect(200);
-      await agent.post(api('/recipients')).send({ firstName: 'Must not be created' }).expect(402);
-      await agent.post(api('/billing/trial')).expect(404);
-      await agent.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(503);
-      expect(await prisma.recipient.count({ where: { ownerUserId: ids.old } })).toBe(before);
-      expect(fake.createCustomer.mock.calls.length + fake.createCheckout.mock.calls.length).toBe(stripeCreates);
-    } finally {
-      await off.close();
-    }
   });
 
   it('a new account must start a trial: content writes are refused (402), reading and the plan page are not; no-store', async () => {

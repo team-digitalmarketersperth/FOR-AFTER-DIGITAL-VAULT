@@ -36,10 +36,13 @@ const setup = (ready: number, pending: number, limit?: number) => {
   const quota = new StorageQuota(
     prisma as unknown as PrismaService,
     {
+      // The quota arithmetic itself: an exempt account (the default is covered in billing-read-only.spec.ts).
       get: (key: string) =>
-        key === 'STORAGE_LIMIT_BYTES' && limit !== undefined
-          ? String(limit)
-          : undefined,
+        key === 'BILLING_REQUIRE_PLAN'
+          ? 'false'
+          : key === 'STORAGE_LIMIT_BYTES' && limit !== undefined
+            ? String(limit)
+            : undefined,
     } as unknown as ConfigService,
   );
   return { quota, prisma, $queryRaw };
@@ -163,7 +166,7 @@ describe('StorageQuota', () => {
       const prisma = { $queryRaw, user: { findUniqueOrThrow } };
       const quota = new StorageQuota(
         prisma as unknown as PrismaService,
-        { get: (key: string) => env[key] } as unknown as ConfigService,
+        { get: (key: string) => ({ BILLING_REQUIRE_PLAN: 'false', ...env })[key] } as unknown as ConfigService,
       );
       const tx = prisma as unknown as Parameters<StorageQuota['reserve']>[0];
       return { quota, tx, $queryRaw, findUniqueOrThrow };

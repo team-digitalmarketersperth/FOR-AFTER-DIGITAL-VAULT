@@ -10,22 +10,25 @@
 ## Access restriction update — 24 December 2026
 
 Owner decision: unpaid Customers must not receive default write access or the configured fallback storage allowance.
-`BILLING_REQUIRE_PLAN=true` applies the existing active-trial/paid-coverage/grace rules to **every Customer**, including
-accounts created before the sales rollout date. It is independent of `BILLING_ENABLED`: keep sales off while restricting
-create/edit/schedule/upload/AI requests. No trial starts automatically. Reads, downloads, deleting owned content,
-settings, support and safety actions keep their existing rules. Admin authorization and the verified-death policy are unchanged.
 
-With access enforcement active but no valid entitlement, storage usage reports `allowanceApplies=false`, `limitBytes=0`
-and `remainingBytes=0`; existing stored bytes remain counted and nothing is removed. Storage reservation refuses new bytes.
-The UI follows `hasAccess` even with sales disabled, offers no unavailable trial/Checkout, and does not present 5 GB as a plan.
-Active mapped Premium/Complete and active trials retain their own limits; renewal grace/cancellation dates are unchanged.
+- **Rule:** every Customer, including accounts created before `BILLING_ENFORCE_FROM`, needs an active trial, paid coverage
+  or renewal grace to create, edit, schedule, upload or use AI. It is independent of `BILLING_ENABLED`, which only controls
+  selling: with sales off, new trials and Checkout stay closed and unpaid accounts are read-only.
+- **Fails closed:** this is the default. Only `BILLING_REQUIRE_PLAN=false` (exactly) brings back the billing-off and
+  grandfathered exemptions, for local work and the general test suites. Never set it to `false` in production.
+- **Storage:** without an entitlement, usage reports `allowanceApplies=false`, `limitBytes=0`, `remainingBytes=0`, and
+  reservations refuse new bytes. Stored bytes stay counted and nothing is removed. `STORAGE_LIMIT_BYTES` applies only to
+  exempt accounts and to a paid subscription with no recorded tier.
+- **Unchanged:** reads, downloads, deleting own content, settings, support, safety actions, admin authorization, the
+  after-death policy, trial and plan limits, cancellation dates and renewal grace. Messages already scheduled still release.
 
-Release both API and frontend from the reviewed commit, then set `BILLING_REQUIRE_PLAN=true` on the production API.
-Keep `BILLING_ENABLED=false` and the after-death approval flag unset. Verify the unpaid QA account is read-only, its storage
-has no allowance, new content/upload requests are refused, and `/api/ready` is healthy. No migration or Stripe write is required.
-Merely adding this variable to the old API does **not** implement the restriction. Until code and configuration are deployed,
-this change is not live. Clearing the variable deliberately restores the historical exemption and must not be used as an
-ordinary rollback. Historical rollout/default-access statements below apply only when REQUIRE_PLAN is not true.
+**Release:** deploy the API and then the frontend from the reviewed commit. The restriction starts with the API deployment;
+no variable, migration or Stripe change is needed. Keep `BILLING_ENABLED=false` and the after-death approval flag unset.
+Then check that an unpaid account is read-only with no storage allowance and that `/api/ready` is healthy. Existing unpaid
+accounts lose create/edit/upload at that moment. Statements below about billing-off or older accounts keeping free access
+apply only with `BILLING_REQUIRE_PLAN=false`.
+
+Tests: `billing-read-only.spec.ts`, `test/unpaid-access.e2e-spec.ts`.
 
 ## 1. Decisions
 
@@ -53,8 +56,8 @@ content retention after access ends; Stripe dunning settings; billing visibility
 
 | Name | Meaning |
 |---|---|
-| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no new trial or checkout; access is still restricted when `BILLING_REQUIRE_PLAN=true`. Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
-| `BILLING_REQUIRE_PLAN` | `true` requires an active trial/paid entitlement for every Customer, even while sales are off; overrides the historical grandfathering exemption |
+| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no new trial or checkout; accounts without a plan stay read-only (`BILLING_REQUIRE_PLAN`). Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
+| `BILLING_REQUIRE_PLAN` | Leave unset: every Customer needs an active trial/paid entitlement, even while sales are off. Only `false` restores the billing-off and grandfathered exemptions (local/tests) |
 | `BILLING_ENFORCE_FROM` | ISO instant, **required** when enabled; only accounts created at/after it are subject to billing |
 | `STRIPE_SECRET_KEY` | `sk_test_…` (test) or `sk_live_…` (live); its mode must match every event |
 | `STRIPE_WEBHOOK_SECRET` | the endpoint's signing secret (`whsec_…`) |

@@ -46,7 +46,8 @@ describe('Autosave editors: session expiry keeps the unsaved words for the same 
     renderWithClient(<PromptEditor area="my-wishes" promptKey="ceremony.style" />);
     await typeAnswer('Written after the session ended.');
     expect(await screen.findByText(/Your session ended\. Your words stay on this/, {}, { timeout: 5000 })).toBeInTheDocument();
-    expect(readLocalDraft<{ textContent: string }>(WISH_KEY)).toMatchObject({ payload: { textContent: 'Written after the session ended.' }, baseRevision: textRevision(SAVED) });
+    // The copy is written by an effect just after the notice renders, so it can land a moment later on a busy machine.
+    await waitFor(() => expect(readLocalDraft<{ textContent: string }>(WISH_KEY)).toMatchObject({ payload: { textContent: 'Written after the session ended.' }, baseRevision: textRevision(SAVED) }));
     await new Promise((r) => setTimeout(r, 3000));
     expect(api.called('PUT', DRAFT_PATH)).toHaveLength(1);
   }, 15_000);

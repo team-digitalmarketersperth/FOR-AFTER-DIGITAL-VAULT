@@ -104,7 +104,7 @@ const setup = () => {
       { ...tx, $transaction } as unknown as PrismaService,
       cleanup as unknown as MediaCleanup,
       // Billing off: no trial question cap, no lock.
-      { get: () => undefined } as unknown as ConfigService,
+      { get: (key: string) => (key === 'BILLING_REQUIRE_PLAN' ? 'false' : undefined) } as unknown as ConfigService,
     ),
   };
 };
@@ -765,7 +765,7 @@ describe('MyStoryService memory links in the trial (Step 5)', () => {
       draftRecovery: { deleteMany: vi.fn(async () => ({ count: 0 })) },
     };
     const prisma = { ...tx, $transaction: vi.fn((fn: (t: typeof tx) => unknown) => fn(tx)) };
-    const config = { get: (k: string) => (account === 'billingOff' ? undefined : ON[k]) };
+    const config = { get: (k: string) => ({ BILLING_REQUIRE_PLAN: 'false', ...(account === 'billingOff' ? {} : ON) } as Record<string, string>)[k] };
     const service = new MyStoryService(prisma as unknown as PrismaService, { purge: vi.fn() } as unknown as MediaCleanup, config as unknown as ConfigService);
     return { tx, service };
   };

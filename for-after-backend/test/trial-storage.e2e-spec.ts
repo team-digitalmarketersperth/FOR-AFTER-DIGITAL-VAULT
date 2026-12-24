@@ -179,12 +179,12 @@ describe('Trial storage allowance (e2e, PostgreSQL)', () => {
     await upload('old', 1_000_000).expect(201);
   });
 
-  it('an expired trial gains no upload access, keeps the configured limit, and still reads and deletes', async () => {
+  it('an expired trial has no upload access and no allowance, and still reads and deletes', async () => {
     await trialRow('eve', new Date(Date.now() - 1000));
     expect((await agents.eve.get(api('/billing')).expect(200)).body.state).toBe('trial_expired');
     const file = await seedReady('eve', 150_000_000);
     await upload('eve', 1).expect(402);
-    expect((await usage('eve')).limitBytes).toBe(CONFIGURED);
+    expect(await usage('eve')).toMatchObject({ allowanceApplies: false, limitBytes: 0, usedBytes: 150_000_000 });
     await agents.eve.get(api(`/memory-vault/${memories.eve}/media/${file}/access-url`)).expect(200);
     await agents.eve.delete(api(`/memory-vault/${memories.eve}/media/${file}`)).expect(204);
     expect((await usage('eve')).usedBytes).toBe(0);

@@ -350,7 +350,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     const b = await billing('amb');
     expect(b).toMatchObject({ state: 'plan_unresolved', hasAccess: false, productTier: { tier: null }, features: { media: true } });
     expect(b.features.mediaKinds).toEqual(expect.arrayContaining(['PHOTO']));
-    expect(await storageLimit('amb')).toBe(7_000_000_000); // the configured default, never Complete's 5 GB
+    expect(await storageLimit('amb')).toBe(0); // neither the configured default nor Complete's 5 GB
     expect(await usage.status(ids.amb)).toMatchObject({ metered: false, reason: 'no_access' });
     const rid = (await prisma.recipient.create({ data: { ownerUserId: ids.amb, firstName: 'Kept' }, select: { id: true } })).id;
     const refused = [

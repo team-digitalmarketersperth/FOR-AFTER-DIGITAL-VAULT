@@ -253,4 +253,9 @@ describe('Read-only while sales are disabled', () => {
     expect(await screen.findByRole('region', { name: 'Creating and editing are paused' })).toBeInTheDocument();
     expect(screen.getByText('Page content')).toBeInTheDocument();
   });
+
+  it('a payment still being confirmed keeps its own explanation', async () => {
+    shell('/messages', json(200, status({ enabled: false, state: 'payment_pending', trial: null })));
+    expect(await screen.findByRole('region', { name: 'Your payment hasn’t been confirmed yet' })).toBeInTheDocument();
+  });
 });
