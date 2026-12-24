@@ -76,6 +76,18 @@ export function billingPolicy(
   return { enabled, enforceFrom };
 }
 
+/**
+ * Access enforcement is independent of selling plans. REQUIRE_PLAN applies the existing
+ * entitlement rules to every Customer, including older accounts, while BILLING_ENABLED
+ * still controls new trials and Checkout. It grants no trial and makes no Stripe writes.
+ */
+export function billingAccessPolicy(get: (key: string) => string | undefined): BillingPolicy {
+  const policy = billingPolicy(get);
+  return get('BILLING_REQUIRE_PLAN') === 'true'
+    ? { enabled: true, enforceFrom: new Date(0) }
+    : policy;
+}
+
 /** The User fields accessState() reads, for callers that resolve it inside their own transaction. */
 export const accessInputsSelect = {
   createdAt: true,

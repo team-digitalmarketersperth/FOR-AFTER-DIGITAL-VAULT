@@ -163,7 +163,9 @@ function ModeNotice({ data }: { data: BillingPage }) {
           </p>
         ) : (
           <p className="text-[15px]">
-            No billing access restrictions apply. Trials and checkout are unavailable.
+            {(data.accessEnforced ?? data.enabled)
+              ? 'An active trial or plan is required for Customer writes. Trials and checkout are unavailable.'
+              : 'No billing access restrictions apply. Trials and checkout are unavailable.'}
             {withSubscriptions && ' Existing Stripe subscriptions are not cancelled by this setting and may continue independently.'}
           </p>
         )}
@@ -244,19 +246,19 @@ function Summary({ data, filters }: { data: BillingPage; filters: BillingFilters
         </ul>
         <p className="flex items-start gap-2 text-sm text-foreground-muted">
           <Info aria-hidden strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />
-          {scopeText(filters, data.enabled)}. Paid counts subscribed, cancelling and payment-issue accounts, so cards can overlap.
+          {scopeText(filters, data.accessEnforced ?? data.enabled)}. Paid counts subscribed, cancelling and payment-issue accounts, so cards can overlap.
         </p>
       </section>
       <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <section aria-labelledby="access-overview" className="grid content-start gap-4 rounded-xl border border-border bg-surface p-5 sm:p-7">
           <h2 id="access-overview" className="text-2xl">
-            {data.enabled ? 'Access overview' : 'Recorded access states'}
+            {(data.accessEnforced ?? data.enabled) ? 'Access overview' : 'Recorded access states'}
           </h2>
           {accounts === 0 ? (
             <p className="text-sm text-foreground-muted">No billing records to summarise. Access states appear when records exist.</p>
           ) : (
             <>
-              {!data.enabled && (
+              {!(data.accessEnforced ?? data.enabled) && (
                 <p className="text-sm text-foreground-muted">How each account is classified; with billing off, none of these restrict access.</p>
               )}
               <SegmentedBar

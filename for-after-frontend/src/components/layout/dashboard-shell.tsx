@@ -148,7 +148,7 @@ function PlanAccess({ children }: { children: ReactNode }) {
   };
   const planLink = data && (
     <Button asChild size="sm">
-      <Link href="/settings/plan">{PLAN_ACTION[data.state] ?? 'View your plan'}</Link>
+      <Link href="/settings/plan">{data.enabled ? (PLAN_ACTION[data.state] ?? 'View your plan') : 'View your plan'}</Link>
     </Button>
   );
   const back = readOnlyHref(pathname);

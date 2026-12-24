@@ -231,7 +231,7 @@ export function PlanPage({ checkout }: { checkout?: "success" | "cancelled" }) {
 /** The plan's name, from the tier the server says is in force (a stored tier never shows while it isn't). */
 function planName(b: BillingStatus): { name: string; detail?: string } {
   const tier = b.productTier?.tier;
-  if (!b.enabled || b.state === "no_billing_record")
+  if (!b.enforced || b.state === "no_billing_record")
     return { name: "Your current access" };
   if (tier === "FREE_TRIAL") return { name: "Free Trial" };
   if (tier === "PREMIUM" || tier === "COMPLETE") {
@@ -287,7 +287,7 @@ function Current({ b }: { b: BillingStatus }) {
         <div className="grid content-start gap-1">
           <dt className="text-sm text-foreground-muted">Access</dt>
           <dd>
-            <Badge tone={ACCESS_TONE[b.state]}>{ACCESS_LABEL[b.state]}</Badge>
+            <Badge tone={ACCESS_TONE[b.state]}>{!b.enabled && !b.hasAccess ? "Read-only" : ACCESS_LABEL[b.state]}</Badge>
           </dd>
         </div>
         {b.trial &&
@@ -322,8 +322,9 @@ function Current({ b }: { b: BillingStatus }) {
       </dl>
       {!b.enabled ? (
         <p className="text-[15px] text-foreground-secondary">
-          Plans and free trials aren’t available yet. Your account keeps its
-          current access.
+          {b.hasAccess
+            ? "Plans and free trials aren’t available yet. Your account keeps its current access."
+            : "Plans and free trials aren’t available right now. Creating, editing and uploads need an active trial or plan. You can still view, download and delete your existing content."}
         </p>
       ) : b.state === "no_billing_record" ? (
         <p className="text-[15px] text-foreground-secondary">
@@ -604,7 +605,7 @@ function Usage({ b }: { b: BillingStatus }) {
             note={
               people.recipients.limit === null
                 ? // No count limit, but no write access either (ended, pending, unresolved): say what adding needs.
-                  b.enabled && b.enforced && !b.hasAccess
+                  !b.hasAccess
                   ? "Adding people needs an active plan. Everyone here stays as they are."
                   : "Your account has no set limit on people."
                 : undefined
@@ -788,7 +789,9 @@ function ChooseBody({ b, intent }: { b: BillingStatus; intent: CheckoutOption | 
   if (!b.enabled)
     return (
       <Note tone="info">
-        Plans aren’t available yet. Your account keeps its current access.
+        {b.hasAccess
+          ? "Plans aren’t available yet. Your account keeps its current access."
+          : "Plans aren’t available right now. Creating, editing and uploads need an active trial or plan. You can still view, download and delete your existing content."}
       </Note>
     );
   // Step 6: an unresolved subscription is sorted by support, never by buying again.
@@ -981,7 +984,7 @@ function TierCheckout({
 /** Account settings: a compact link to the plan page (only once billing is switched on). */
 export function PlanSummary() {
   const query = useBilling(false);
-  if (!query.data?.enabled) return null;
+  if (!query.data || (!query.data.enabled && !query.data.enforced)) return null;
   return (
     <section
       aria-labelledby="plan-heading"

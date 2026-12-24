@@ -6,7 +6,7 @@ import {
   aiMeter,
   type AiMeter,
   type AiUnmetered,
-  billingPolicy,
+  billingAccessPolicy,
   type BillingPolicy,
   entitledPaidTier,
 } from '../billing/billing-access.js';
@@ -65,7 +65,7 @@ export class AiUsageService {
     private readonly prisma: PrismaService,
     config: ConfigService,
   ) {
-    this.policy = billingPolicy((key) => config.get<string>(key));
+    this.policy = billingAccessPolicy((key) => config.get<string>(key));
   }
 
   private async meterFor(client: Prisma.TransactionClient, userId: string, now: Date) {

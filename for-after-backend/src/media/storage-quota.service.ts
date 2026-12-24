@@ -2,7 +2,7 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   allowanceApplies,
-  billingPolicy,
+  billingAccessPolicy,
   type BillingPolicy,
   entitlements,
   resolveAccess,
@@ -100,7 +100,7 @@ type Client = PrismaService | Prisma.TransactionClient;
 export class StorageQuota {
   /** The configured limit; an account's own allowance comes from allowance(). */
   readonly limitBytes: number;
-  // Same billingPolicy() as BillingService, read here so MediaModule needs no BillingModule and reserve() can resolve the allowance through its own transaction.
+  // Same billingAccessPolicy() as BillingService, read here so MediaModule needs no BillingModule and reserve() can resolve the allowance through its own transaction.
   private readonly policy: BillingPolicy;
 
   constructor(
@@ -113,7 +113,7 @@ export class StorageQuota {
       throw new Error('STORAGE_LIMIT_BYTES must be a positive whole number.');
     }
     this.limitBytes = limit;
-    this.policy = billingPolicy((key) => config.get<string>(key));
+    this.policy = billingAccessPolicy((key) => config.get<string>(key));
   }
 
   /** The account's storage allowance from its billing state, read through `client` (inside reserve's lock). */
@@ -123,7 +123,7 @@ export class StorageQuota {
     now = new Date(),
   ): Promise<number> {
     const access = await resolveAccess(client, ownerUserId, this.policy, now);
-    return entitlements(access, this.limitBytes).storageBytes;
+    return allowanceApplies(access) ? entitlements(access, this.limitBytes).storageBytes : 0;
   }
 
   // One owner-scoped SUM over the five media tables, per status and source.
@@ -155,17 +155,18 @@ export class StorageQuota {
       this.totals(this.prisma, ownerUserId),
       resolveAccess(this.prisma, ownerUserId, this.policy),
     ]);
-    const limit = entitlements(access, this.limitBytes).storageBytes; // the same value allowance() enforces
+    const applies = allowanceApplies(access);
+    const limit = applies ? entitlements(access, this.limitBytes).storageBytes : 0;
     const counted = ready + pending;
     return {
-      allowanceApplies: allowanceApplies(access),
+      allowanceApplies: applies,
       breakdown,
       usedBytes: ready,
       reservedBytes: pending,
       limitBytes: limit,
       remainingBytes: Math.max(0, limit - counted),
-      percentage: Math.min(100, Math.floor((counted * 100) / limit)),
-      level: storageLevel(counted, limit),
+      percentage: limit > 0 ? Math.min(100, Math.floor((counted * 100) / limit)) : 0,
+      level: applies ? storageLevel(counted, limit) : 'NORMAL',
     };
   }
 

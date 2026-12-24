@@ -392,7 +392,7 @@ export type QuestionGate = 'open' | 'locked' | 'checking' | 'unknown' | 'readonl
 export function useQuestionGate(savedText: string | null | undefined, keep = false): QuestionGate {
   const { billing, full } = useTrialQuestions();
   const answered = hasAnswerText(savedText);
-  const noAccess = billing.isSuccess && billing.data.enabled && !billing.data.hasAccess;
+  const noAccess = billing.isSuccess && !billing.data.hasAccess;
   const [opened, setOpened] = useState(false);
   if (!opened && billing.isSuccess && !noAccess && (answered || !full)) setOpened(true);
   if (opened || keep) return 'open';

@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { assertQuestionSlot, billingPolicy, type BillingPolicy, lockAnswerEntitlements } from '../billing/billing-access.js';
+import { assertQuestionSlot, billingAccessPolicy, type BillingPolicy, lockAnswerEntitlements } from '../billing/billing-access.js';
 import { MediaAssetStatus, Prisma } from '../generated/prisma/client.js';
 import { MediaCleanup, cleanupRefSelect } from '../media/media-cleanup.service.js';
 import { isNoMatch } from '../media/media.service.js';
@@ -125,7 +125,7 @@ export class MyWishesService {
     private readonly cleanup: MediaCleanup,
     config: ConfigService,
   ) {
-    this.policy = billingPolicy((key) => config.get<string>(key));
+    this.policy = billingAccessPolicy((key) => config.get<string>(key));
   }
 
   async listPrompts(

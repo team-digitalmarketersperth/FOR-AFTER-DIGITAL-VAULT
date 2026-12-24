@@ -71,8 +71,15 @@ export const planLockCopy = (state: AccessState | undefined, subscriptionStatus?
 export function usePlanLock() {
   const billing = useBilling(false);
   const d = billing.data;
-  const locked = !!d && d.enabled && !d.hasAccess;
-  return { locked, state: d?.state, copy: planLockCopy(d?.state, d?.subscription?.status), billing };
+  const locked = !!d && !d.hasAccess;
+  const copy = locked && !d.enabled
+    ? {
+        title: 'Creating and editing are paused',
+        description: 'An active trial or plan is required. New plans and trials aren’t available right now. You can still view, download and delete your existing content.',
+        action: { label: 'View your plan', href: '/settings/plan' },
+      }
+    : planLockCopy(d?.state, d?.subscription?.status);
+  return { locked, state: d?.state, copy, billing };
 }
 
 /** A create/edit control while locked: its own label, opening the shared plan dialog. Changes nothing. */

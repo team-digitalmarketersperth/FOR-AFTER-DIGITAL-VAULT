@@ -601,3 +601,20 @@ describe('Account isolation', () => {
     expect(qc.getQueryData(queryKeys.assistantUsage)).toBeUndefined();
   });
 });
+
+describe('Sales disabled with access enforcement', () => {
+  it('shows no free storage or current-access promise and no purchase/trial controls after an unpaid checkout', async () => {
+    const b = status({ enabled: false, enforced: true, hasAccess: false, trialEligible: false, checkoutOptions: [], plans: [] });
+    routes(b, { 'GET /users/me/storage': storage(0, 0, false), 'GET /assistant/usage': json(200, { metered: false, reason: 'no_access' }) });
+    renderWithClient(<PlanPage checkout="cancelled" />);
+    expect(await screen.findByText('No plan yet')).toBeInTheDocument();
+    expect(await screen.findByText(/Creating, editing and uploads need an active trial or plan/)).toBeInTheDocument();
+    const m = await meter('Storage');
+    expect(m).toHaveTextContent('0 KB used');
+    expect(m).not.toHaveTextContent(/5\.0 GB/);
+    expect(within(m).queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Your current access|keeps its current access/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start free trial' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /checkout/i })).not.toBeInTheDocument();
+  });
+});

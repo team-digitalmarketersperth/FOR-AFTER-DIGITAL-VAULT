@@ -7,6 +7,26 @@
 | **Frontend** | `/settings/plan` (`components/account/plan.tsx`), Account settings "Plan" card, shell notice and blocker; admin `/admin/billing`, Users "Plan" column/panel |
 | **Provider** | Stripe, Node SDK `stripe@23.1.0` (API version `2026-10-28`), hosted Checkout + Customer Portal |
 
+## Access restriction update — 24 December 2026
+
+Owner decision: unpaid Customers must not receive default write access or the configured fallback storage allowance.
+`BILLING_REQUIRE_PLAN=true` applies the existing active-trial/paid-coverage/grace rules to **every Customer**, including
+accounts created before the sales rollout date. It is independent of `BILLING_ENABLED`: keep sales off while restricting
+create/edit/schedule/upload/AI requests. No trial starts automatically. Reads, downloads, deleting owned content,
+settings, support and safety actions keep their existing rules. Admin authorization and the verified-death policy are unchanged.
+
+With access enforcement active but no valid entitlement, storage usage reports `allowanceApplies=false`, `limitBytes=0`
+and `remainingBytes=0`; existing stored bytes remain counted and nothing is removed. Storage reservation refuses new bytes.
+The UI follows `hasAccess` even with sales disabled, offers no unavailable trial/Checkout, and does not present 5 GB as a plan.
+Active mapped Premium/Complete and active trials retain their own limits; renewal grace/cancellation dates are unchanged.
+
+Release both API and frontend from the reviewed commit, then set `BILLING_REQUIRE_PLAN=true` on the production API.
+Keep `BILLING_ENABLED=false` and the after-death approval flag unset. Verify the unpaid QA account is read-only, its storage
+has no allowance, new content/upload requests are refused, and `/api/ready` is healthy. No migration or Stripe write is required.
+Merely adding this variable to the old API does **not** implement the restriction. Until code and configuration are deployed,
+this change is not live. Clearing the variable deliberately restores the historical exemption and must not be used as an
+ordinary rollback. Historical rollout/default-access statements below apply only when REQUIRE_PLAN is not true.
+
 ## 1. Decisions
 
 **Confirmed (2026-10-31, product owner):** Stripe is the provider; the trial is **app-run and card-free**; it lasts
@@ -33,7 +53,8 @@ content retention after access ends; Stripe dunning settings; billing visibility
 
 | Name | Meaning |
 |---|---|
-| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no trial, no checkout, nothing restricted. Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
+| `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no new trial or checkout; access is still restricted when `BILLING_REQUIRE_PLAN=true`. Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
+| `BILLING_REQUIRE_PLAN` | `true` requires an active trial/paid entitlement for every Customer, even while sales are off; overrides the historical grandfathering exemption |
 | `BILLING_ENFORCE_FROM` | ISO instant, **required** when enabled; only accounts created at/after it are subject to billing |
 | `STRIPE_SECRET_KEY` | `sk_test_…` (test) or `sk_live_…` (live); its mode must match every event |
 | `STRIPE_WEBHOOK_SECRET` | the endpoint's signing secret (`whsec_…`) |

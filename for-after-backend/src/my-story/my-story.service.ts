@@ -7,7 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   assertQuestionSlot,
-  billingPolicy,
+  billingAccessPolicy,
   type BillingPolicy,
   lockAnswerEntitlements,
   PAID_MEMORY_LINK_MESSAGE,
@@ -176,7 +176,7 @@ export class MyStoryService {
     private readonly cleanup: MediaCleanup,
     config: ConfigService,
   ) {
-    this.policy = billingPolicy((key) => config.get<string>(key));
+    this.policy = billingAccessPolicy((key) => config.get<string>(key));
   }
 
   private live(ownerUserId: string, promptKey: string) {

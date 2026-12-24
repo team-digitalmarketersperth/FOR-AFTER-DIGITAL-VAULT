@@ -2,7 +2,7 @@ import { staleEditError } from '../common/edit-revision.js';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  billingPolicy,
+  billingAccessPolicy,
   type BillingPolicy,
   TRIAL_MEMORY_LIMIT,
   trialCap,
@@ -78,7 +78,7 @@ export class MemoryVaultService {
     private readonly cleanup: MediaCleanup,
     config: ConfigService,
   ) {
-    this.policy = billingPolicy((key) => config.get<string>(key));
+    this.policy = billingAccessPolicy((key) => config.get<string>(key));
   }
 
   private owned(ownerUserId: string, id: string) {
