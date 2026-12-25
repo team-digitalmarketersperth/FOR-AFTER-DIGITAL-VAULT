@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { API, emailFromLog, newAccount, signIn, type Account } from './helpers';
 
 // Website choice → registration → emailed link → sign-in → the chosen action. Nothing here starts a trial or a Checkout:
@@ -21,12 +21,20 @@ const nextMinute = () => new Promise((r) => setTimeout(r, 62_000));
 const signOut = (page: Page) => page.context().clearCookies();
 
 test.describe.configure({ mode: 'serial' });
-test.beforeEach(async ({ page }) => {
-  expect(LOG, 'Set E2E_BACKEND_LOG').toBeTruthy();
-  await page.route(/\/billing\/(trial|checkout|portal)$/, () => {
-    throw new Error('A website choice must never start a trial, Checkout or portal by itself');
+// Every tab of the browser, including the one the emailed link opens.
+let started: string[] = [];
+const watch = (context: BrowserContext) =>
+  context.route(/\/billing\/(trial|checkout|portal)$/, (route) => {
+    started.push(`${route.request().method()} ${route.request().url()}`);
+    return route.abort();
   });
+test.beforeAll(nextMinute); // other specs may have used this minute's registrations
+test.beforeEach(async ({ context }) => {
+  expect(LOG, 'Set E2E_BACKEND_LOG').toBeTruthy();
+  started = [];
+  await watch(context);
 });
+test.afterEach(() => expect(started, 'A website choice must never start a trial, Checkout or portal by itself').toEqual([]));
 
 async function register(page: Page, account: Account) {
   await page.getByLabel('First name').fill(account.firstName);
@@ -158,6 +166,7 @@ test('unverified customer verifies first; an expired choice is forgotten; anothe
 
   // Another browser has no choice to restore: the dashboard, with the way to the plan page.
   const other = await browser.newContext();
+  await watch(other);
   const elsewhere = await other.newPage();
   await elsewhere.goto(new URL('/login', page.url()).href);
   await signIn(elsewhere, account);
