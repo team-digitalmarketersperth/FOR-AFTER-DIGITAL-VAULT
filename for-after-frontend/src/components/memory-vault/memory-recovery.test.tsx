@@ -149,13 +149,19 @@ describe('Expiry versus sign-out', () => {
 
   it('sign-in after expiry: says a temporary copy is waiting only when one was kept, and returns only the same account to its page', async () => {
     writeLocalDraft(KEY, { textContent: EDIT });
-    const api = routeFetch({ 'POST /auth/login': json(200, { success: true }), 'GET /auth/me': json(200, customer) });
+    let signedIn = false;
+    const api = routeFetch({
+      'POST /auth/login': () => { signedIn = true; return json(200, { success: true }); },
+      'GET /auth/me': () => (signedIn ? json(200, customer) : json(401, { statusCode: 401, message: 'Unauthorized' })),
+    });
     const { queryClient, unmount } = renderWithClient(<div />);
     unmount();
     queryClient.setQueryData(queryKeys.sessionEnded, { userId: customer.id, path: '/memory-vault/v1/edit' });
     const { QueryClientProvider } = await import('@tanstack/react-query');
     const { render } = await import('@testing-library/react');
-    render(<QueryClientProvider client={queryClient}><LoginForm /></QueryClientProvider>);
+    const { GuestGate } = await import('@/components/auth/auth-gates');
+    render(<QueryClientProvider client={queryClient}><GuestGate><LoginForm /></GuestGate></QueryClientProvider>);
+    await screen.findByLabelText('Email');
     expect(screen.getByRole('status')).toHaveTextContent('Not saved to your account. This tab kept a temporary copy');
     await userEvent.type(screen.getByLabelText('Email'), 'ada@example.com');
     await userEvent.type(screen.getByLabelText('Password'), 'pw-for-test');
