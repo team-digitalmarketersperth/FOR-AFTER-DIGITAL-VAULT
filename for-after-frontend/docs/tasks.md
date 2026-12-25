@@ -583,6 +583,12 @@ signed-in production check passed on 2026-12-24.
 - `expiry-draft.test.tsx`: the CI failure was a race in the test (it read the tab copy before the effect that writes it).
 - Verified: 73 files, 991/991; type check and lint clean; browser check against the real local API.
 
+## Task 23: website choices survive sign-in (2026-12-25, PR #21, deployed `d3f4c9a`)
+
+- [x] `GuestGate` alone decides the page after sign-in; `?plan=trial` on `/register` or `/login` leads to `/settings/plan`
+- [x] Checked on production with billing off, including one unbroken new-customer journey. Details, limits and rollback:
+      `for-after-backend/docs/task.md` (Task 23)
+
 ## ⏭️ Next: Step 23 (proposal, not started)
 
 See the backend roadmap (`for-after-backend/docs/task.md`). FE-20 (billing) and FE-29/30 (WordPress) are the remaining
