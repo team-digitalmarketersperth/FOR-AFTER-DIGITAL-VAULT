@@ -108,6 +108,7 @@ test('existing verified customer: sign-in from the website link, with an older c
     await expect(page.getByLabel('First name')).toBeVisible();
     await page.goto(`/register?${fresh.query}`);
     await page.getByRole('main').getByRole('link', { name: 'Sign in' }).click();
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible(); // both pages have an Email field
     await signIn(page, accounts[i]);
     await expectAction(page, fresh);
     await signOut(page);
@@ -138,17 +139,16 @@ test('unverified customer verifies first; an expired choice is forgotten; anothe
   test.setTimeout(240_000);
   await nextMinute();
   const account = newAccount();
+  const start = fs.statSync(LOG).size;
   await page.goto('/register');
   await register(page, account);
-  // Comes back later from the website, still unverified: refused, then a new link.
+  await emailFromLog(LOG, 'verify-email', account.email, start);
+  // Comes back later from the website, still unverified: refused, and that refusal emails a new link.
   const from = fs.statSync(LOG).size;
   await page.goto(`/login?${TRIAL.query}`);
   await signIn(page, account);
-  await expect(page.getByRole('alert').first()).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'Invalid email or password.' })).toBeVisible();
   expect((await page.request.get(`${API}/auth/me`)).status()).toBe(401);
-  await page.goto('/verify-email');
-  await page.getByLabel('Email').fill(account.email);
-  await page.getByRole('main').getByRole('button').last().click();
   const tab = await verifyInNewTab(page, account, from);
   await signIn(tab, account);
   await expectAction(tab, TRIAL);
