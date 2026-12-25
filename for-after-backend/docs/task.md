@@ -67,6 +67,8 @@ Snapshot of the working tree on **2026-11-03**: last commit `345ad28` (2026-11-0
 - [~] **Task 22: controlled live purchase and portal test** — not complete. The unpaid-storage correction (PR #17) is
       deployed (`7ffd979`) and owner-checked in production 2026-12-24; purchase and portal tests still open. Details:
       [Task 22](#task-22--unpaid-storage-correction-and-live-purchase-test-2026-12-24)
+- [x] **Task 23: website to app journey** — complete for the agreed Railway-origin, pre-launch scope, 2026-12-25. Details:
+      [Task 23](#task-23--website-to-app-journey-2026-12-25)
 - [~] **Email (Microsoft Graph)** — live-verified locally 2026-10-22; production credential + SPF/DKIM/DMARC open
 - [~] **Media** — production ImageKit keys and retiring the legacy B2 bucket open
 - [~] **Staging** — Railway demo live; worker service, CI, separate secrets and QA open
@@ -1542,6 +1544,37 @@ than `BILLING_ENFORCE_FROM`, every customer counted as exempt: writes were open 
 - [ ] Before live billing: unpaid renewal invoices after a verified death; Terms, Privacy and marketing wording
 
 Stripe is a fake in all these tests: no sandbox or live payment was made for this correction. FE-20 is not part of this task.
+
+### Task 23 · Website to app journey (2026-12-25)
+
+**Status: complete for the agreed Railway-origin, pre-launch scope.** Billing stayed off. This does not approve public
+launch, prove paid access, or complete the custom-domain cutover.
+
+**Issue:** a trial or plan picked on the website was lost at sign-in; every customer landed on the dashboard.
+**Root cause:** the sign-in form used up the saved choice, then the page guard (`GuestGate`) redirected without it. The
+trial had no link parameter. **Fix:** only `GuestGate` decides the destination; `?plan=trial` is supported.
+
+- [x] PR #21 merged at the reviewed commit `8b8c077` (merge `d3f4c9a`, same files). Two independent reviews and a Ponytail
+      review: no blocking finding. CI: frontend 1,011 tests, secret scans. Local browser journeys: 8 with billing on, 8 off
+- [x] Frontend `c33f1258` live 06:27 UTC (`x-revision: d3f4c9a4e0ec`). No API code release, migration or DNS change
+- [x] Website: five trial/plan buttons have the right address and open in the same tab; four Get Started links go to
+      `/subscription/`. Read back from the published pages; the five buttons were also clicked
+- [x] Existing QA customer, production, 07:02-07:07 UTC: trial and all four paid choices reach their page with the
+      "not available right now" message. Menu Log in reaches the dashboard (the first run ended on the plan page; the
+      cause was not recorded; the repeat with page history passed)
+- [x] New QA customer, production, one unbroken journey, 08:00-08:02 UTC: real "Choose Complete" yearly button, one
+      registration (202), one verification email accepted by Microsoft (08:01:14), address verified (server log
+      08:01:34), first sign-in in the original browser profile, `/settings/plan/choose?plan=complete&interval=annual`, plans
+      unavailable. The link was opened outside the test window. An earlier attempt at 07:43 failed because the test tool
+      blocked the sign-in, not because of the app
+- [x] Each attempt added one address to the registration allowlist for a few minutes, then restored it. After the last
+      restore (API `73c0584c`, 08:03 UTC): allowlist exactly as before, every other API setting unchanged, no pending
+      migration, workers ready, no application error. Railway rebuilt the API from the same upload (`9fae8d1`) each time
+- [x] No trial, Checkout, portal or payment request was sent in any test
+- Limitation: the choice is kept for 7 days in the browser that clicked the plan button. A customer who signs in from another
+  browser or device lands on the dashboard and picks the plan again
+- Not covered: starting a trial, paying, paid access, `app.forafter.com.au`
+- Rollback: frontend to `655533c7` (`9fae8d1`); website choices are lost at sign-in again
 
 ### 22 · Admin portal — 🟡 6 (+1 partly) of 7
 
