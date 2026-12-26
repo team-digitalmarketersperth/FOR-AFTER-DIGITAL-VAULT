@@ -30,7 +30,7 @@
 
 ## 3. Session Security
 
-- **Cookies**: Sessions are maintained using `HttpOnly`, `Secure`, and `SameSite=Lax` cookies to mitigate XSS and CSRF.
+- **Cookies**: Sessions are maintained using `HttpOnly`, `Secure`, and `SameSite=Lax` cookies to mitigate XSS and CSRF. They are host-only on `app.forafter.com.au`: no cookie domain is set, so the WordPress marketing site never receives them.
 - **Storage**: Server-side Redis sessions ensure tokens cannot be manipulated by the client.
 - **Audit**: A secondary session table tracks hash, IP address, user agent, and expiry for robust session auditing and invalidation.
 
@@ -62,7 +62,7 @@ We utilize `@nestjs/throttler` to mitigate brute-force and DDoS attempts:
 
 ## 7. CORS Configuration
 
-- **Whitelist**: Strict origin whitelist allowing only `forafter.com.au` and `app.forafter.com.au` (along with standard localhost ports for dev).
+- **Whitelist**: Only the origins in `FRONTEND_URL` and `WORDPRESS_URL`. Production allows `https://app.forafter.com.au` alone: `WORDPRESS_URL` is unset, so the marketing site is refused, as is the Railway-generated address. A state-changing request from any other origin gets `403`. Local development lists its localhost origin in `FRONTEND_URL`.
 - **Credentials**: `credentials: true` is enforced to allow the passing of secure cookies.
 
 ## 8. HTTP Security Headers

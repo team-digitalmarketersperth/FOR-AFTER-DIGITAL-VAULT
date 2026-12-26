@@ -275,7 +275,7 @@ Only when all 16 pass may [`task.md`](task.md) Phase 18 move from 6 / 7. Trusted
   after SMS sign-in, §3b), TTL `RECIPIENT_SESSION_TTL_SECONDS`
   (7 days). No message content, URLs, grants or recipient ids in the session.
 - Cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` when `NODE_ENV=production`, `Domain=RECIPIENT_COOKIE_DOMAIN`
-  (empty = host-only on localhost; `.forafter.com.au` in production). Not signed: the id is 256 random bits and only
+  (unset everywhere = host-only; in production on `app.forafter.com.au`). Not signed: the id is 256 random bits and only
   its hash is stored.
 - No JWT, nothing in `localStorage`, no tokens in URLs.
 - `verify-otp` and `verify-sms-otp` destroy any Recipient session the browser already had (fixation). `logout` deletes the Redis session
@@ -365,7 +365,7 @@ check is adopted, apply it to all three.
 | `RECIPIENT_OTP_IP_REQUEST_LIMIT` | 20 | request-otp per IP per window |
 | `RECIPIENT_OTP_VERIFY_IP_LIMIT` | 30 | verify-otp per IP per window |
 | `RECIPIENT_SESSION_TTL_SECONDS` | 604800 | Session and cookie lifetime |
-| `RECIPIENT_COOKIE_DOMAIN` | empty | `.forafter.com.au` in production |
+| `RECIPIENT_COOKIE_DOMAIN` | empty | Leave unset, production included (host-only cookie) |
 | `SMS_VERIFY_PROVIDER` | see §3b | `twilio` \| `console` (development only) \| `disabled` |
 | `TWILIO_ACCOUNT_SID` | — | Twilio account. Secret: backend `.env` only, never `NEXT_PUBLIC_*` |
 | `TWILIO_AUTH_TOKEN` | — | Secret. Never logged |

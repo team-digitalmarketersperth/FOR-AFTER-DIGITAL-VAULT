@@ -171,36 +171,32 @@ the limit stays blocked until the window ends.
 
 ## 3. Customer authentication (planned)
 
-Not built yet. The target design:
+The sign-in flow below is live; the planned features after it are not built yet.
 
 ### Login flow from WordPress to the app
+
+As in production since 2026-12-26. WordPress only links to the app: it never receives credentials or a session cookie.
 
 ```mermaid
 sequenceDiagram
     participant U as User
     participant WP as WordPress (forafter.com.au)
-    participant API as NestJS API (api.forafter.com.au)
-    participant R as Redis Session Store
     participant APP as Next.js App (app.forafter.com.au)
+    participant API as NestJS API (private network)
+    participant R as Redis Session Store
 
-    U->>WP: Enters credentials in Login Form
-    WP->>API: POST /api/v1/auth/login (credentials: include)
-    API->>API: Validate credentials (Argon2)
-    alt 2FA Enabled
-        API-->>WP: 2FA Challenge Required
-        U->>WP: Enters TOTP Code
-        WP->>API: POST /api/v1/auth/2fa/verify
-    end
-    API->>R: Create Session
-    API-->>WP: Success + HttpOnly Cookie (Domain=.forafter.com.au)
-    WP->>APP: Redirect to dashboard
-    APP->>API: GET /auth/me on mount
+    U->>WP: Clicks Log in or a plan
+    WP->>APP: Plain link to /login (no credentials, no cookie)
+    U->>APP: Enters credentials
+    APP->>API: POST /api/v1/auth/login (same origin, proxied by the app)
+    API->>API: Check Origin, validate credentials (Argon2)
+    API->>R: Create session
+    API-->>APP: Success + HttpOnly cookie (host-only, no Domain)
+    APP->>API: GET /auth/me
     alt 401 Unauthorized
-        API-->>APP: 401 Unauthorized
-        APP->>WP: Redirect to WordPress login
+        APP->>APP: Go to /login
     else 200 OK
-        API-->>APP: User Profile
-        APP->>APP: Render Dashboard
+        APP->>APP: Render dashboard
     end
 ```
 
@@ -266,15 +262,17 @@ All three cookies are `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` in prod
 
 | | Localhost | Production |
 |---|---|---|
-| Cookie domain (`COOKIE_DOMAIN`, `RECIPIENT_COOKIE_DOMAIN`, `TRUSTED_CONTACT_COOKIE_DOMAIN`) | empty (host-only cookie) | `.forafter.com.au` |
+| Cookie domain (`COOKIE_DOMAIN`, `RECIPIENT_COOKIE_DOMAIN`, `TRUSTED_CONTACT_COOKIE_DOMAIN`) | unset (host-only cookie) | **unset** (host-only cookie on `app.forafter.com.au`) |
 | `Secure` | off (`NODE_ENV=development`) | on (`NODE_ENV=production`) |
 | `SameSite` / `HttpOnly` | `Lax` / on | `Lax` / on |
-| Trust proxy | off | 1 hop (AWS load balancer terminates TLS) |
+| Trust proxy (`TRUST_PROXY_HOPS`) | off | 2 hops (Railway) |
 
 Locally, `localhost:3000` (Next.js) and `localhost:4000` (API) are the same site, so the `Lax` cookie is sent on
-`fetch(..., { credentials: 'include' })`. In production, `forafter.com.au`, `app.forafter.com.au` and
-`api.forafter.com.au` share the `.forafter.com.au` cookie, so a login on the WordPress page is visible to the Next.js
-dashboard's `GET /auth/me`.
+`fetch(..., { credentials: 'include' })`. In production the browser only talks to
+`https://app.forafter.com.au`, which proxies `/api/v1` to the API, so the cookie stays on that host.
+
+**Never set a cookie domain to `.forafter.com.au`.** The browser would then also send the session cookies to the WordPress
+marketing site.
 
 ---
 
@@ -286,9 +284,9 @@ dashboard's `GET /auth/me`.
 | `REDIS_URL` | ✅ | `redis://localhost:6379` (`rediss://` for TLS in production) |
 | `SESSION_SECRET` | ✅ | 32+ random characters, different per environment |
 | `SESSION_TTL_SECONDS` | no | default `604800` (7 days) |
-| `COOKIE_DOMAIN` | prod | `.forafter.com.au`; leave empty locally |
-| `FRONTEND_URL` | for CORS | `http://localhost:3000` / `https://app.forafter.com.au` |
-| `WORDPRESS_URL` | for CORS | comma-separated: `https://forafter.com.au,https://www.forafter.com.au` |
+| `COOKIE_DOMAIN` | no | leave unset everywhere, production included (§7) |
+| `FRONTEND_URL` | for CORS | `http://localhost:3000` / `https://app.forafter.com.au` only; the first entry also builds the Checkout and portal return addresses |
+| `WORDPRESS_URL` | no | unset in production: the website only links to the app and never calls the API |
 | `NODE_ENV` | ✅ | `development` / `production` (controls `Secure` cookies, trust proxy and console OTP delivery) |
 | `RECIPIENT_OTP_PEPPER` | ✅ | 32+ random characters (Step 13); the app will not start without it |
 | `RECIPIENT_*` | no | Recipient OTP, rate-limit, session and cookie settings ([recipient-portal.md](recipient-portal.md)) |
