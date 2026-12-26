@@ -1578,7 +1578,8 @@ trial had no link parameter. **Fix:** only `GuestGate` decides the destination; 
 
 ### Task 27 · Custom-domain cutover (2026-12-26)
 
-**Status: open.** The app runs on `https://app.forafter.com.au`. Billing is off, registration is restricted and unpaid
+**Status: open. WordPress portion: complete (2026-12-26).** Only the live Stripe checks under Task 22 remain. The app runs on
+`https://app.forafter.com.au`. Billing is off, registration is restricted and unpaid
 access stays blocked. Task 23's Railway-address evidence is separate and is not evidence for this domain.
 
 Sources: **CLI** = checked directly from the command line; **Chrome** = reported by the owner from Claude in Chrome;
@@ -1597,7 +1598,13 @@ Sources: **CLI** = checked directly from the command line; **Chrome** = reported
 - [x] Website cache flushed by hand (Owner). Before it, 06:10 UTC: 5 of 20 public pages gave visitors the old Railway Login
       link from the cache (`/blog/`, `/faq/`, `/features/`, `/memory-wall/`, `/how-digital-memory-wall-helps-families-heal/`).
       After it, 06:22 UTC: normal requests to those five return only the app domain's Login link (CLI)
-- [ ] **Final anonymous visitor check of the website** (Chrome): in progress, result pending
+- [x] **Final anonymous visitor check of the website: PASS** (Chrome, 2026-12-26)
+  - GoDaddy Managed WordPress cache flushed; all six inspected pages return 200, with clean cache HITs on repeat requests
+  - Every Login link goes to `https://app.forafter.com.au/login`; no old Railway address on the six pages
+  - All five subscription registration buttons keep the right plan and interval
+  - The app's Login page returns 200 over valid HTTPS
+  - Desktop navigation checked. Mobile navigation checked only through the shared responsive menu source: a real screen
+    under 400 px wide was not available, so it was not seen rendered at that size
 - [x] Fresh read-only check, 06:22 UTC (CLI): both services ready, no 5xx response in 5 hours, no API or worker error since
       the cutover, worker still running its hourly job (05:58 UTC), settings unchanged, billing off, 3 allowlist entries
 - [x] Documentation corrected to host-only cookies and the single allowed origin: backend `README.md`, `authentication.md`,
