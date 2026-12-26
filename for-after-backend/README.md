@@ -110,15 +110,15 @@ Copy `.env.example` to `.env`. **Never commit `.env`.**
 
 | Variable | Required | Example / notes |
 |---|:--:|---|
-| `NODE_ENV` | no | `development` (`production` enables secure cookies and trusts one proxy hop) |
+| `NODE_ENV` | no | `development` (`production` enables secure cookies and requires `TRUST_PROXY_HOPS`) |
 | `PORT` | no | `4000` |
 | `SWAGGER_ENABLED` | no | `true` \| `false`. Unset: Swagger is on only with `NODE_ENV=development`, so test and production stay off unless set to `true` (e.g. staging). Anything else fails startup |
 | `DATABASE_URL` | ✅ | `postgresql://postgres:<password>@localhost:5432/for_after` |
 | `REDIS_URL` | ✅ | `redis://localhost:6379` (`rediss://` for TLS) |
 | `SESSION_SECRET` | ✅ | random, at least 32 characters |
 | `SESSION_TTL_SECONDS` | no | `604800` (7 days) |
-| `FRONTEND_URL`, `WORDPRESS_URL` | no | allowed CORS origins, comma-separated |
-| `COOKIE_DOMAIN` | no | empty locally, `.forafter.com.au` in production |
+| `FRONTEND_URL`, `WORDPRESS_URL` | no | allowed CORS origins, comma-separated. Production: `FRONTEND_URL=https://app.forafter.com.au` only, `WORDPRESS_URL` unset |
+| `COOKIE_DOMAIN` | no | leave unset everywhere, production included: a parent domain would send login cookies to the WordPress site |
 | `OBSERVE_APP_KEY`, `OBSERVE_APP_SECRET` | no | telemetry is only enabled when both are set |
 | `QUEUE_REDIS_URL`, `RELEASE_*` | no | release queue settings ([message release](docs/message-release.md)); the queue uses `REDIS_URL` if `QUEUE_REDIS_URL` is empty |
 | `OBJECT_STORAGE_*`, `MEDIA_*` | for media | private bucket, credentials, URL lifetimes, size limits ([media storage](docs/media-storage.md)) |

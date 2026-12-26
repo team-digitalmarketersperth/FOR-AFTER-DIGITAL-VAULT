@@ -1,12 +1,13 @@
 # ☁️ For After — Deployment & Infrastructure
 
-> Where For After runs, how it is shipped, and what production needs. **Nothing is deployed yet**; this is the target
-> design plus the requirements the built code already imposes.
+> Where For After runs, how it is shipped, and what production needs. **Production runs on Railway** at
+> `https://app.forafter.com.au` (§2 and the domain, cookie and origin settings in §5 are checked against it). The AWS parts below are the earlier target
+> design.
 
 | | |
 |---|---|
 | **Region** | AWS Sydney (`ap-southeast-2`), for Australian data residency |
-| **Status** | ⬜ Staging and production not started (phases 26–27 in [task.md](task.md)) |
+| **Status** | 🟡 Production live on Railway, billing off; open items in [task.md](task.md) (Tasks 22 and 27, phases 26–27) |
 | **Related** | [Development guide](development-guide.md) · [Security](security.md) · [Incident response](incident-response.md) |
 
 ## 🧭 Contents
@@ -42,9 +43,9 @@
 |---|---|---|
 | Marketing site | `forafter.com.au` | WordPress |
 | User application | `app.forafter.com.au` | Next.js |
-| API | `api.forafter.com.au` | NestJS |
+| API | no public domain: `https://app.forafter.com.au/api/v1`, proxied by the app over the private network | NestJS |
 
-All three share the `.forafter.com.au` cookie domain.
+Login cookies are host-only on `app.forafter.com.au`. They are never shared with the marketing site (§5).
 
 ---
 
@@ -104,9 +105,11 @@ flowchart LR
 
 | Variable | Production value |
 |---|---|
-| `NODE_ENV` | `production` (Secure cookies, trust one proxy hop) |
+| `NODE_ENV` | `production` (Secure cookies; `TRUST_PROXY_HOPS` is then required) |
+| `TRUST_PROXY_HOPS` | `2` on Railway |
 | `COOKIE_DOMAIN`, `RECIPIENT_COOKIE_DOMAIN`, `TRUSTED_CONTACT_COOKIE_DOMAIN` | **unset** (host-only cookies on `app.forafter.com.au`, which proxies `/api/v1`); a parent domain would send sessions to the WordPress host |
-| `FRONTEND_URL`, `WORDPRESS_URL` | production origins only |
+| `FRONTEND_URL` | `https://app.forafter.com.au` only; it also builds the Checkout and portal return addresses |
+| `WORDPRESS_URL` | **unset**: the website only links to the app |
 | `EMAIL_PROVIDER` | `microsoft` (Microsoft Graph `sendMail`; startup refuses anything but `microsoft`/`resend` in production) |
 | `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_SENDER_MAILBOX`, `EMAIL_FROM` | the Entra ID app registration and the sender mailbox ([email setup](email-production-setup.md) §7) |
 | `MS_CLIENT_SECRET` | secret manager only, and development only: production should use a certificate or federated credential (not implemented yet, §7). **Pending:** live tenant verification |

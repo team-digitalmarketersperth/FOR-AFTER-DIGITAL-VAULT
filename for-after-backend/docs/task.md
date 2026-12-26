@@ -440,7 +440,7 @@ Customer dashboard ──► readiness score · delivery timeline · recent chan
       still no per-user session list)
 - [x] CSRF review for cookie-based requests (Step 23, `docs/step-23-audit.md` SEC-002): `SameSite=Lax` + CORS allowlist,
       plus an Origin check that refuses state-changing requests from any origin outside `FRONTEND_URL`/`WORDPRESS_URL`
-      (`403`); no token needed for this model. WordPress (FE-29) must be listed in `WORDPRESS_URL`
+      (`403`); no token needed for this model. `WORDPRESS_URL` is unset in production: the website only links to the app
 
 ### 06 · Local development login — ✅ 2 of 2
 
@@ -1281,7 +1281,7 @@ without a migration. Product work to scope, not done.
 |   #   | Task                                                                                         | Phase |      Backend       |
 | :---: | -------------------------------------------------------------------------------------------- | :---: | :----------------: |
 | FE-29 | ⬜ WordPress login/signup forms on `forafter.com.au` calling the NestJS API                  |  25   |      ✅ ready      |
-| FE-30 | ⬜ Redirect to `app.forafter.com.au/dashboard` after login, shared `.forafter.com.au` cookie |  25   | ⬜ config not done |
+| FE-30 | ⬜ Redirect to `app.forafter.com.au/dashboard` after login; cookie host-only, never shared    |  25   | ⬜ config not done |
 
 Frontend testing (component + Playwright E2E) is tracked in phase 24 and applies to every task above.
 
@@ -1575,6 +1575,68 @@ trial had no link parameter. **Fix:** only `GuestGate` decides the destination; 
   browser or device lands on the dashboard and picks the plan again
 - Not covered: starting a trial, paying, paid access, `app.forafter.com.au`
 - Rollback: frontend to `655533c7` (`9fae8d1`); website choices are lost at sign-in again
+
+### Task 27 · Custom-domain cutover (2026-12-26)
+
+**Status: open. WordPress portion: complete (2026-12-26).** Only the live Stripe checks under Task 22 remain. The app runs on
+`https://app.forafter.com.au`. Billing is off, registration is restricted and unpaid
+access stays blocked. Task 23's Railway-address evidence is separate and is not evidence for this domain.
+
+Sources: **CLI** = checked directly from the command line; **Chrome** = reported by the owner from Claude in Chrome;
+**Owner** = the owner's own observation.
+
+- [x] Domain, certificate, HTTP to HTTPS and routing (CLI)
+- [x] `FRONTEND_URL` and `APP_BASE_URL` are `https://app.forafter.com.au` only; one API redeploy, `1cb69494`, 03:57 UTC, same
+      `9fae8d1` build. The other 50 API settings and all 15 frontend settings are unchanged (CLI)
+- [x] Origins: the app domain is accepted; the Railway address, the marketing site and a lookalike get 403 (CLI)
+- [x] Cookies: host-only on the app host, Secure, HttpOnly, Lax; no cookie domain set (CLI)
+- [x] Sign-in, reload, sign-out, trial and four plan choices on the new domain (CLI, owner signed in)
+- [x] One real password-reset email opened the new-password form on the new domain (CLI and Owner). Do not resend
+- [x] Uptime monitors moved to the new domain and Up (Chrome)
+- [x] Checkout and portal return addresses are built on the new domain (CLI: code, settings and fake-Stripe tests only)
+- [x] Stripe endpoint Active at `https://app.forafter.com.au/api/v1/webhooks/stripe`, zero failed deliveries (Chrome)
+- [x] Website cache flushed by hand (Owner). Before it, 06:10 UTC: 5 of 20 public pages gave visitors the old Railway Login
+      link from the cache (`/blog/`, `/faq/`, `/features/`, `/memory-wall/`, `/how-digital-memory-wall-helps-families-heal/`).
+      After it, 06:22 UTC: normal requests to those five return only the app domain's Login link (CLI)
+- [x] **Final anonymous visitor check of the website: PASS** (Chrome, 2026-12-26)
+  - GoDaddy Managed WordPress cache flushed; all six inspected pages return 200, with clean cache HITs on repeat requests
+  - Every Login link goes to `https://app.forafter.com.au/login`; no old Railway address on the six pages
+  - All five subscription registration buttons keep the right plan and interval
+  - The app's Login page returns 200 over valid HTTPS
+  - Desktop navigation checked. Mobile navigation checked only through the shared responsive menu source: a real screen
+    under 400 px wide was not available, so it was not seen rendered at that size
+- [x] Fresh read-only check, 06:22 UTC (CLI): both services ready, no 5xx response in 5 hours, no API or worker error since
+      the cutover, worker still running its hourly job (05:58 UTC), settings unchanged, billing off, 3 allowlist entries
+- [x] Documentation corrected to host-only cookies and the single allowed origin: backend `README.md`, `authentication.md`,
+      `security.md`, `deployment.md`, `recipient-portal.md`, this file; frontend `docs/tasks.md`
+
+**Pending under Task 22** (each needs the owner's approval; billing is still off):
+
+- [ ] Successful live payment
+- [ ] Signed Stripe event delivered to the new domain and answered 200
+- [ ] Its saved `StripeEvent` database record
+- [ ] Correct paid access for that subscription
+- [ ] Checkout success and cancellation returns
+- [ ] Customer Portal return
+
+**Stripe event `evt_1Uq3h5EG3fkiBvWSJt4oZo76` (24 December)**
+
+| Check | Result | Source |
+|---|---|---|
+| Event ID, type | as above, `checkout.session.expired` | Chrome |
+| Delivery | one Stripe POST that day, 04:31:59.977 UTC, HTTP 200 | CLI, edge log. The log has no event ID: matched by time and type |
+| Address used | the **Railway-generated address**, not the app domain | CLI, edge log |
+| Live mode | matched the API's mode, or it would have answered 400 | Inferred from code and the 200 |
+| Processing | accepted and **ignored**: no subscription change, as designed for an expired Checkout | Inferred: the 32-byte reply is exactly `{"received":true,"ignored":true}` |
+| Idempotency | first delivery, not a duplicate (that reply is 34 bytes); the event ID is saved before this reply is sent | Inferred from code and reply size |
+| Saved row and its `processedAt` | **not read** | Production PostgreSQL is private; no read access from the CLI |
+
+The API log has no line for this event: this path writes none. The 22 December delivery (09:12:29 UTC, 200) also went to
+the Railway-generated address. Neither proves delivery to the new domain. From the cutover to 06:12 UTC on 26 December the
+only POST to the new webhook address was our own unsigned test, refused with 400.
+
+**Deferred dependency:** `TWILIO_SMS_STATUS_CALLBACK_URL` still holds the Railway-generated address. SMS is off (no Twilio
+credentials), so it has no effect now. Change it to the app domain and redeploy the API **before** SMS is enabled.
 
 ### 22 · Admin portal — 🟡 6 (+1 partly) of 7
 
@@ -1906,18 +1968,19 @@ actions, role management (deliberately no API).
   rows remain in the development database (`node scripts/dev-clean-orphan-queue-data.mjs` removes them) and would
   otherwise be alerted to `OPS_ALERT_EMAIL` by a worker started on it
 
-### 25 · WordPress authentication integration — ⬜ 0 of 3
+### 25 · WordPress authentication integration — ⬜ 0 of 2
 
 - [ ] WordPress login/signup forms (`forafter.com.au/login`, `/signup`) calling the NestJS API → **FE-29**
-- [ ] Shared cookie domain `.forafter.com.au`, CORS for WordPress origin
+- Dropped: shared cookie domain `.forafter.com.au` and CORS for the WordPress origin. Login cookies stay on the app host, and
+  the website only links to the app (Task 27)
 - [ ] Redirect to `app.forafter.com.au/dashboard` after login → **FE-30**
 
 ### 26 · Staging — 🟡 2 of 6
 
 Client demo on Railway (2026-10-06), Railway-generated domains, no custom domain yet. The frontend proxies `/api/v1`
 to the API over Railway private networking (`API_PROXY_TARGET`, `next.config.ts`): two `*.up.railway.app` hosts are
-cross-site, so the API's `SameSite=Lax` cookies would not reach it directly. Once `app.`/`api.forafter.com.au` exist,
-drop the proxy and point `NEXT_PUBLIC_API_BASE_URL` at the API. Short `DEATH_VERIFICATION_SAFEGUARD_SECONDS=60` is
+cross-site, so the API's `SameSite=Lax` cookies would not reach it directly. Production on
+`app.forafter.com.au` keeps the same proxy, so login cookies stay on the app host (Task 27). Short `DEATH_VERIFICATION_SAFEGUARD_SECONDS=60` is
 demo-only.
 
 - [x] Choose hosting: Railway (demo/staging; production region still open, see §27)
