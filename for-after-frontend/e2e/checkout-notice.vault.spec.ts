@@ -23,7 +23,7 @@ test('Checkout: the after-death notice is shown, starts unticked and must be acc
   await page.goto('/settings/plan/choose');
   const notice = page.getByRole('region', { name: 'Before you subscribe' });
   await expect(notice).toContainText('We email you 3 days and 1 day before each renewal.');
-  await expect(notice).toContainText('messages you have scheduled are still shared at the times you chose');
+  await expect(notice).toContainText('Your plan stops renewing, so your saved payment method is not charged again, unless');
   const box = notice.getByRole('checkbox', { name: /^I understand that my plan renews automatically until I cancel/ });
   await expect(box).not.toBeChecked();
   // The notice comes before every way to buy, and none works until it is accepted.
