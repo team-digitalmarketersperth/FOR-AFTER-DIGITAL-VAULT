@@ -122,7 +122,7 @@
 
 - Australian Privacy Act.
 - GDPR-like principles: data minimisation, right to erasure, consent.
-- Data residency in AWS Sydney (`ap-southeast-2`).
+- Hosting: Railway, Singapore region (application, database, sessions, stored files, backups). Not Australia.
 
 ---
 
