@@ -8,9 +8,8 @@
 | **Not built** | SMS delivery |
 | **Related** | [Message release](message-release.md) · [Death verification](death-verification.md) · [Message composition](message-composition.md) |
 
-> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
-> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
-> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** `ON_DEATH`, `AFTER_DEATH` and
+> `ANNUAL_AFTER_DEATH` are stored but **never released**, and the app no longer offers them. Other messages go on after a verified death (Task 24). Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-changes).
 
 ## 🧭 Contents
 
@@ -116,9 +115,8 @@ This is enforced as a `UNIQUE` constraint on the `deliveries` table in PostgreSQ
 
 ## 9. Death-Triggered Scheduling
 
-> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
-> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
-> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** `ON_DEATH`, `AFTER_DEATH` and
+> `ANNUAL_AFTER_DEATH` are stored but **never released**, and the app no longer offers them. Other messages go on after a verified death (Task 24). Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-changes).
 
 *As built (Step 15).* A death report (Step 14) changes nothing. Only an **admin-verified** `DeathVerificationCase`
 activates death triggers. Full workflow: [death-verification.md](death-verification.md).
@@ -154,11 +152,14 @@ and `20261009130000_schedule_check_not_null` (both additive).
 |---|---|---|---|
 | `NOW` | nothing | The whole Message, right after the schedule commits: an immediate BullMQ job (delay 0); the worker re-reads PostgreSQL and releases. The controller never sets `RELEASED` | no |
 | `FIXED_DATE` | instant with offset | unchanged | no |
-| `BIRTHDAY` | `localTime` + IANA `timezone` | **Per Recipient**, on each Recipient's own birthday (`Recipient.birthday`, date only) at that local time | yearly |
-| `ANNIVERSARY` | `annualMonth` + `annualDay` (no year) + `localTime` + `timezone` | Per Recipient (all on the same day). If this year's date has passed, the first is next year | yearly |
+| `BIRTHDAY` | `localTime` + IANA `timezone` | **Per Recipient**, on each Recipient's own birthday (`Recipient.birthday`, date only) at that local time | yearly, up to `lastYear` |
+| `ANNIVERSARY` | `annualMonth` + `annualDay` (no year) + `localTime` + `timezone` | Per Recipient (all on the same day). If this year's date has passed, the first is next year | yearly, up to `lastYear` |
 | `CUSTOM_EVENT` | `eventLabel` (plain text, 1–100, no `<`/`>`) + `eventDate` (local `YYYY-MM-DD`) + `localTime` + `timezone` | The whole Message, once, at the derived UTC `scheduledFor` (must be in the future) | **no** |
 | `ON_DEATH` / `AFTER_DEATH` | unchanged | unchanged | no |
 | `ANNUAL_AFTER_DEATH` | `localTime` + `timezone` | Per Recipient, only after an **admin-verified** death; first on the **first anniversary** of the verified date of death (local date in the chosen zone), then every year | yearly |
+
+**Last year (Task 24).** `lastYear` is required for `BIRTHDAY` and `ANNIVERSARY`. After everyone's last occurrence the Message becomes `RELEASED`; if every year was skipped
+for lack of a plan it stays `SCHEDULED`, held as `PLAN_ENDED`. Older schedules have none and go on yearly.
 
 **Fields per trigger** are exact: any field that belongs to another trigger is a `400`, and a database CHECK repeats the
 rule (`MessageSchedule_trigger_fields_check`, plus `MessageSchedule_localTime_check` for `HH:mm`).

@@ -892,7 +892,7 @@ No death-based content should release before required verification is completed.
 
 > ✅ **As built (Steps 14–15):** report → account-holder safety notice (email, console in development) → safeguard
 > waiting period (default 14 days, starts only after a successful notice) → Customer can confirm alive (cancel) →
-> admin review → verify or reject → verified: user marked `PASSED`, unreleased messages stopped (2026-12-23).
+> admin review → verify or reject → verified: user marked `PASSED`, scheduled messages go on while the plan lasts (Task 24).
 > **Not built:** evidence upload and second-confirmation rules (a second report is supporting information only).
 > See [death-verification.md](death-verification.md).
 

@@ -445,7 +445,9 @@ function Records({ data, filters, nav }: { data: BillingPage; filters: BillingFi
                           ? 'Death verified: will not renew'
                           : b.afterDeathCancellation.failingSince
                             ? `Death verified: cancellation failing since ${formatTimestamp(b.afterDeathCancellation.failingSince)}`
-                            : 'Death verified: cancellation pending'}
+                            : 'Death verified: ends after the last scheduled message'}
+                        {b.afterDeathCancellation.collectionPausedAt &&
+                          `. Unpaid invoice paused ${formatTimestamp(b.afterDeathCancellation.collectionPausedAt)}: review in Stripe`}
                       </span>
                     )}
                     {b.syncFailingSince && (

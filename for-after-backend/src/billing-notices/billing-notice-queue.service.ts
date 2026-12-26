@@ -1,11 +1,24 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
-import { BillingNoticeKind, BillingNoticeStatus } from '../generated/prisma/client.js';
+import { BillingNoticeKind, BillingNoticeStatus, type Prisma } from '../generated/prisma/client.js';
 import { withTimeout } from '../message-release/message-release-queue.service.js';
 import { errorCode, PrismaService } from '../prisma/prisma.service.js';
 import { emailQueueSettings } from '../release-notifications/release-notification-queue.service.js';
-import { LATE_LIMIT_MS, needsRecoveryNotice, planForGrace } from './billing-notice-rules.js';
+import {
+  LATE_LIMIT_MS,
+  needsRecoveryNotice,
+  type NoticeAccount,
+  type NoticeRow,
+  type NoticeSettings,
+  parsePriceIncrease,
+  planForGrace,
+  planPriceIncrease,
+  planRenewal,
+  planRetention,
+  RENEWAL_REMINDERS,
+  RETENTION_MS,
+} from './billing-notice-rules.js';
 
 export type BillingNoticeJobData = { noticeId: string };
 export const billingNoticeJobId = (id: string) => `billing-notice-${id}`;
@@ -26,12 +39,17 @@ export class BillingNoticeQueue implements OnModuleDestroy {
   private readonly logger = new Logger(BillingNoticeQueue.name);
   readonly settings: ReturnType<typeof emailQueueSettings>;
   readonly queue: Queue<BillingNoticeJobData>;
+  readonly noticeSettings: NoticeSettings;
 
   constructor(
     config: ConfigService,
     private readonly prisma: PrismaService,
   ) {
     this.settings = { ...emailQueueSettings(config), queueName: config.get<string>('BILLING_NOTICE_QUEUE_NAME') || 'billing-notices' };
+    this.noticeSettings = {
+      priceIncrease: parsePriceIncrease(config.get<string>('BILLING_PRICE_INCREASE')),
+      retention: config.get<string>('RETENTION_NOTICES_ENABLED') === 'true',
+    };
     this.queue = new Queue<BillingNoticeJobData>(this.settings.queueName, { connection: this.settings.connection });
     this.queue.on('error', (err) => this.logger.error(`billing_notice_queue_error (code: ${errorCode(err)})`));
   }
@@ -62,13 +80,16 @@ export class BillingNoticeQueue implements OnModuleDestroy {
     await this.add(noticeId);
   }
 
-  /** One pass: plan rows for accounts in grace and recovered renewals, then queue what is due. Never throws. */
+  /** One pass: plan rows for accounts in grace, recovered renewals and coming renewals, then queue what is due. Never throws. */
   async reconcile(now = new Date()): Promise<{ planned: number; queued: number }> {
     let planned = 0;
     let queued = 0;
     try {
       planned += await this.planGrace(now);
       planned += await this.planRecoveries(now);
+      planned += await this.planRenewals(now);
+      planned += await this.planPriceIncreases(now);
+      planned += await this.planRetentions(now);
       queued = await this.enqueueDue(now);
     } catch (err) {
       this.logger.error(`billing_notice_reconcile_error (code: ${errorCode(err)})`);
@@ -89,7 +110,7 @@ export class BillingNoticeQueue implements OnModuleDestroy {
         },
         orderBy: { id: 'asc' },
         take: BILLING_NOTICE_BATCH,
-        select: { id: true, subscriptionStatus: true, currentPeriodEnd: true, graceEndsAt: true },
+        select: { id: true, subscriptionStatus: true, cancelAtPeriodEnd: true, currentPeriodEnd: true, graceEndsAt: true },
       });
       const data = accounts.flatMap((a) => planForGrace(a, now).map((r) => ({ ...r, billingAccountId: a.id })));
       if (data.length) created += (await this.prisma.billingNotice.createMany({ data, skipDuplicates: true })).count;
@@ -117,7 +138,7 @@ export class BillingNoticeQueue implements OnModuleDestroy {
           id: true,
           billingAccountId: true,
           periodEnd: true,
-          billingAccount: { select: { subscriptionStatus: true, currentPeriodEnd: true, graceEndsAt: true } },
+          billingAccount: { select: { subscriptionStatus: true, cancelAtPeriodEnd: true, currentPeriodEnd: true, graceEndsAt: true } },
         },
       });
       const data = failures
@@ -126,6 +147,62 @@ export class BillingNoticeQueue implements OnModuleDestroy {
       if (data.length) created += (await this.prisma.billingNotice.createMany({ data, skipDuplicates: true })).count;
       if (failures.length < BILLING_NOTICE_BATCH) return created;
       after = failures[failures.length - 1].id;
+    }
+  }
+
+  /** Task 24: subscriptions that renew within the longest reminder time. */
+  planRenewals(now: Date): Promise<number> {
+    return this.planAccounts(
+      {
+        subscriptionStatus: 'active',
+        cancelAtPeriodEnd: false,
+        currentPeriodEnd: { gt: now, lte: new Date(now.getTime() + RENEWAL_REMINDERS[0].before) },
+      },
+      (a) => planRenewal(a, now),
+    );
+  }
+
+  /** Task 24: everyone still renewing at the old price, once, at least 30 days before the new one. */
+  async planPriceIncreases(now: Date): Promise<number> {
+    const p = this.noticeSettings.priceIncrease;
+    if (!p) return 0;
+    return this.planAccounts(
+      {
+        stripePriceId: p.priceId,
+        subscriptionStatus: 'active',
+        cancelAtPeriodEnd: false,
+        billingNotices: { none: { kind: BillingNoticeKind.PRICE_INCREASE, periodEnd: p.from } },
+      },
+      (a) => planPriceIncrease(a, p, now),
+    );
+  }
+
+  /** Task 24: paid plans that ended within the read-only time. */
+  async planRetentions(now: Date): Promise<number> {
+    if (!this.noticeSettings.retention) return 0;
+    return this.planAccounts({ currentPeriodEnd: { gt: new Date(now.getTime() - RETENTION_MS), lte: now } }, (a) => planRetention(a, now));
+  }
+
+  private async planAccounts(
+    where: Prisma.BillingAccountWhereInput,
+    plan: (a: NoticeAccount) => Omit<NoticeRow, 'createdAt'>[],
+  ): Promise<number> {
+    let created = 0;
+    let after: string | undefined;
+    for (;;) {
+      const accounts = await this.prisma.billingAccount.findMany({
+        where: {
+          ...where,
+          ...(after ? { id: { gt: after } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: BILLING_NOTICE_BATCH,
+        select: { id: true, subscriptionStatus: true, cancelAtPeriodEnd: true, currentPeriodEnd: true, graceEndsAt: true, stripePriceId: true },
+      });
+      const data = accounts.flatMap((a) => plan(a).map((r) => ({ ...r, billingAccountId: a.id })));
+      if (data.length) created += (await this.prisma.billingNotice.createMany({ data, skipDuplicates: true })).count;
+      if (accounts.length < BILLING_NOTICE_BATCH) return created;
+      after = accounts[accounts.length - 1].id;
     }
   }
 

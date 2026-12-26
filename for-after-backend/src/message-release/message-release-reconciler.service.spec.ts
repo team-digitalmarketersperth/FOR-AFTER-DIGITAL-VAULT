@@ -50,7 +50,7 @@ describe('MessageReleaseReconciler', () => {
         { triggerType: 'NOW' },
       ],
       releaseBlockedAt: null, // Readiness S2-005: blocked schedules wait for the Customer
-      message: { status: 'SCHEDULED', deletedAt: null, owner: { status: { not: 'PASSED' } } }, // never after a verified death
+      message: { status: 'SCHEDULED', deletedAt: null },
     });
   });
 
@@ -71,8 +71,9 @@ describe('MessageReleaseReconciler', () => {
     const args = occurrencesFindMany.mock.calls[0][0];
     expect(args.where).toEqual({
       releasedAt: null,
+      failedAt: null,
       dueAt: { lte: new Date(NOW.getTime() + DAY) },
-      message: { status: 'SCHEDULED', deletedAt: null, owner: { status: { not: 'PASSED' } } }, // never after a verified death
+      message: { status: 'SCHEDULED', deletedAt: null },
     });
     expect(args.take).toBe(1000);
     expect(ensureOccurrence).toHaveBeenCalledWith('bday', 'occ-1', dueAt, NOW);

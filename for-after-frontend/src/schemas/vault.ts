@@ -133,6 +133,9 @@ const isZone = (zone: string) => {
   }
 };
 
+/** The API's limit on a yearly message's last year. */
+const LAST_YEAR_MAX_AHEAD = 100;
+
 export const scheduleSchema = z
   .object({
     triggerType: z.enum(TRIGGER_TYPES),
@@ -142,6 +145,7 @@ export const scheduleSchema = z
     timezone: z.string(),
     annualMonth: z.string(),
     annualDay: z.string(),
+    lastYear: z.string(),
     eventLabel: z.string(),
   })
   .superRefine((v, ctx) => {
@@ -166,6 +170,14 @@ export const scheduleSchema = z
     if (ZONE_TRIGGERS.includes(v.triggerType)) {
       if (!HH_MM.test(v.time)) issue('time', 'Choose a time.');
       if (!isZone(v.timezone)) issue('timezone', 'Choose a time zone.');
+    }
+    if (v.triggerType === 'BIRTHDAY' || v.triggerType === 'ANNIVERSARY') {
+      // The server checks that everyone still receives it at least once.
+      const year = Number(v.lastYear);
+      const now = new Date().getFullYear();
+      if (!Number.isInteger(year) || year < now || year > now + LAST_YEAR_MAX_AHEAD) {
+        issue('lastYear', `Enter a year from ${now} to ${now + LAST_YEAR_MAX_AHEAD}.`);
+      }
     }
     if (v.triggerType === 'ANNIVERSARY') {
       const month = Number(v.annualMonth);

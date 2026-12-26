@@ -145,7 +145,7 @@ describe('Attention (e2e)', () => {
 
     await agents.ada
       .post(api(`/messages/${drafts[1]}/schedule`))
-      .send({ triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00' })
+      .send({ triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00', lastYear: new Date().getUTCFullYear() + 10 })
       .expect(201);
     await agents.ada.patch(api(`/recipients/${sofia}`)).send({ baseRevision: await revisionOf(`/recipients/${sofia}`), birthday: null }).expect(200);
     const item = (await attention()).items.find((i) => i.key === `RECIPIENT_BIRTHDAY_MISSING:${sofia}`);

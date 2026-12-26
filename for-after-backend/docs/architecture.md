@@ -176,8 +176,8 @@ Report --> safety notice (DeathNoticeDelivery) --success--> SAFEGUARD_ACTIVE (sa
 death-verification queue: delayed job death-verification-safeguard-<caseId> --at safeguardEndsAt--> READY_FOR_REVIEW
 Customer --POST /death-verification/me/confirm-alive--> CANCELLED (any open status)
 Admin (AdminGuard) --POST /admin/death-verifications/:id/verify {verifiedDeathAt}--> VERIFIED + User PASSED (one transaction)
-  --> every message not yet released is stopped (after-death policy, 2026-12-23)
-  --> AfterDeathCancellation row --> API timer --> Stripe: subscription ends with the paid period
+  --> scheduled messages go on while the plan covers them (Task 24)
+  --> AfterDeathCancellation row --> API timer --> Stripe: unpaid invoices paused; after the last release, ends with the paid period
 ```
 PostgreSQL holds every timestamp and decision; BullMQ only wakes workers, and two reconcilers (death verification +
 message release) rebuild missing jobs. Decisions are conditional updates, so exactly one of confirm-alive / verify /

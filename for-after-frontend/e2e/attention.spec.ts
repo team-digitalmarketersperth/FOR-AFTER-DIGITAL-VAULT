@@ -37,7 +37,7 @@ test('four real items; scheduling and an accepted invitation make theirs disappe
     // A scheduled birthday message for Sarah, whose birthday is then cleared.
     const sarah = await send('post', '/recipients', { firstName: 'Sarah', birthday: '1990-05-05' });
     const birthday = await send('post', '/messages', { title: 'Happy birthday', textContent: 'Fictional.', recipientIds: [sarah.id] });
-    await send('post', `/messages/${birthday.id}/schedule`, { triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00' });
+    await send('post', `/messages/${birthday.id}/schedule`, { triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00', lastYear: 2040 });
     await send('patch', `/recipients/${sarah.id}`, { birthday: null });
     // Two messages without timing.
     const drafts = [];

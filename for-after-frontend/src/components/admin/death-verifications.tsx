@@ -851,8 +851,8 @@ function Confirmation({ id, checked, onChange, children }: { id: string; checked
 /**
  * The most deliberate action in the portal: open case → open this dialog →
  * enter the verified time of death yourself (never copied from a report) →
- * tick the confirmation → confirm. The API then sets PASSED, stops unreleased
- * messages and requests the subscription's cancellation at period end.
+ * tick the confirmation → confirm. The API then sets PASSED. Scheduled
+ * messages go on, and the subscription ends after the last one.
  */
 function VerifyAction({ c, name, onConflict }: { c: DeathCaseDetail; name: string; onConflict: (m: string) => void }) {
   const verify = useVerifyDeath(c.caseId);
@@ -876,9 +876,9 @@ function VerifyAction({ c, name, onConflict }: { c: DeathCaseDetail; name: strin
       title={`Verify the death of ${name}?`}
       description={
         <>
-          Verifying marks {name} as passed. Their account can no longer be used, scheduled messages that haven&apos;t been
-          released yet are stopped for good, and any subscription ends when its current paid period does. Messages already
-          released stay available. This can&apos;t be undone here.
+          Verifying marks {name} as passed. Their account can no longer be used. Scheduled messages are still
+          shared at their own times while the subscription lasts, and it stops renewing after the last one. Collection of any
+          unpaid invoice is paused for review. This can&apos;t be undone here.
         </>
       }
       confirmLabel="Verify death"

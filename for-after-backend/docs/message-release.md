@@ -19,9 +19,8 @@
 > `AFTER_DEATH` Message gets a `DeathTriggeredMessageActivation` with a `dueAt`, and is released through this same
 > queue, service and transaction ([death-verification.md](death-verification.md) §6).
 
-> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
-> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
-> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** `ON_DEATH`, `AFTER_DEATH` and
+> `ANNUAL_AFTER_DEATH` are stored but **never released**, and the app no longer offers them. Other messages go on after a verified death (Task 24). Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-changes).
 
 ## 🧭 Contents
 
@@ -209,8 +208,10 @@ Always from PostgreSQL, inside one transaction:
    schedule, no due time, or any other trigger → **stale**.
 5. `dueAt > now` (UTC, no tolerance) → **not due**: moved back to delayed for the stored time (no retry used).
 6. A `MessageRelease` already exists → **already released**.
-7. No live assigned recipient → **business block**: not released, stays `SCHEDULED`.
-8. Otherwise create `MessageRelease { triggerType, scheduledFor: dueAt, releasedAt: now }`, the access grants, and set
+7. The owner's paid coverage ended (Task 24, [billing.md §10](billing.md#10-renewal-reminders-and-sending-after-a-plan-ends-task-24)) → **business block**, held as
+   `PLAN_ENDED`; a yearly occurrence is skipped and the next year planned. Not settled by Stripe yet → blocked, nothing recorded, asked again.
+8. No live assigned recipient → **business block**: not released, stays `SCHEDULED`.
+9. Otherwise create `MessageRelease { triggerType, scheduledFor: dueAt, releasedAt: now }`, the access grants, and set
    `status = RELEASED`, in the same transaction.
 
 Composition is not re-checked: Step 8 validated it before scheduling and a `SCHEDULED` message cannot change.
@@ -223,7 +224,7 @@ Composition is not re-checked: Step 8 validated it before scheduling and a `SCHE
 | not due | `release_not_due` | re-delayed |
 | business block | `release_business_block` | completed; reconciler re-checks each interval |
 | database error | `release_retryable_failure` | retried with backoff |
-| retries exhausted | `release_retries_exhausted` | failed; reconciler re-queues |
+| retries exhausted | `release_retries_exhausted` | failed; reconciler re-queues for a day, then `release_held_after_failures` |
 | reconciler | `reconciliation_enqueued`, `reconciliation_error` | |
 
 Logs contain message ids, job ids, attempt numbers, trigger type, `scheduledFor` and the category only. Never message
@@ -247,7 +248,7 @@ text, titles, recipient data, URLs, storage keys, cookies or credentials.
 |---|---|
 | **Redis down** | Scheduling still saves to PostgreSQL; queue sync fails fast and is logged; jobs are rebuilt when Redis is back. Releases due during the outage run as soon as the reconciler can queue them |
 | **PostgreSQL down** | The worker cannot read state, so it throws and BullMQ retries; nothing is ever released from Redis data alone |
-| **Retries exhausted** | The message stays `SCHEDULED` (never `CANCELLED` or `FAILED`); the reconciler queues it again next interval |
+| **Retries exhausted** | The message stays `SCHEDULED` and the reconciler queues it again. If a job uses up its retries a day or more after the first one did (`releaseFailingSince`, per occurrence `failingSince`), it is held for review: `releaseBlockedReason = RELEASE_FAILED`, or `failedAt` on a yearly occurrence. It is then no longer queued and no longer keeps a plan renewing after a verified death. The dead letter and its alert exist from the first failure; an admin's retry can still release it. An outage where PostgreSQL can't be reached records nothing |
 
 ---
 

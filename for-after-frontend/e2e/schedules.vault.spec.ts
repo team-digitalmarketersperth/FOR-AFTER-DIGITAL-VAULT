@@ -45,6 +45,7 @@ test('NOW: “Right away” schedules, then the worker releases it', async ({ pa
 test('BIRTHDAY: a missing birthday is named; with birthdays it schedules per recipient', async ({ page }) => {
   const missing = await draftFor(page, [{ firstName: 'Una' }]);
   await page.getByRole('radio', { name: /On their birthday/ }).check();
+  await page.getByLabel('Last year to share it').fill('2040');
   await expect(page.getByText('Una doesn’t have a birthday saved yet.', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Schedule message' }).click();
   await expect(page.getByText(/needs a birthday for a birthday release/)).toBeVisible();
@@ -58,11 +59,12 @@ test('BIRTHDAY: a missing birthday is named; with birthdays it schedules per rec
   await expect(page.getByText(/shared on 28 February in other years/)).toBeVisible();
   await page.getByLabel('Time zone', { exact: true }).selectOption('Australia/Perth');
   await page.getByLabel('Time', { exact: true }).fill('08:15');
+  await page.getByLabel('Last year to share it').fill('2040');
   await scheduled(page);
-  await expect(page.getByText('Every year on each recipient’s birthday at 8:15 am (Australia/Perth time)')).toBeVisible();
+  await expect(page.getByText('Every year on each recipient’s birthday at 8:15 am (Australia/Perth time), until 2040')).toBeVisible();
   await expect(page.getByText(/Repeats every year/)).toBeVisible();
   const schedule = await (await page.request.get(`${API}/messages/${id}/schedule`)).json();
-  expect(schedule).toMatchObject({ triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '08:15', releasedRecipientCount: 0 });
+  expect(schedule).toMatchObject({ triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '08:15', lastYear: 2040, releasedRecipientCount: 0 });
 });
 
 test('ANNIVERSARY: 29 February, time and zone; change timing; unschedule', async ({ page }) => {
@@ -70,6 +72,7 @@ test('ANNIVERSARY: 29 February, time and zone; change timing; unschedule', async
   await page.getByRole('radio', { name: /Every year on a date/ }).check();
   await page.getByLabel('Month', { exact: true }).selectOption('2');
   await page.getByLabel('Day', { exact: true }).selectOption('30');
+  await page.getByLabel('Last year to share it').fill('2040');
   await page.getByRole('button', { name: 'Schedule message' }).click();
   await expect(page.getByText('Choose a day that exists in that month.')).toBeVisible();
   await page.getByLabel('Day', { exact: true }).selectOption('29');
@@ -106,11 +109,11 @@ test('CUSTOM_EVENT: named one-time occasion in its own zone', async ({ page }) =
   expect(schedule).toMatchObject({ triggerType: 'CUSTOM_EVENT', scheduledFor: '2031-06-01T09:30:00.000Z' });
 });
 
-test('after-passing timing is not offered, and the API refuses it; the form says what a verified death stops', async ({ page }) => {
+test('after-passing timing is not offered, and the API refuses it; the form says what a verified death means', async ({ page }) => {
   const id = await draftFor(page, [{ firstName: 'Ivy' }]);
   await expect(page.getByRole('radio', { name: /Right away/ })).toBeVisible();
   await expect(page.getByRole('radio', { name: /passing/ })).toHaveCount(0);
-  await expect(page.getByText(/If For After verifies your death, messages that haven’t been released by then won’t be released/)).toBeVisible();
+  await expect(page.getByText(/If For After verifies your death, this message is still shared at the time you chose/)).toBeVisible();
   const refused = await page.request.post(`${API}/messages/${id}/schedule`, { data: { triggerType: 'ON_DEATH' } });
   expect(refused.status()).toBe(400);
   expect((await refused.json()).message).toBe('After-death delivery is no longer available. Choose another release time.');

@@ -360,7 +360,8 @@ function Current({ b }: { b: BillingStatus }) {
           <Note tone="warning">
             Your payment didn’t go through, so your subscription was cancelled.
             You keep full access until the date above. After that you can still
-            view, download and delete what you’ve saved.{" "}
+            view, download and delete what you’ve saved, but scheduled messages
+            won’t be sent.{" "}
             {b.enabled
               ? "Choose a plan below to continue."
               : "New plans aren’t available right now."}
@@ -370,7 +371,7 @@ function Current({ b }: { b: BillingStatus }) {
             Your last payment didn’t go through. Update your payment details
             {withPortal} to keep your plan. After the date above you can
             still view, download and delete what you’ve saved, but not add or
-            change anything.
+            change anything, and scheduled messages won’t be sent.
           </Note>
         ))}
       {retrying(b) && (
@@ -378,7 +379,7 @@ function Current({ b }: { b: BillingStatus }) {
           Your payment still hasn’t gone through. Update your payment details
           {withPortal} to restore your plan. Until then you can still
           view, download and delete what you’ve saved, but not add or change
-          anything.
+          anything, and scheduled messages won’t be sent.
         </Note>
       )}
       {b.state === "payment_pending" && (
@@ -401,6 +402,8 @@ function Current({ b }: { b: BillingStatus }) {
       {b.state === "cancellation_scheduled" && (
         <Note tone="info">
           Your plan won’t renew. You keep full access until the date above.
+          Messages scheduled after it won’t be sent unless you have an active
+          plan then, so move any you want sent to an earlier date.
         </Note>
       )}
       {b.enabled &&
@@ -998,7 +1001,7 @@ function TierCheckout({
       </Button>
       {!accepted && (
         <p id={`${name}-accept`} className="text-sm text-foreground-secondary">
-          Tick the after-death notice above to continue.
+          Tick the notice above to continue.
         </p>
       )}
       <p className="text-xs text-foreground-muted">

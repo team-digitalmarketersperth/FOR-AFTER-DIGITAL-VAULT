@@ -661,7 +661,7 @@ export type BillingSummary = {
   /** Periodic Stripe reconciliation has failed since then (stored state may be stale); null = last read succeeded. */
   syncFailingSince?: string | null;
   /** Set once a death is verified; confirmedAt null = Stripe has not confirmed that nothing will renew. */
-  afterDeathCancellation?: { requestedAt: string; confirmedAt: string | null; failingSince: string | null; endsAt: string | null } | null;
+  afterDeathCancellation?: { requestedAt: string; confirmedAt: string | null; failingSince: string | null; endsAt: string | null; collectionPausedAt?: string | null } | null;
 };
 export const BILLING_FILTERS = ['trial_active', 'trial_expired', 'paid_active', 'cancellation_scheduled', 'payment_issue', 'payment_pending', 'plan_unresolved', 'access_ended'] as const;
 export type BillingFilters = {
@@ -778,7 +778,6 @@ export type ReleaseAssessment =
   | 'scheduled'
   | 'recurring'
   | 'awaiting_death_verification'
-  | 'stopped_death_verified'
   | 'no_schedule';
 export const RELEASE_SORTS = ['updatedAt', 'createdAt', 'scheduledFor'] as const;
 

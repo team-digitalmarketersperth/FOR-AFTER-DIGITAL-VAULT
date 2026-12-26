@@ -84,8 +84,12 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
         billingAccount: {
           select: {
             subscriptionStatus: true,
+            cancelAtPeriodEnd: true,
+            plan: true,
+            tier: true,
             currentPeriodEnd: true,
             graceEndsAt: true,
+            stripePriceId: true,
             user: { select: { email: true, firstName: true, status: true, deletedAt: true } },
           },
         },
@@ -114,6 +118,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
       row.billingAccount,
       { failureSentAt: sentAt(BillingNoticeKind.PAYMENT_FAILED), cancellationSentAt: sentAt(BillingNoticeKind.CANCELLED_NONPAYMENT) },
       now,
+      this.queue.noticeSettings,
     );
     if (!verdict.send) {
       if (verdict.reason === 'not_due') return 'stale'; // the reconciler queues it again when due
@@ -151,6 +156,8 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
           appBaseUrl: this.config.settings.appBaseUrl,
           firstName: user.firstName,
           graceEndsAt: row.billingAccount.graceEndsAt,
+          renewal: { at: row.periodEnd, tier: row.billingAccount.tier, interval: row.billingAccount.plan },
+          price: this.queue.noticeSettings.priceIncrease,
         }),
       });
       await this.prisma.billingNotice.update({

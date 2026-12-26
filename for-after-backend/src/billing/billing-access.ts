@@ -3,10 +3,11 @@ import type Stripe from 'stripe';
 import { MediaKind, PaidTier, Prisma } from '../generated/prisma/client.js';
 
 /**
- * The after-death notice shown before Checkout (frontend: src/lib/after-death-policy.ts holds the text). Change both when
+ * The renewal, cancellation and after-death notice shown before Checkout (frontend: src/lib/after-death-policy.ts
+ * holds the text). Change both when
  * the wording changes: a purchase needs the current version, and each attempt records the one accepted.
  */
-export const AFTER_DEATH_POLICY_VERSION = '2026-12-23';
+export const AFTER_DEATH_POLICY_VERSION = '2026-12-26';
 
 /** When a subscription ends, from Stripe's own fields (seconds). `ending` = it will not renew. */
 export const subscriptionEnd = (sub: Stripe.Subscription) => {
@@ -213,6 +214,21 @@ export function accessState(
     hasAccess: !enforced || entitled,
     trialEligible: enforced && !trial && !status,
   };
+}
+
+/**
+ * Task 24: scheduled messages stop once the account's coverage (paid period, renewal grace or trial) is over.
+ * 'unsettled' = Stripe's answer is still on its way (a renewal just rolled over, a first payment or price being sorted):
+ * nothing is sent yet and nothing is recorded, so it is asked again.
+ */
+export function paidCoverage(inputs: BillingInputs, policy: BillingPolicy, now: Date): 'covered' | 'unsettled' | 'ended' {
+  const { account } = inputs;
+  const status = account?.subscriptionStatus;
+  if (accessState(inputs, policy, now).hasAccess) return 'covered';
+  if (!account || !status) return 'ended';
+  if (status === 'incomplete' || (account.priceUnresolved && status !== 'canceled')) return 'unsettled';
+  // graceEndsAt on an active one: its collection is paused and the paid part is over (coverageFromInvoices).
+  return ['active', 'trialing'].includes(status) && !account.cancelAtPeriodEnd && !account.graceEndsAt ? 'unsettled' : 'ended';
 }
 
 /**

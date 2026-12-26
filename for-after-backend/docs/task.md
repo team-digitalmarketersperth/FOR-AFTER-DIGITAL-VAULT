@@ -69,6 +69,8 @@ Snapshot of the working tree on **2026-11-03**: last commit `345ad28` (2026-11-0
       [Task 22](#task-22--unpaid-storage-correction-and-live-purchase-test-2026-12-24)
 - [x] **Task 23: website to app journey** — complete for the agreed Railway-origin, pre-launch scope, 2026-12-25. Details:
       [Task 23](#task-23--website-to-app-journey-2026-12-25)
+- [~] **Task 24: customer policies** — open. Code and policy drafts are on a branch; nothing deployed or
+      published, four owner questions open. Details: [Task 24](#task-24--customer-policies-2026-12-26)
 - [~] **Email (Microsoft Graph)** — live-verified locally 2026-10-22; production credential + SPF/DKIM/DMARC open
 - [~] **Media** — production ImageKit keys and retiring the legacy B2 bucket open
 - [~] **Staging** — Railway demo live; worker service, CI, separate secrets and QA open
@@ -1575,6 +1577,19 @@ trial had no link parameter. **Fix:** only `GuestGate` decides the destination; 
   browser or device lands on the dashboard and picks the plan again
 - Not covered: starting a trial, paying, paid access, `app.forafter.com.au`
 - Rollback: frontend to `655533c7` (`9fae8d1`); website choices are lost at sign-in again
+
+### Task 24 · Customer policies (2026-12-26)
+
+**Status: open.** Files: [policy pack](policies/policy-pack.md), [release plan](policies/release-plan.md). Behaviour: [billing.md §10](billing.md#10-renewal-reminders-and-sending-after-a-plan-ends-task-24).
+
+- [x] Audit of the artifact (A1–A18), code, public pages and official sources
+- [x] Built, not deployed: renewal reminders 3 days and 1 day before; no sending after paid coverage ends
+- [x] Built, not deployed: messages go on after a verified death and renewal ends after the last one; yearly messages need a last year; failed releases
+      held after a day; sending stops after a trial; unpaid invoices paused after a death; price-increase and retention emails (both off); new checkout notice
+- [ ] Four owner answers, listed in the internal decision ledger (kept outside this public repository)
+- [ ] Release, website and policy publication, browser evidence
+
+Task 22 (live payment and portal test) stays separate and open.
 
 ### Task 27 · Custom-domain cutover (2026-12-26)
 

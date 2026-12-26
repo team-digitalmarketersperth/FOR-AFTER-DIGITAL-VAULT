@@ -28,14 +28,14 @@ const setup = (outcome?: ReleaseOutcome | Error) => {
     job,
     notifications,
     processor: new MessageReleaseProcessor(
-      { release } as unknown as MessageReleaseService,
+      { release, recordFailure: vi.fn().mockResolvedValue(false) } as unknown as MessageReleaseService,
       {} as MessageReleaseQueue,
       notifications as unknown as ReleaseNotificationQueue,
       {} as DeadLetterService,
     ),
     run: (j: object = job) =>
       new MessageReleaseProcessor(
-        { release } as unknown as MessageReleaseService,
+        { release, recordFailure: vi.fn().mockResolvedValue(false) } as unknown as MessageReleaseService,
         {} as MessageReleaseQueue,
         notifications as unknown as ReleaseNotificationQueue,
       {} as DeadLetterService,
@@ -101,6 +101,22 @@ describe('MessageReleaseProcessor', () => {
     const boom = new Error('connection lost');
     const { run } = setup(boom);
     await expect(run()).rejects.toBe(boom);
+  });
+
+  it('only the last failed attempt is recorded, and recording never hides the error (Task 24)', async () => {
+    const { release, job } = setup(new Error('boom'));
+    const recordFailure = vi.fn().mockRejectedValue(new Error('database down'));
+    const run = (attemptsMade: number) =>
+      new MessageReleaseProcessor(
+        { release, recordFailure } as unknown as MessageReleaseService,
+        {} as MessageReleaseQueue,
+        {} as ReleaseNotificationQueue,
+        {} as DeadLetterService,
+      ).process({ ...job, attemptsMade, opts: { attempts: 5 } } as unknown as Job<{ messageId: string }>, 'token');
+    await expect(run(3)).rejects.toThrow('boom');
+    expect(recordFailure).not.toHaveBeenCalled();
+    await expect(run(4)).rejects.toThrow('boom');
+    expect(recordFailure).toHaveBeenCalledWith(ID, undefined);
   });
 
   it('an invalid payload is dropped without touching the database', async () => {

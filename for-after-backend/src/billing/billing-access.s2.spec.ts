@@ -1,5 +1,5 @@
 import type Stripe from 'stripe';
-import { accessState } from './billing-access.js';
+import { accessState, paidCoverage } from './billing-access.js';
 import { coverageFromInvoices, paidCoverageEnd, RENEWAL_GRACE_MS } from './billing.service.js';
 
 // S2-002: a failed renewal. Stripe advances current_period_end when it bills a renewal, paid or not, so sync stores the
@@ -54,5 +54,57 @@ describe('S2-002 paid coverage from invoices', () => {
     expect(coverageFromInvoices(sub('canceled', 'payment_failed'))).toBe(true);
     expect(coverageFromInvoices(sub('canceled', 'cancellation_requested'))).toBe(false);
     expect(['active', 'trialing', 'incomplete', 'incomplete_expired'].map((s) => coverageFromInvoices(sub(s)))).toEqual([false, false, false, false]);
+  });
+});
+
+describe('Task 24: when scheduled messages stop (paidCoverage)', () => {
+  const end = covered;
+  const cover = (over: object | null, now = new Date(end.getTime() + 1), p = policy) =>
+    paidCoverage(
+      {
+        userCreatedAt: new Date('2026-06-01T00:00:00Z'),
+        trial: null,
+        account: over && { plan: 'monthly', subscriptionStatus: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: end, graceEndsAt: null, ...over },
+      },
+      p,
+      now,
+    );
+
+  it('a cancelled plan covers up to the exact end of the paid period, not one instant more', () => {
+    const cancelled = { cancelAtPeriodEnd: true };
+    expect(cover(cancelled, new Date(end.getTime() - 1))).toBe('covered');
+    expect(cover(cancelled, end)).toBe('ended');
+    expect(cover({ subscriptionStatus: 'canceled' })).toBe('ended');
+  });
+
+  it('renewal grace still covers; its end does not', () => {
+    const unpaid = { subscriptionStatus: 'past_due', graceEndsAt };
+    expect(cover(unpaid)).toBe('covered');
+    expect(cover(unpaid, graceEndsAt)).toBe('ended');
+  });
+
+  it('a renewal, first payment or price Stripe has not settled yet waits, never ends', () => {
+    expect(cover({})).toBe('unsettled');
+    expect(cover({ subscriptionStatus: 'incomplete' })).toBe('unsettled');
+    expect(cover({ priceUnresolved: true }, new Date(end.getTime() - 1))).toBe('unsettled');
+  });
+
+  it('an ended trial, or no trial or plan at all, covers nothing; a running trial does', () => {
+    expect(cover(null)).toBe('ended');
+    expect(cover({ subscriptionStatus: 'incomplete_expired' })).toBe('ended');
+    const trial = { startedAt: new Date('2026-06-01T00:00:00Z'), endsAt: new Date('2026-06-15T00:00:00Z') };
+    const during = (now: Date) => paidCoverage({ userCreatedAt: new Date('2026-06-01T00:00:00Z'), trial, account: null }, policy, now);
+    expect(during(new Date(trial.endsAt.getTime() - 1))).toBe('covered');
+    expect(during(trial.endsAt)).toBe('ended');
+  });
+
+  it('collection paused in Stripe: covered to the end of what was paid, then ended (not waiting for ever)', () => {
+    expect(coverageFromInvoices({ status: 'active', cancellation_details: null, pause_collection: { behavior: 'keep_as_draft' } } as never)).toBe(true);
+    expect(cover({ graceEndsAt }, new Date(end.getTime() - 1))).toBe('covered');
+    expect(cover({ graceEndsAt })).toBe('ended');
+  });
+
+  it('enforcement off: not this rule', () => {
+    expect(cover({ subscriptionStatus: 'canceled' }, undefined, { enabled: false, enforceFrom: null as never })).toBe('covered');
   });
 });

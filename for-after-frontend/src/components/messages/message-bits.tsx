@@ -39,6 +39,7 @@ export function recipientSummary(recipients: Message['recipients']) {
 /** Plain-language schedule. After-death triggers are never released (backend docs/billing.md §7). */
 export function describeSchedule(s: Schedule) {
   const at = s.localTime ? ` at ${formatLocalTime(s.localTime)}` : '';
+  const until = s.lastYear ? `, until ${s.lastYear}` : '';
   const zone = s.timezone ? ` (${s.timezone.replaceAll('_', ' ')} time)` : '';
   switch (s.triggerType) {
     case 'NOW':
@@ -48,10 +49,10 @@ export function describeSchedule(s: Schedule) {
         ? `On ${formatDateTime(s.scheduledFor)} (${timeZoneName()} time)`
         : 'On a date you chose';
     case 'BIRTHDAY':
-      return `Every year on each recipient’s birthday${at}${zone}`;
+      return `Every year on each recipient’s birthday${at}${zone}${until}`;
     case 'ANNIVERSARY':
       return s.annualMonth && s.annualDay
-        ? `Every year on ${formatMonthDay(s.annualMonth, s.annualDay)}${at}${zone}`
+        ? `Every year on ${formatMonthDay(s.annualMonth, s.annualDay)}${at}${zone}${until}`
         : 'Every year on a date you chose';
     case 'CUSTOM_EVENT':
       return s.eventDate

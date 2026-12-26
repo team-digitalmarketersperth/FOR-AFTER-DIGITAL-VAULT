@@ -21,6 +21,8 @@ export type RecurringSchedule = {
   localTime: string | null;
   annualMonth: number | null;
   annualDay: number | null;
+  /** Task 24: no occurrence after this calendar year. */
+  lastYear?: number | null;
 };
 
 /**
@@ -52,7 +54,7 @@ const monthDay = (
 
 /**
  * The next occurrence strictly after `after`, from `fromYear` on. Missed years
- * are skipped, never released in a burst.
+ * are skipped, never released in a burst. null after the schedule's last year.
  */
 export const nextOccurrence = (
   s: RecurringSchedule,
@@ -62,16 +64,16 @@ export const nextOccurrence = (
   fromYear: number,
 ): { year: number; dueAt: Date } | null => {
   const md = monthDay(s, birthday, verifiedDeathAt);
-  return md
-    ? nextAnnualOccurrence(
-        md.month,
-        md.day,
-        s.localTime!,
-        s.timezone!,
-        after,
-        fromYear,
-      )
-    : null;
+  if (!md) return null;
+  const next = nextAnnualOccurrence(
+    md.month,
+    md.day,
+    s.localTime!,
+    s.timezone!,
+    after,
+    fromYear,
+  );
+  return s.lastYear != null && next.year > s.lastYear ? null : next;
 };
 
 /**

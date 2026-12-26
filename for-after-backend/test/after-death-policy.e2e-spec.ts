@@ -1,4 +1,4 @@
-import { ConfigModule, type ConfigService } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
@@ -10,14 +10,13 @@ import type { DeathVerificationQueue } from '../src/death-verification/death-ver
 import { DeathVerificationService, type Reporter } from '../src/death-verification/death-verification.service.js';
 import { EmailSendError } from '../src/email/email-provider.js';
 import { AuditActorType, type Prisma } from '../src/generated/prisma/client.js';
-import { MessageReleaseService, OWNER_DEATH_VERIFIED } from '../src/message-release/message-release.service.js';
+import { MessageReleaseService, RELEASE_FAILED_AFTER_MS } from '../src/message-release/message-release.service.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { FakeEmailProvider } from './fake-email.js';
-import { blockedOrSettled, pausedPrisma, settle } from './tx-barrier.js';
 
-// The approved after-death policy (docs/billing.md §7) on real PostgreSQL with the real services: a verified death stops
-// every unreleased message and leaves nothing that renews at Stripe. Stripe is a fake holding subscriptions and sessions
+// The after-death policy (docs/billing.md §7) on real PostgreSQL with the real services: scheduled messages go on, and
+// the subscription stops renewing once the last one is released. Stripe is a fake holding subscriptions and sessions
 // (nothing reaches Stripe, nothing is charged). run() claims every due request in the database, so this suite runs
 // alone (EXCLUSIVE_SUITES). Fictional people.
 describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
@@ -34,6 +33,7 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
 
   // ─── Stripe, faked ────────────────────────────────────────────────────────
   const subs = new Map<string, Stripe.Subscription>();
+  const open = new Map<string, string[]>(); // subscription → unpaid invoices
   const sessions = new Map<string, { id: string; status: string; expires_at: number; url: string }>();
   const sec = (ms: number) => Math.floor(ms / 1000);
   const fake = {
@@ -61,6 +61,9 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
     retrieveSubscription: vi.fn(async (id: string) => subs.get(id)!),
     paidInvoices: vi.fn(async (): Promise<Stripe.Invoice[]> => []),
     listSubscriptions: vi.fn(async (cus: string) => [...subs.values()].filter((s) => s.customer === cus)),
+    openInvoices: vi.fn(async (id: string) => (open.get(id) ?? []).map((i) => ({ id: i }) as Stripe.Invoice)),
+    pauseInvoice: vi.fn(async (id: string) => ({ id })),
+    pauseCollection: vi.fn(async (id: string) => Object.assign(subs.get(id)!, { pause_collection: { behavior: 'keep_as_draft', resumes_at: null } })),
     cancelAtPeriodEnd: vi.fn(async (id: string) => {
       const s = subs.get(id)!;
       s.cancel_at_period_end = true;
@@ -170,59 +173,140 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
     await moduleRef?.close();
   });
 
-  describe('the release boundary: whichever commits first wins', () => {
-    it('verification first: a release already running waits for it, then releases nothing', async () => {
-      const p = await person();
-      const m = await overdue(p);
-      const b = pausedPrisma(prisma, 'deathReport', 'findMany'); // after verify's row locks
-      const verifying = settle(verify(p, b.db));
-      const pid = await b.reached;
-      const releasing = settle(new MessageReleaseService(prisma).release(m.id));
-      expect(await blockedOrSettled(prisma, pid, releasing)).toBe('blocked');
-      b.open();
-      expect((await verifying).ok).toBe(true);
-      expect(await releasing).toEqual({ ok: true, value: { result: 'stale', reason: OWNER_DEATH_VERIFIED } });
-      expect(await prisma.messageRelease.count({ where: { messageId: m.id } })).toBe(0);
-      expect(await prisma.recipientMessageAccessGrant.count({ where: { messageId: m.id } })).toBe(0);
-    });
+  describe('scheduled messages after a verified death (Task 24)', () => {
+    const releases = () => new MessageReleaseService(prisma, new ConfigService());
+    const later = (days: number) => new Date(Date.now() + days * DAY);
+    const arrive = (messageId: string) => prisma.messageSchedule.update({ where: { messageId }, data: { scheduledFor: new Date(Date.now() - 1000) } });
+    const renews = (p: { sub: string }) => !subs.get(p.sub)!.cancel_at_period_end;
+    const HOUR = 60 * MIN;
 
-    it('the release first: verification waits, then stands; that release and its access are kept', async () => {
-      const p = await person();
-      const m = await overdue(p);
-      const b = pausedPrisma(prisma, 'messageRelease', 'create');
-      const releasing = settle(new MessageReleaseService(b.db).release(m.id));
-      const pid = await b.reached;
-      const verifying = settle(verify(p));
-      expect(await blockedOrSettled(prisma, pid, verifying)).toBe('blocked');
-      b.open();
-      expect(await releasing).toMatchObject({ ok: true, value: { result: 'released' } });
-      expect((await verifying).ok).toBe(true);
-      expect(await userStatus(p)).toBe('PASSED');
-      expect(await prisma.recipientMessageAccessGrant.count({ where: { messageId: m.id } })).toBe(1);
-    });
-
-    it('a yearly occurrence obeys it too; an earlier year’s release stays', async () => {
-      const p = await person();
-      const m = await message(p, { triggerType: 'ANNIVERSARY', timezone: 'Australia/Perth', localTime: '09:00', annualMonth: 6, annualDay: 15 });
-      const year = new Date().getUTCFullYear();
-      const occurrence = (occurrenceYear: number) =>
-        prisma.messageRecipientRelease.create({ data: { messageId: m.id, recipientId: p.recipientId, occurrenceYear, dueAt: new Date(Date.now() - 1000) } });
-      const releases = new MessageReleaseService(prisma);
-      const first = await occurrence(year - 1);
-      expect(await releases.releaseOccurrence(first.id)).toMatchObject({ result: 'occurrence_released' });
-      await prisma.messageRecipientRelease.deleteMany({ where: { messageId: m.id, releasedAt: null } });
-      const next = await occurrence(year);
+    it('keeps renewing while one is still to come; the last release ends it at the next look, not an hour later', async () => {
+      const p = await subscriber();
+      const [one, two] = [await message(p, { triggerType: 'FIXED_DATE', scheduledFor: later(5) }), await message(p, { triggerType: 'FIXED_DATE', scheduledFor: later(400) })];
       await verify(p);
-      expect(await releases.releaseOccurrence(next.id)).toEqual({ result: 'stale', reason: OWNER_DEATH_VERIFIED });
-      expect(await prisma.messageRecipientRelease.findMany({ where: { messageId: m.id, releasedAt: { not: null } } })).toHaveLength(1);
-      expect(await prisma.recipientMessageAccessGrant.count({ where: { messageId: m.id } })).toBe(1);
+      const { cancellations } = services();
+      await cancellations.run();
+      expect(renews(p)).toBe(true);
+      expect(await request(p)).toMatchObject({ confirmedAt: null, failures: 0 });
+
+      await arrive(one.id);
+      expect(await releases().release(one.id)).toMatchObject({ result: 'released', grants: 1 });
+      await cancellations.run(new Date(Date.now() + 1000));
+      expect(renews(p)).toBe(true);
+
+      await arrive(two.id);
+      expect(await releases().release(two.id)).toMatchObject({ result: 'released' });
+      await cancellations.run(new Date(Date.now() + 1000));
+      expect(subs.get(p.sub)).toMatchObject({ status: 'active', cancel_at_period_end: true }); // paid period runs out
+      expect((await request(p))!.confirmedAt).not.toBeNull();
+      expect(await prisma.recipientMessageAccessGrant.count({ where: { message: { ownerUserId: p.id } } })).toBe(2);
+    });
+
+    it('one the Customer or a representative already cancelled is never renewed for a message', async () => {
+      const p = await subscriber();
+      subs.get(p.sub)!.cancel_at_period_end = true;
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: later(400) });
+      await verify(p);
+      await services().cancellations.run();
+      expect(renews(p)).toBe(false);
+      expect((await request(p))!.confirmedAt).not.toBeNull();
+    });
+
+    it('a yearly message with a last year keeps it renewing until that year, then is finished', async () => {
+      const p = await subscriber();
+      const year = new Date().getUTCFullYear();
+      const yearly = { triggerType: 'ANNIVERSARY' as const, timezone: 'Australia/Perth', localTime: '09:00', annualMonth: 6, annualDay: 15 };
+      const m = await message(p, { ...yearly, lastYear: year + 1 });
+      const occ = await prisma.messageRecipientRelease.create({ data: { messageId: m.id, recipientId: p.recipientId, occurrenceYear: year + 1, dueAt: later(200) } });
+      await verify(p);
+      const { cancellations } = services();
+      await cancellations.run();
+      expect(renews(p)).toBe(true);
+      await prisma.messageRecipientRelease.update({ where: { id: occ.id }, data: { dueAt: new Date(Date.now() - 1000) } });
+      expect(await releases().releaseOccurrence(occ.id)).toMatchObject({ result: 'occurrence_released', next: null });
+      expect((await prisma.message.findUniqueOrThrow({ where: { id: m.id } })).status).toBe('RELEASED');
+      await cancellations.run(new Date(Date.now() + 1000));
+      expect(renews(p)).toBe(false);
+    });
+
+    it('nothing without an end, or that can’t be released, keeps charging', async () => {
+      const p = await subscriber();
+      const endless = await message(p, { triggerType: 'ANNIVERSARY', timezone: 'Australia/Perth', localTime: '09:00', annualMonth: 6, annualDay: 15 });
+      await prisma.messageRecipientRelease.create({ data: { messageId: endless.id, recipientId: p.recipientId, occurrenceYear: new Date().getUTCFullYear() + 1, dueAt: later(200) } });
+      await message(p, { triggerType: 'ON_DEATH' });
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: later(-1), releaseBlockedAt: new Date(), releaseBlockedReason: 'PLAN_ENDED' });
+      const deleted = await message(p, { triggerType: 'FIXED_DATE', scheduledFor: later(5) });
+      await prisma.message.update({ where: { id: deleted.id }, data: { deletedAt: new Date() } });
+      await verify(p);
+      await services().cancellations.run();
+      expect(renews(p)).toBe(false);
+    });
+
+    it('a release that keeps failing for a day is held for review and stops the renewal; a retry can still release it', async () => {
+      const p = await subscriber();
+      const m = await overdue(p);
+      await verify(p);
+      const { cancellations } = services();
+      const t = Date.now();
+      expect(await releases().recordFailure(m.id, undefined, new Date(t))).toBe(false);
+      expect(await releases().recordFailure(m.id, undefined, new Date(t + RELEASE_FAILED_AFTER_MS - 1))).toBe(false);
+      await cancellations.run(new Date(t));
+      expect(renews(p)).toBe(true);
+      expect(await releases().recordFailure(m.id, undefined, new Date(t + RELEASE_FAILED_AFTER_MS))).toBe(true);
+      expect(await prisma.messageSchedule.findUniqueOrThrow({ where: { messageId: m.id } })).toMatchObject({ releaseBlockedReason: 'RELEASE_FAILED' });
+      await cancellations.run(new Date(t + 2 * HOUR));
+      expect(renews(p)).toBe(false);
+      expect(await releases().release(m.id)).toMatchObject({ result: 'released' });
+    });
+
+    it('Stripe refusing the pause never stops the renewal from being ended; it stays open and is tried again', async () => {
+      const p = await subscriber({ status: 'past_due' });
+      open.set(p.sub, ['in_9']);
+      await verify(p);
+      fake.pauseCollection.mockRejectedValueOnce(Object.assign(new Error('no permission'), { type: 'StripePermissionError' }));
+      const { cancellations } = services();
+      await cancellations.run();
+      expect(renews(p)).toBe(false);
+      const row = (await request(p))!;
+      expect(row).toMatchObject({ confirmedAt: null, failures: 1, collectionPausedAt: null });
+      await cancellations.run(row.nextAttemptAt);
+      expect(await request(p)).toMatchObject({ confirmedAt: expect.any(Date), pausedInvoiceIds: ['in_9'] });
+    });
+
+    it('an unpaid renewal: collection is paused once for review, nothing is waived, and a resumed invoice is left alone', async () => {
+      const p = await subscriber({ status: 'past_due' });
+      open.set(p.sub, ['in_1']);
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: later(400) });
+      await verify(p);
+      const { cancellations, email } = services();
+      await cancellations.run();
+      expect(fake.pauseCollection.mock.calls).toEqual([[p.sub]]);
+      expect(fake.pauseInvoice.mock.calls).toEqual([['in_1']]);
+      expect(await request(p)).toMatchObject({ collectionPausedAt: expect.any(Date), pausedInvoiceIds: ['in_1'], confirmedAt: null });
+      expect(email.sent).toHaveLength(1);
+      expect(email.sent[0]).toMatchObject({ kind: 'ops-alert', to: 'ops@example.test' });
+      expect(email.sent[0]!.text).not.toMatch(/@example\.test|Fictional/);
+      expect(await prisma.auditLog.count({ where: { eventType: 'AFTER_DEATH_COLLECTION_PAUSED', subjectId: p.id } })).toBe(1);
+      // A reviewer resumed it: the next look changes nothing. A new unpaid invoice is paused too.
+      await cancellations.run(new Date(Date.now() + 2 * HOUR));
+      expect(fake.pauseInvoice).toHaveBeenCalledTimes(1);
+      open.set(p.sub, ['in_1', 'in_2']);
+      await cancellations.run(new Date(Date.now() + 4 * HOUR));
+      expect(fake.pauseInvoice.mock.calls).toEqual([['in_1'], ['in_2']]);
+      expect(email.sent).toHaveLength(2);
+      expect(renews(p)).toBe(true);
+      // Still unpaid when the grace ends: nothing can be sent any more, so it stops renewing.
+      const graceEndsAt = new Date(Date.now() + 5 * HOUR);
+      await prisma.billingAccount.update({ where: { userId: p.id }, data: { graceEndsAt } });
+      await cancellations.run(new Date(graceEndsAt.getTime() + HOUR));
+      expect(renews(p)).toBe(false);
     });
   });
 
   it('a pending report, then a rejected one: billing and delivery carry on unchanged', async () => {
     const p = await subscriber();
     const { cancellations } = services();
-    const releases = new MessageReleaseService(prisma);
+    const releases = new MessageReleaseService(prisma, new ConfigService());
     const [one, two] = [await overdue(p), await overdue(p)];
     await cancellations.run();
     expect(await releases.release(one.id)).toMatchObject({ result: 'released' });

@@ -16,6 +16,7 @@ import {
   ALREADY_SCHEDULED,
   checkSchedule,
   MessageSchedulesService,
+  LAST_YEAR_TOO_EARLY,
   MISSING_BIRTHDAY,
   NO_RECIPIENTS,
 } from './message-schedules.service.js';
@@ -32,6 +33,7 @@ const nulls = {
   annualDay: null,
   eventDate: null,
   eventLabel: null,
+  lastYear: null,
 };
 // A complete state for checkSchedule.
 const st = (triggerType: string, fields: object = {}) =>
@@ -240,15 +242,16 @@ describe('CreateMessageScheduleDto', () => {
 describe('checkSchedule (complete final state)', () => {
   const date = new Date(FUTURE);
   const tz = { timezone: 'Australia/Perth', localTime: '09:00' };
+  const yearly = { ...tz, lastYear: NOW.getUTCFullYear() + 5 };
   it.each([
     st('FIXED_DATE', { scheduledFor: date }),
     st('ON_DEATH'),
     st('AFTER_DEATH', { afterDeathDays: 30 }),
     st('AFTER_DEATH', { afterDeathDays: 0 }),
     st('NOW'),
-    st('BIRTHDAY', tz),
+    st('BIRTHDAY', yearly),
     st('ANNUAL_AFTER_DEATH', tz),
-    st('ANNIVERSARY', { ...tz, annualMonth: 2, annualDay: 29 }),
+    st('ANNIVERSARY', { ...yearly, annualMonth: 2, annualDay: 29 }),
   ])('accepts %o', (s) => {
     expect(() => checkSchedule(s, NOW)).not.toThrow();
   });
@@ -279,32 +282,35 @@ describe('checkSchedule (complete final state)', () => {
     ['NOW with birthday fields', st('NOW', tz)],
     [
       'BIRTHDAY without a time',
-      st('BIRTHDAY', { timezone: 'Australia/Perth' }),
+      st('BIRTHDAY', { lastYear: yearly.lastYear, timezone: 'Australia/Perth' }),
     ],
     [
       'BIRTHDAY with scheduledFor',
-      st('BIRTHDAY', { ...tz, scheduledFor: date }),
+      st('BIRTHDAY', { ...yearly, scheduledFor: date }),
     ],
     [
       'BIRTHDAY with a fixed offset',
-      st('BIRTHDAY', { ...tz, timezone: '+08:00' }),
+      st('BIRTHDAY', { ...yearly, timezone: '+08:00' }),
     ],
     [
       'BIRTHDAY with UTC (not a zone name)',
-      st('BIRTHDAY', { ...tz, timezone: 'UTC' }),
+      st('BIRTHDAY', { ...yearly, timezone: 'UTC' }),
     ],
     [
       'BIRTHDAY with a made-up zone',
-      st('BIRTHDAY', { ...tz, timezone: 'Mars/Olympus' }),
+      st('BIRTHDAY', { ...yearly, timezone: 'Mars/Olympus' }),
     ],
-    ['ANNIVERSARY without month/day', st('ANNIVERSARY', tz)],
+    ['BIRTHDAY without a last year', st('BIRTHDAY', tz)],
+    ['BIRTHDAY more than 100 years ahead', st('BIRTHDAY', { ...tz, lastYear: NOW.getUTCFullYear() + 101 })],
+    ['FIXED_DATE with a last year', st('FIXED_DATE', { scheduledFor: date, lastYear: NOW.getUTCFullYear() })],
+    ['ANNIVERSARY without month/day', st('ANNIVERSARY', yearly)],
     [
       'ANNIVERSARY 30 Feb',
-      st('ANNIVERSARY', { ...tz, annualMonth: 2, annualDay: 30 }),
+      st('ANNIVERSARY', { ...yearly, annualMonth: 2, annualDay: 30 }),
     ],
     [
       'ANNIVERSARY 31 Apr',
-      st('ANNIVERSARY', { ...tz, annualMonth: 4, annualDay: 31 }),
+      st('ANNIVERSARY', { ...yearly, annualMonth: 4, annualDay: 31 }),
     ],
     [
       'ANNUAL_AFTER_DEATH with afterDeathDays',
@@ -604,6 +610,7 @@ describe('MessageSchedulesService', () => {
       ...nulls,
       releaseBlockedAt: null, // Readiness S2-005: a changed schedule is evaluated again
       releaseBlockedReason: null,
+      releaseFailingSince: null,
     });
   });
 
@@ -793,6 +800,7 @@ describe('MessageSchedulesService Phase 16 triggers', () => {
     triggerType: 'BIRTHDAY' as const,
     timezone: 'Australia/Perth',
     localTime: '09:00',
+    lastYear: 2030,
   };
 
   it('NOW: composition checked in the transaction, queued only after commit', async () => {
@@ -882,6 +890,16 @@ describe('MessageSchedulesService Phase 16 triggers', () => {
     expect(releaseQueue.syncOccurrences).toHaveBeenCalledWith('m1', pending);
   });
 
+  it('a last year that leaves someone without any occurrence is refused, nothing queued (Task 24)', async () => {
+    const { messageRecipient, messageRecipientRelease, releaseQueue, service } = setup();
+    messageRecipient.findMany.mockResolvedValue([{ recipientId: 'ra', recipient: { birthday: new Date('1990-03-10') } }]);
+    messageRecipient.count.mockImplementation(async ({ where }: { where: { recipient: object } }) => ('birthday' in where.recipient ? 0 : 1));
+    messageRecipientRelease.createMany.mockResolvedValue({ count: 0 });
+    // NOW is past 10 March, so the first birthday would be in 2027.
+    await expect(service.create('owner-a', 'm1', { ...birthdayDto, lastYear: 2026 })).rejects.toThrow(LAST_YEAR_TOO_EARLY);
+    expect(releaseQueue.syncOccurrences).not.toHaveBeenCalled();
+  });
+
   it('CUSTOM_EVENT stores the derived UTC time with its local intent', async () => {
     const { messageSchedule, service } = setup();
     await service.create('owner-a', 'm1', {
@@ -927,6 +945,7 @@ describe('MessageSchedulesService Phase 16 triggers', () => {
       scheduledFor: null,
       timezone: 'Australia/Perth',
       localTime: '09:00',
+      lastYear: 2030,
     });
     await expect(
       service.update('owner-a', 'm1', { localTime: '10:00' }),
@@ -956,6 +975,7 @@ describe('MessageSchedulesService Phase 16 triggers', () => {
       scheduledFor: null,
       timezone: 'Australia/Perth',
       localTime: '09:00',
+      lastYear: 2030,
     });
     await service.update('owner-a', 'm1', {
       triggerType: 'FIXED_DATE',
@@ -971,6 +991,7 @@ describe('MessageSchedulesService Phase 16 triggers', () => {
       ...nulls,
       releaseBlockedAt: null, // Readiness S2-005: a changed schedule is evaluated again
       releaseBlockedReason: null,
+      releaseFailingSince: null,
     });
   });
 });

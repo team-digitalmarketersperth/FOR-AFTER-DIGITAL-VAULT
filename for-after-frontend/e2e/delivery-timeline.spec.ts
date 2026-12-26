@@ -30,7 +30,7 @@ test('dated deliveries in order, per-Recipient birthday, death-triggered ones wi
       return m.id as string;
     };
     const christmas = await message('Christmas message', [mum.id], { triggerType: 'FIXED_DATE', scheduledFor: `${nextYear}-12-24T09:00:00+08:00` });
-    await message('Birthday message', [sarah.id], { triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00' });
+    await message('Birthday message', [sarah.id], { triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00', lastYear: 2040 });
     const dated = { triggerType: 'FIXED_DATE', scheduledFor: `${nextYear}-12-24T09:00:00+08:00` };
     await storeAfterDeath(await message('Letter to family', [mum.id, sarah.id], dated), 'ON_DEATH');
     await storeAfterDeath(await message('Annual remembrance', [mum.id], dated), 'ANNUAL_AFTER_DEATH');

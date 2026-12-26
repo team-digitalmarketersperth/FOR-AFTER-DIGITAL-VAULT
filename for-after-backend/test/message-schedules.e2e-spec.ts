@@ -192,7 +192,7 @@ describe('Message schedules (e2e, PostgreSQL)', () => {
   });
 
   it('PATCH validates the merged state and drops stale fields', async () => {
-    const now = await lisa.patch(url).send({ triggerType: 'ANNIVERSARY', timezone: 'Australia/Perth', localTime: '09:00', annualMonth: 6, annualDay: 1 }).expect(200);
+    const now = await lisa.patch(url).send({ triggerType: 'ANNIVERSARY', timezone: 'Australia/Perth', localTime: '09:00', lastYear: new Date().getUTCFullYear() + 10, annualMonth: 6, annualDay: 1 }).expect(200);
     expect(now.body).toMatchObject({ triggerType: 'ANNIVERSARY', scheduledFor: null, afterDeathDays: null });
     await lisa.patch(url).send({ afterDeathDays: 5 }).expect(400);
     await lisa.patch(url).send({ triggerType: 'BIRTHDAY' }).expect(400);

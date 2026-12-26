@@ -102,11 +102,15 @@ export type Schedule = {
   localTime: string | null;
   annualMonth: number | null;
   annualDay: number | null;
+  /** BIRTHDAY, ANNIVERSARY: the last calendar year it is shared; missing on older schedules. */
+  lastYear?: number | null;
   /** CUSTOM_EVENT local calendar date (the API sends it as midnight UTC). */
   eventDate: string | null;
   eventLabel: string | null;
   /** Recipients a repeating schedule has already been shared with. */
   releasedRecipientCount?: number;
+  /** Why a due message is held: PLAN_ENDED needs a new time, RELEASE_FAILED is with the For After team. */
+  releaseBlockedReason?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -121,6 +125,7 @@ export type ScheduleInput = {
   localTime?: string;
   annualMonth?: number;
   annualDay?: number;
+  lastYear?: number;
   /** YYYY-MM-DD */
   eventDate?: string;
   eventLabel?: string;

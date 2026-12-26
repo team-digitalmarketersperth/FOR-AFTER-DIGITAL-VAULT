@@ -6,9 +6,8 @@
 | **Who can see it** | Only the Customer: no Recipient, Trusted Contact (incl. Step 14) or admin access. People the Customer picks receive only a separate Message copy, released by the normal Message rules |
 | **Related** | [My Story](my-story.md) · [Death verification](death-verification.md) · [API](api.md) |
 
-> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** an admin-verified death stops every
-> message not yet released, so `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` are stored but **never released**, and the
-> app no longer offers them. Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-stops).
+> ⚠️ **After-death policy (2026-12-23, replaces the after-death delivery described below):** `ON_DEATH`, `AFTER_DEATH` and
+> `ANNUAL_AFTER_DEATH` are stored but **never released**, and the app no longer offers them. Other messages go on after a verified death (Task 24). Messages already released stay available. See [death-verification.md §6](death-verification.md#6-what-a-verified-death-changes).
 
 **Contents:** [Songs](#songs-music-id-like-remembered-2026-10-30) · [Not a legal document](#not-a-legal-document) · [Private content](#private-customer-content) ·
 [Prompt catalogue](#prompt-catalogue) · [Answers](#answers) · [Endpoints](#endpoints) ·

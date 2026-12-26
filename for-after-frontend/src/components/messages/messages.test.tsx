@@ -264,12 +264,12 @@ describe('Scheduling a draft', () => {
     expect(api.called('POST', '/messages/m1/schedule')).toHaveLength(0);
   });
 
-  it('after-passing timing is not offered; the form says what a verified death stops', async () => {
+  it('after-passing timing is not offered; the form says what the plan and a verified death mean', async () => {
     routeFetch(draft());
     renderWithClient(<MessageDetail id="m1" />);
     expect(await screen.findByRole('radio', { name: /Right away/ })).toBeInTheDocument();
     expect(screen.queryByRole('radio', { name: /passing/ })).not.toBeInTheDocument();
-    expect(screen.getByText(/If For After verifies your death, messages that haven’t been released by then won’t be released/)).toBeInTheDocument();
+    expect(screen.getByText(/If For After verifies your death, this message is still shared at the time you chose, as long as your plan continues/)).toBeInTheDocument();
   });
 
   it('shows readiness guidance and the backend 409 composition message', async () => {

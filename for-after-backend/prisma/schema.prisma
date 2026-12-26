@@ -228,6 +228,7 @@ enum AuditEventType {
   BACKUP_COMPLETED
   // After-death policy: Stripe confirmed no subscription will renew. References and dates only.
   AFTER_DEATH_CANCELLATION_CONFIRMED
+  AFTER_DEATH_COLLECTION_PAUSED
 }
 
 // Admin actors (Step 16), the Customer acting on their own account (Step 22)
@@ -748,12 +749,17 @@ model MessageSchedule {
   annualDay      Int? // ANNIVERSARY
   eventDate      DateTime?          @db.Date // CUSTOM_EVENT local date
   eventLabel     String? // CUSTOM_EVENT, plain text
+  // Task 24: the last calendar year a BIRTHDAY/ANNIVERSARY is shared. NULL only on older schedules, which never keep a
+  // subscription renewing after a verified death.
+  lastYear       Int?
 
   // Readiness S2-005: the worker found this schedule unreleasable for a reason only the Customer can fix (no live
   // recipient left). Written in the release transaction under the message row lock; the reconciler skips it, and any
   // schedule change clears it (unscheduling deletes the row). Never set for an outage: those are retried.
   releaseBlockedAt     DateTime?
   releaseBlockedReason String?
+  // Task 24: every retry failed since then; after a day the release is held as RELEASE_FAILED for review.
+  releaseFailingSince  DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -794,6 +800,9 @@ model MessageRecipientRelease {
   occurrenceYear Int
   dueAt          DateTime
   releasedAt     DateTime?
+  // Task 24: as MessageSchedule.releaseFailingSince, per Recipient and year; failedAt = held for review.
+  failingSince   DateTime?
+  failedAt       DateTime?
 
   notification ReleaseNotification?
 
@@ -1573,6 +1582,8 @@ model BillingAccount {
   // not the unmapped subscription the account already held. Grants no paid access until resolved; the tier is kept as
   // stored, never invented. False for every row synced before Step 6 (their access is preserved).
   priceUnresolved      Boolean   @default(false)
+  // Task 24: the price it is billed at now, so a price-increase notice reaches only those still on the old one.
+  stripePriceId        String?
   // Stripe's subscription status as received (active, past_due, canceled, ...).
   subscriptionStatus   String?
   cancelAtPeriodEnd    Boolean   @default(false)
@@ -1606,6 +1617,14 @@ enum BillingNoticeKind {
   GRACE_ENDED
   PAYMENT_RECOVERED
   CANCELLED_NONPAYMENT
+  // Task 24: periodEnd is the coming renewal date.
+  RENEWAL_REMINDER_3_DAYS
+  RENEWAL_REMINDER_1_DAY
+  // periodEnd is the date the new price applies from.
+  PRICE_INCREASE
+  // periodEnd is the proposed removal date (nothing removes content).
+  RETENTION_30_DAYS
+  RETENTION_7_DAYS
 }
 
 enum BillingNoticeStatus {
@@ -1687,6 +1706,9 @@ model AfterDeathCancellation {
   confirmedAt   DateTime?
   // The latest date a held subscription ends; null = nothing was held.
   endsAt        DateTime?
+  // Task 24: unpaid invoices whose collection was paused for review (each once, so a reviewer can resume it).
+  collectionPausedAt DateTime?
+  pausedInvoiceIds   String[]  @default([])
 
   @@index([confirmedAt, nextAttemptAt])
 }

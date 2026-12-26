@@ -219,8 +219,9 @@ these fields; any other non-null field is a 400.
 | :--- | :--- |
 | `NOW` | none (released right after it is scheduled) |
 | `FIXED_DATE` | `scheduledFor`: ISO 8601 date-time **with offset** (`Z` or `+08:00`), in the future; returned in UTC |
-| `BIRTHDAY` | `timezone` (IANA, e.g. `Australia/Perth`), `localTime` (`HH:mm`); every live assigned Recipient needs a birthday (409) |
-| `ANNIVERSARY` | `timezone`, `localTime`, `annualMonth` 1–12, `annualDay` 1–31 (a real date; 29 Feb allowed) |
+| `BIRTHDAY` | `timezone` (IANA, e.g. `Australia/Perth`), `localTime` (`HH:mm`); `lastYear`; every live assigned Recipient needs a birthday (409) |
+| `ANNIVERSARY` | `timezone`, `localTime`, `annualMonth` 1–12, `annualDay` 1–31 (a real date; 29 Feb allowed), `lastYear` |
+| | `lastYear` = the last calendar year it is shared, at most 100 years ahead; 400 if anyone would never receive it. Schedules made before Task 24 have `null` |
 | `CUSTOM_EVENT` | `timezone`, `localTime`, `eventDate` (`YYYY-MM-DD`), `eventLabel` (plain text 1–100, no `<`/`>`); must be in the future. `scheduledFor` is derived, never sent |
 | `ON_DEATH` | none; **existing schedules only** |
 | `AFTER_DEATH` | `afterDeathDays`: integer 0-36,500 (0 is kept as `AFTER_DEATH`); **existing schedules only** |
@@ -237,7 +238,7 @@ Errors: `POST` on an already scheduled message 409; `POST` on a non-DRAFT messag
 `PATCH`/`DELETE` on a `RELEASED`/`CANCELLED` message 409; `PATCH`/`DELETE` of a repeating schedule that has already
 been released to any Recipient 409. `status` is never accepted in any body (nor `releasedAt`, `release`, `releaseId` or job fields: 400).
 Response: `{ id, triggerType, scheduledFor, afterDeathDays, timezone, localTime, annualMonth, annualDay, eventDate,
-eventLabel, releasedRecipientCount, createdAt, updatedAt }` (no `messageId`, no message fields). `releasedRecipientCount`
+eventLabel, lastYear, releasedRecipientCount, createdAt, updatedAt }` (no `messageId`, no message fields). `releasedRecipientCount`
 = Recipients a repeating schedule has already been shared with (the message stays `SCHEDULED`).
 
 ### Message release (internal, Step 12)

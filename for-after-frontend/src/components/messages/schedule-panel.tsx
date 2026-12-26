@@ -34,8 +34,8 @@ const NEVER_SHARED =
   "No longer available: this message won’t be shared. Please choose another time.";
 
 /**
- * After-death policy (backend docs/billing.md §7): verifying a death stops everything not yet released, so these can
- * never be shared. No longer offered; a message that already has one still shows it, so its owner can change it.
+ * After-death policy (backend docs/billing.md §7): timing that starts from a death is withdrawn, so these are never
+ * shared. No longer offered; a message that already has one still shows it, so its owner can change it.
  */
 const AFTER_DEATH: ScheduleValues["triggerType"][] = [
   "ON_DEATH",
@@ -174,10 +174,24 @@ export function SchedulePanel({
       {message.status === "SCHEDULED" && schedule && (
         <>
           <p className="text-lg">{describeSchedule(schedule)}</p>
+          {schedule.releaseBlockedReason === "PLAN_ENDED" && (
+            <p role="status" className="text-foreground-secondary">
+              This message wasn’t shared, because your plan had ended when its time came.{" "}
+              {planLocked
+                ? "It’s still saved. With an active plan you can choose a new time."
+                : "It’s still saved. Choose a new time to share it."}
+            </p>
+          )}
+          {schedule.releaseBlockedReason === "RELEASE_FAILED" && (
+            <p role="status" className="text-foreground-secondary">
+              Something went wrong on our side and this message hasn’t been shared yet. Our team is looking into it. It’s still saved.
+            </p>
+          )}
           {RECURRING_TRIGGERS.includes(schedule.triggerType) && (
             <RecurringStatus
               shared={schedule.releasedRecipientCount ?? 0}
               total={message.recipients.length}
+              lastYear={schedule.lastYear}
             />
           )}
           {(schedule.releasedRecipientCount ?? 0) > 0 ? null : changing ? (
@@ -336,6 +350,7 @@ const toValues = (s?: Schedule): ScheduleValues => {
     timezone: s?.timezone ?? timeZoneName(),
     annualMonth: s?.annualMonth?.toString() ?? "1",
     annualDay: s?.annualDay?.toString() ?? "1",
+    lastYear: s?.lastYear?.toString() ?? "",
     eventLabel: s?.eventLabel ?? "",
   };
 };
@@ -353,6 +368,9 @@ const toInput = (v: ScheduleValues): ScheduleInput => {
   if (ZONED.includes(v.triggerType)) {
     input.timezone = v.timezone;
     input.localTime = v.time;
+  }
+  if (v.triggerType === "BIRTHDAY" || v.triggerType === "ANNIVERSARY") {
+    input.lastYear = Number(v.lastYear);
   }
   if (v.triggerType === "ANNIVERSARY") {
     input.annualMonth = Number(v.annualMonth);
@@ -441,6 +459,7 @@ export function ScheduleForm({
           <div className="grid gap-3">
             <BirthdayCheck recipients={recipients} />
             <ZonedTime form={form} errors={errors} />
+            <LastYear form={form} error={errors.lastYear?.message} />
             <p className="text-[13px] leading-relaxed text-foreground-muted">
               Each person receives it on their own birthday, so different
               recipients may receive it on different days. {LEAP_DAY_NOTE}
@@ -469,6 +488,7 @@ export function ScheduleForm({
               />
             </div>
             <ZonedTime form={form} errors={errors} />
+            <LastYear form={form} error={errors.lastYear?.message} />
             <p className="text-[13px] leading-relaxed text-foreground-muted">
               Shared every year on this date. If it has already passed this
               year, the first one is next year. {LEAP_DAY_NOTE}
@@ -525,8 +545,9 @@ export function ScheduleForm({
         )}
 
         <p className="rounded-md bg-surface-muted px-4 py-3 text-[13px] leading-relaxed text-foreground-secondary">
-          If For After verifies your death, messages that haven’t been released
-          by then won’t be released.
+          Messages are only shared while your plan or free trial is active. If
+          For After verifies your death, this message is still shared at the
+          time you chose, as long as your plan continues.
         </p>
       </fieldset>
       <div className="grid gap-2">
@@ -554,11 +575,19 @@ export function ScheduleForm({
  * Repeating schedules: shared with some recipients already? Then the message
  * keeps going every year and its timing is fixed (the API refuses changes).
  */
-function RecurringStatus({ shared, total }: { shared: number; total: number }) {
+function RecurringStatus({
+  shared,
+  total,
+  lastYear,
+}: {
+  shared: number;
+  total: number;
+  lastYear?: number | null;
+}) {
   if (shared === 0) {
     return (
       <p className="text-[13px] leading-relaxed text-foreground-muted">
-        Repeats every year. You can change the timing or unschedule it until
+        Repeats every year{lastYear ? ` until ${lastYear}` : ""}. You can change the timing or unschedule it until
         it has been shared with someone.
       </p>
     );
@@ -566,8 +595,8 @@ function RecurringStatus({ shared, total }: { shared: number; total: number }) {
   return (
     <p className="rounded-md bg-surface-muted px-4 py-3 text-[13px] leading-relaxed text-foreground-secondary">
       Shared with {shared} of {total} {total === 1 ? "recipient" : "recipients"}{" "}
-      so far, and it will keep being shared every year. Because it has already
-      been shared, its timing can no longer change.
+      so far, and it will keep being shared every year
+      {lastYear ? ` until ${lastYear}` : ""}. Because it has already been shared, its timing can no longer change.
     </p>
   );
 }
@@ -600,6 +629,20 @@ function BirthdayCheck({ recipients }: { recipients: Message["recipients"] }) {
 }
 
 type Form = ReturnType<typeof useForm<ScheduleValues>>;
+
+function LastYear({ form, error }: { form: Form; error?: string }) {
+  return (
+    <TextField
+      id="lastYear"
+      label="Last year to share it"
+      type="number"
+      inputMode="numeric"
+      hint="After your verified death, your plan keeps renewing until your last message has been shared."
+      error={error}
+      {...form.register("lastYear")}
+    />
+  );
+}
 
 /** Local time + IANA zone (repeating and occasion schedules). */
 function ZonedTime({

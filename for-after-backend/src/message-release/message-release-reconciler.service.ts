@@ -7,7 +7,6 @@ import {
 import {
   MessageStatus,
   ReleaseTriggerType,
-  UserStatus,
 } from '../generated/prisma/client.js';
 import { errorCode, PrismaService } from '../prisma/prisma.service.js';
 import { MessageReleaseQueue } from './message-release-queue.service.js';
@@ -22,7 +21,7 @@ export interface ReconcileResult {
  * Rebuilds release jobs from PostgreSQL: at startup (Redis may have been
  * flushed) and then every RELEASE_RECONCILE_INTERVAL_SECONDS. Every scheduled
  * FIXED_DATE / CUSTOM_EVENT / NOW message and every pending per-Recipient
- * yearly occurrence (Phase 16) of a living owner due within the lookahead window gets a job; overdue ones
+ * yearly occurrence (Phase 16) due within the lookahead window gets a job; overdue ones
  * run immediately. Safe to run on several instances at once: job ids are
  * deterministic and the worker re-checks PostgreSQL.
  */
@@ -68,8 +67,7 @@ export class MessageReleaseReconciler
       scheduledFor: Date | null;
       occurrenceId?: string;
     }[];
-    // A verified death stops everything not yet released (the worker re-checks it under the owner's lock).
-    const live = { status: MessageStatus.SCHEDULED, deletedAt: null, owner: { status: { not: UserStatus.PASSED } } };
+    const live = { status: MessageStatus.SCHEDULED, deletedAt: null };
     const horizon = new Date(now.getTime() + this.queue.settings.lookaheadMs);
     try {
       // ponytail: unpaginated; page by scheduledFor if thousands fall due in one window.
@@ -100,6 +98,7 @@ export class MessageReleaseReconciler
       const occurrences = await this.prisma.messageRecipientRelease.findMany({
         where: {
           releasedAt: null,
+          failedAt: null, // held for review
           dueAt: { lte: horizon },
           message: live,
         },
