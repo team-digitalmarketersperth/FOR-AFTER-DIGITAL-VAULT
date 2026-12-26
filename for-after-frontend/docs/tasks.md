@@ -76,7 +76,7 @@
 | — | Phase 19A: supporting evidence on the case page (reporter of an open case only): PDF/JPEG/PNG picker, client checks, upload progress → "checking" → "ready for review" (never "verified"), own-file list + short-lived re-view; admin "Supporting evidence" panel with secure view and timeline labels | ✅ | Phase 19A | `EvidenceSection`, `useEvidenceUpload`, `useOpenSignedFile`; admin `EvidenceList`; `e2e/death-evidence.spec.ts` |
 | FE-28 | Admin portal: password + mandatory TOTP sign-in/enrolment (+ recovery codes), users, death-verification review, audit log, queues | ✅ | 20 | `components/admin/`, `app/admin/` |
 | FE-29 | WordPress login/signup forms | ⬜ | — | WordPress side |
-| FE-30 | Shared `.forafter.com.au` cookie + redirect to the app | ⬜ | — | Deployment config |
+| FE-30 | Redirect to the app after login (cookie host-only on `app.forafter.com.au`, never shared) | ⬜ | — | Deployment config |
 
 Also built, outside the FE list: the Customer death-verification **safety banner** with "I'm still alive"
 (`components/layout/safety-banner.tsx`, Step 19).
@@ -237,7 +237,8 @@ password?". Tests: `account-links.test.tsx` (10) and `e2e/account-recovery.spec.
 **Before production**
 - [ ] Content-Security-Policy (needs the API and storage domains).
 - [ ] CSRF review for cookie-based requests (backend task, phase 05).
-- [ ] Production cookie domain `.forafter.com.au` and CORS for the app domain (FE-30, deployment).
+- [x] Production cookies are host-only on `app.forafter.com.au` (no cookie domain), and only that origin is allowed
+      (backend Task 27, 2026-12-26). The earlier shared `.forafter.com.au` cookie plan is dropped.
 - [ ] Brand confirmation: inferred colours, and the rights to reuse the site's logo and photos in the app.
 
 **Product decisions the frontend follows but does not make**
