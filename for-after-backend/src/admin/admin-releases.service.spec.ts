@@ -126,6 +126,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   schedule: schedule('ON_DEATH'),
   release: null,
   deathActivation: null,
+  recipientReleases: [],
   _count: { recipientReleases: 0 },
   ...over,
 });

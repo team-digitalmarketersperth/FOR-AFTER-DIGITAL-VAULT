@@ -1,10 +1,11 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { DelayedError, type Job, UnrecoverableError, Worker } from 'bullmq';
 import { isUUID } from 'class-validator';
 import { maskEmail } from '../auth/dto/register.dto.js';
 import { DeadLetterService } from '../dead-letters/dead-letter.service.js';
 import { EmailProvider, EmailSendError } from '../email/email-provider.js';
-import { billingNotice } from '../email/email-templates.js';
+import { billingNotice, deceasedBillingNotice } from '../email/email-templates.js';
 import { EmailConfig } from '../email/email.module.js';
 import { BillingNoticeKind, BillingNoticeStatus } from '../generated/prisma/client.js';
 import { withTimeout } from '../message-release/message-release-queue.service.js';
@@ -27,6 +28,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
   private worker?: Worker<BillingNoticeJobData>;
   private timer?: NodeJS.Timeout;
   private reconciling?: Promise<unknown>;
+  private readonly staff: string | null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -34,7 +36,10 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     private readonly email: EmailProvider,
     private readonly config: EmailConfig,
     private readonly deadLetters: DeadLetterService,
-  ) {}
+    env: ConfigService,
+  ) {
+    this.staff = env.get<string>('OPS_ALERT_EMAIL')?.trim() || null;
+  }
 
   async onModuleInit(): Promise<void> {
     const { queueName, connection } = this.queue.settings;
@@ -90,7 +95,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
             currentPeriodEnd: true,
             graceEndsAt: true,
             stripePriceId: true,
-            user: { select: { email: true, firstName: true, status: true, deletedAt: true } },
+            user: { select: { id: true, email: true, firstName: true, status: true, deletedAt: true } },
           },
         },
       },
@@ -99,8 +104,13 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     if (row.status === BillingNoticeStatus.SENT) return 'already_sent';
     if (row.status === BillingNoticeStatus.SUPPRESSED) return 'suppressed';
     const user = row.billingAccount.user;
-    if (user.deletedAt || user.status !== 'ACTIVE') {
-      await this.suppress(id, 'account_inactive');
+    // Task 24: after a verified death the plan can still renew, so the notice is not dropped: staff get it, never the
+    // customer's address, a relative or a Trusted Contact.
+    const deceased = user.status === 'PASSED';
+    const to = deceased ? this.staff : user.email;
+    if (user.deletedAt || (!deceased && user.status !== 'ACTIVE') || !to) {
+      if (!to) this.logger.error(`billing_notice_no_staff_address notice ${id}: set OPS_ALERT_EMAIL`);
+      await this.suppress(id, to ? 'account_inactive' : 'no_staff_address');
       return 'suppressed';
     }
     const siblings = await this.prisma.billingNotice.findMany({
@@ -148,17 +158,18 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     if (row.claimedAt) this.logger.warn(`billing_notice_possible_duplicate notice ${id} (lease expired)`);
 
     try {
+      const notice = billingNotice(row.kind, {
+        appBaseUrl: this.config.settings.appBaseUrl,
+        firstName: user.firstName,
+        graceEndsAt: row.billingAccount.graceEndsAt,
+        renewal: { at: row.periodEnd, tier: row.billingAccount.tier, interval: row.billingAccount.plan },
+        price: this.queue.noticeSettings.priceIncrease,
+      });
       const { providerMessageId } = await this.email.send({
-        kind: 'billing-notice',
-        to: user.email,
+        kind: deceased ? 'ops-alert' : 'billing-notice',
+        to,
         idempotencyKey: `billing-notice/${id}`,
-        ...billingNotice(row.kind, {
-          appBaseUrl: this.config.settings.appBaseUrl,
-          firstName: user.firstName,
-          graceEndsAt: row.billingAccount.graceEndsAt,
-          renewal: { at: row.periodEnd, tier: row.billingAccount.tier, interval: row.billingAccount.plan },
-          price: this.queue.noticeSettings.priceIncrease,
-        }),
+        ...(deceased ? deceasedBillingNotice(user.id, notice.subject, row.periodEnd) : notice),
       });
       await this.prisma.billingNotice.update({
         where: { id },
@@ -171,7 +182,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
           failedAt: null,
         },
       });
-      this.logger.log(`billing_notice_sent notice ${id} kind ${row.kind} to ${maskEmail(user.email)}`);
+      this.logger.log(`billing_notice_sent notice ${id} kind ${row.kind} to ${maskEmail(to)}`);
       return 'sent';
     } catch (err) {
       const code = err instanceof EmailSendError ? err.code : 'unknown_error';

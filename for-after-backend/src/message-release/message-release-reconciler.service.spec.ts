@@ -73,7 +73,7 @@ describe('MessageReleaseReconciler', () => {
       releasedAt: null,
       failedAt: null,
       dueAt: { lte: new Date(NOW.getTime() + DAY) },
-      message: { status: 'SCHEDULED', deletedAt: null },
+      message: { status: 'SCHEDULED', deletedAt: null, schedule: { releaseBlockedAt: null } },
     });
     expect(args.take).toBe(1000);
     expect(ensureOccurrence).toHaveBeenCalledWith('bday', 'occ-1', dueAt, NOW);

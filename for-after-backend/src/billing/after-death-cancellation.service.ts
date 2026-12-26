@@ -26,6 +26,8 @@ const WAIT_MS = 5 * MINUTE;
 // (MessageReleaseService); this is for what else changes: a held message, a renewal that failed.
 // shortcut: BATCH per run, so about 600 such accounts per instance are looked at on time; raise BATCH beyond that.
 const RELEASES_WAIT_MS = 60 * MINUTE;
+// Whatever keeps a message from going out (also what no failure is recorded for), this long overdue it no longer counts.
+const RELEASE_OVERDUE_MS = 3 * 24 * 60 * MINUTE;
 // A payment accepted just before a Checkout session expired can still create its subscription.
 const CHECKOUT_SETTLE_MS = 10 * MINUTE;
 // Retries after 2, 4, 8, 16 … 60 minutes: the first alert comes after about half an hour of failures.
@@ -151,7 +153,7 @@ export class AfterDeathCancellationService implements OnApplicationBootstrap, On
     const toEnd = subs.filter(renewing);
     // Unpaid past its grace: nothing can be sent, so nothing keeps it going (it would only collect draft invoices).
     const lapsed = !!account.graceEndsAt && account.graceEndsAt <= now;
-    if (toEnd.length && !lapsed && (await this.releasesLeft(userId))) {
+    if (toEnd.length && !lapsed && (await this.releasesLeft(userId, now))) {
       if (pauseError) throw pauseError;
       return 'releasing' as const;
     }
@@ -169,11 +171,12 @@ export class AfterDeathCancellationService implements OnApplicationBootstrap, On
 
   /**
    * Messages that will still be released by themselves. Released = committed in PostgreSQL with the Recipients' access;
-   * email delivery never counts. Not counted, so they can't keep charging: held or failed ones, ones with nobody left
-   * to receive them, after-death timings (never released), and yearly ones without a last year.
+   * email delivery never counts. Not counted, so they can't keep charging: held or failed ones, ones days
+   * overdue, ones with nobody left to receive them, after-death timings (never released), and yearly ones without a last year.
    */
-  private async releasesLeft(userId: string): Promise<boolean> {
+  private async releasesLeft(userId: string, now: Date): Promise<boolean> {
     const recipient = { deletedAt: null };
+    const due = { gt: new Date(now.getTime() - RELEASE_OVERDUE_MS) };
     return !!(await this.prisma.message.findFirst({
       where: {
         ownerUserId: userId,
@@ -182,10 +185,15 @@ export class AfterDeathCancellationService implements OnApplicationBootstrap, On
         schedule: { releaseBlockedAt: null },
         OR: [
           {
-            schedule: { triggerType: { in: [ReleaseTriggerType.NOW, ReleaseTriggerType.FIXED_DATE, ReleaseTriggerType.CUSTOM_EVENT] } },
+            schedule: {
+              OR: [
+                { triggerType: ReleaseTriggerType.NOW, createdAt: due },
+                { triggerType: { in: [ReleaseTriggerType.FIXED_DATE, ReleaseTriggerType.CUSTOM_EVENT] }, scheduledFor: due },
+              ],
+            },
             recipients: { some: { recipient } },
           },
-          { schedule: { lastYear: { not: null } }, recipientReleases: { some: { releasedAt: null, failedAt: null, recipient } } },
+          { schedule: { lastYear: { not: null } }, recipientReleases: { some: { releasedAt: null, failedAt: null, dueAt: due, recipient } } },
         ],
       },
       select: { id: true },

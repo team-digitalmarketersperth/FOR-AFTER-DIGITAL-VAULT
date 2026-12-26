@@ -210,6 +210,7 @@ Always from PostgreSQL, inside one transaction:
 6. A `MessageRelease` already exists → **already released**.
 7. The owner's paid coverage ended (Task 24, [billing.md §10](billing.md#10-renewal-reminders-and-sending-after-a-plan-ends-task-24)) → **business block**, held as
    `PLAN_ENDED`; a yearly occurrence is skipped and the next year planned. Not settled by Stripe yet → blocked, nothing recorded, asked again.
+   `DEATH_REVIEW` (accounts verified before Task 24, [billing.md §7](billing.md#7-after-a-verified-death)) is never released.
 8. No live assigned recipient → **business block**: not released, stays `SCHEDULED`.
 9. Otherwise create `MessageRelease { triggerType, scheduledFor: dueAt, releasedAt: now }`, the access grants, and set
    `status = RELEASED`, in the same transaction.
@@ -249,6 +250,9 @@ text, titles, recipient data, URLs, storage keys, cookies or credentials.
 | **Redis down** | Scheduling still saves to PostgreSQL; queue sync fails fast and is logged; jobs are rebuilt when Redis is back. Releases due during the outage run as soon as the reconciler can queue them |
 | **PostgreSQL down** | The worker cannot read state, so it throws and BullMQ retries; nothing is ever released from Redis data alone |
 | **Retries exhausted** | The message stays `SCHEDULED` and the reconciler queues it again. If a job uses up its retries a day or more after the first one did (`releaseFailingSince`, per occurrence `failingSince`), it is held for review: `releaseBlockedReason = RELEASE_FAILED`, or `failedAt` on a yearly occurrence. It is then no longer queued and no longer keeps a plan renewing after a verified death. The dead letter and its alert exist from the first failure; an admin's retry can still release it. An outage where PostgreSQL can't be reached records nothing |
+
+**"Released" means the Recipient's access is saved in PostgreSQL.** The email telling them is separate: it has its own retries, and an accepted email does not prove
+that anyone received or read it. So email never decides whether a message counts as released or whether a plan renews.
 
 ---
 

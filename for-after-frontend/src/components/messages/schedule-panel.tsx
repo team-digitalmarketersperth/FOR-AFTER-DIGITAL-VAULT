@@ -588,7 +588,7 @@ function RecurringStatus({
     return (
       <p className="text-[13px] leading-relaxed text-foreground-muted">
         Repeats every year{lastYear ? ` until ${lastYear}` : ""}. You can change the timing or unschedule it until
-        it has been shared with someone.
+        it has been shared with someone.{!lastYear && " It has no last year yet: change the timing to choose one."}
       </p>
     );
   }

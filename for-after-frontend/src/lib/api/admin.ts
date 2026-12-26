@@ -789,6 +789,8 @@ export type ReleaseItem = {
   scheduledFor: string | null;
   releasedAt: string | null;
   assessment: ReleaseAssessment;
+  /** Why the worker holds it; null when nothing is recorded. */
+  releaseBlockedReason: string | null;
   deathCaseStatus: CaseStatus | null;
   safeguardEndsAt: string | null;
   lastRecordedAt: string | null;
@@ -809,6 +811,7 @@ export type ReleaseDetail = {
   accountId: string;
   status: ReleaseStatus;
   assessment: ReleaseAssessment;
+  releaseBlockedReason: string | null;
   liveRecipients: number;
   schedule: {
     triggerType: ReleaseTrigger;

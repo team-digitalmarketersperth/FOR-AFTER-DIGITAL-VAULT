@@ -7,7 +7,7 @@ import {
   ReleaseTriggerType as T,
 } from '../generated/prisma/client.js';
 import { paginate } from '../audit/audit-log.service.js';
-import { releaseDueAt } from '../message-release/message-release.service.js';
+import { RELEASE_BLOCKED_FAILED, releaseDueAt } from '../message-release/message-release.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { ReleaseListQueryDto } from './dto/admin.dto.js';
 
@@ -113,6 +113,11 @@ const SORT = {
   scheduledFor: (dir: Prisma.SortOrder) => [{ schedule: { scheduledFor: { sort: dir, nulls: 'last' as const } } }],
 } satisfies Record<string, (dir: Prisma.SortOrder) => Prisma.MessageOrderByWithRelationInput[]>;
 
+/** Task 24: a yearly release held after a day of failures (failedAt); one-time ones carry the reason on the schedule. */
+const FAILED_YEAR = { where: { releasedAt: null, failedAt: { not: null } }, select: { id: true }, take: 1 };
+const heldFor = (m: { status: MessageStatus; schedule: { releaseBlockedReason: string | null } | null; recipientReleases: unknown[] }) =>
+  m.status !== MessageStatus.SCHEDULED ? null : (m.schedule?.releaseBlockedReason ?? (m.recipientReleases.length ? RELEASE_BLOCKED_FAILED : null));
+
 export const RELEASE_NOT_FOUND = 'Release not found.';
 
 @Injectable()
@@ -170,6 +175,7 @@ export class AdminReleasesService {
               deathVerificationCase: { select: { status: true } },
             },
           },
+          recipientReleases: FAILED_YEAR,
           _count: { select: { recipientReleases: { where: { releasedAt: null, dueAt: { lte: now } } } } },
         },
       }),
@@ -204,7 +210,7 @@ export class AdminReleasesService {
           releasedAt: r.release?.releasedAt ?? null,
           assessment,
           // Readiness S2-005: why the worker refused it (still listed as past due, as documented), and since when.
-          releaseBlockedReason: r.schedule?.releaseBlockedReason ?? null,
+          releaseBlockedReason: heldFor(r),
           releaseBlockedAt: r.schedule?.releaseBlockedAt ?? null,
           // Only while the release is waiting for a death to be verified.
           deathCaseStatus: waiting?.status ?? null,
@@ -226,8 +232,9 @@ export class AdminReleasesService {
         owner: { select: { status: true } },
         status: true,
         schedule: {
-          select: { triggerType: true, scheduledFor: true, afterDeathDays: true, createdAt: true, updatedAt: true },
+          select: { triggerType: true, scheduledFor: true, afterDeathDays: true, createdAt: true, updatedAt: true, releaseBlockedReason: true },
         },
+        recipientReleases: FAILED_YEAR,
         release: {
           select: {
             id: true,
@@ -326,6 +333,7 @@ export class AdminReleasesService {
       accountId: m.ownerUserId,
       status: m.status,
       assessment: assessRelease({ ...m, pastDueOccurrences: occPastDue }, now),
+      releaseBlockedReason: heldFor(m),
       liveRecipients: m._count.recipients,
       schedule: m.schedule && {
         triggerType: m.schedule.triggerType,

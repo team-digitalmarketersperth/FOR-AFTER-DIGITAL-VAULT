@@ -18,6 +18,7 @@ const item = (over: Partial<ReleaseItem> = {}): ReleaseItem => ({
   scheduledFor: null,
   releasedAt: null,
   assessment: 'awaiting_death_verification',
+  releaseBlockedReason: null,
   deathCaseStatus: 'SAFEGUARD_ACTIVE',
   safeguardEndsAt: '2026-11-05T00:00:00.000Z',
   lastRecordedAt: '2026-10-01T00:00:00.000Z',
@@ -47,6 +48,14 @@ describe('Releases list', () => {
             deathCaseStatus: null,
             safeguardEndsAt: null,
           }),
+          item({
+            reference: '66666666-6666-4666-8666-666666666666',
+            triggerType: 'FIXED_DATE',
+            assessment: 'past_due',
+            releaseBlockedReason: 'RELEASE_FAILED',
+            deathCaseStatus: null,
+            safeguardEndsAt: null,
+          }),
         ]),
       ),
     });
@@ -58,8 +67,9 @@ describe('Releases list', () => {
       `/admin/users/${ACCOUNT}`,
     );
     expect(within(table).getByText('After-death timing (not released)')).toBeInTheDocument();
-    expect(within(table).getByText('Past due, not yet released')).toBeInTheDocument();
-    // The worker's refusal reasons are not stored: said, never guessed.
+    expect(within(table).getAllByText('Past due, not yet released')).toHaveLength(2);
+    // Why it is held, when recorded; otherwise said, never guessed.
+    expect(within(table).getByText(/^Held for review: it kept failing for a day/)).toBeInTheDocument();
     expect(within(table).getByText('Reason not recorded')).toBeInTheDocument();
     expect(within(table).getByText('On verified death')).toBeInTheDocument();
     expect(within(table).getByText(/safeguard ends/)).toBeInTheDocument();
@@ -139,6 +149,7 @@ const detail = (over: Partial<Detail> = {}): Detail => ({
   accountId: ACCOUNT,
   status: 'RELEASED',
   assessment: 'released',
+  releaseBlockedReason: null,
   liveRecipients: 1,
   schedule: {
     triggerType: 'ON_DEATH',

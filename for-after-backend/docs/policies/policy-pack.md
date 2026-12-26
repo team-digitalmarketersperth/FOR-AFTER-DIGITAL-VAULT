@@ -84,6 +84,8 @@ continues. Nothing already shared is taken back.
 Yearly messages end with the last year the customer chose. When the last message has been shared, the plan does not renew again. It
 stays active until the end of the period already paid for, and the account is then read-only.
 
+**Who we tell.** We don't send renewal notices to relatives, recipients or Trusted Contacts after a death is verified.
+
 **If a message can't be shared.** We try again for a limited time, and then a person on our team looks into it. A message that can't be shared does not keep
 the plan renewing.
 

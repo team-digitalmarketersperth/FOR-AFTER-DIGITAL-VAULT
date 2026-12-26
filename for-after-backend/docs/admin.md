@@ -449,7 +449,7 @@ and sections that could not be loaded. "Nothing in these counts needs attention 
 section loaded, every count is zero and PostgreSQL and Redis are healthy. Links use only filters the target pages read
 (`/admin/users?role=CUSTOMER&status=…`, `/admin/death-verifications?status=…`, `/admin/system/queues`).
 
-**Not measured (gaps):** worker liveness, scanner health, held releases (no "held" state exists), uncertain delivery
+**Not measured (gaps):** worker liveness, scanner health, a count of held releases (the Releases list and detail show the reason, §16), uncertain delivery
 outcomes (no tracking), upload/scan states (`MediaAssetStatus` has no scan state: `PENDING_UPLOAD` means not yet uploaded
 and `FAILED` mixes malware and verification failures across five tables), registrations by date range on the Users page.
 
@@ -490,6 +490,9 @@ unscheduling returns a message to `DRAFT`, and `CANCELLED` is reserved and curre
 event label, anniversary date, recipient name or contact, evidence, payload, provider error text (`errorMessage` is never
 selected; dead letters show only their `errorCode` category) or URL. The account is its User id (link to the existing
 Users page, which keeps its own audited view). No text search exists.
+
+**Held releases (Task 24).** List and detail return `releaseBlockedReason`, null unless the message is still `SCHEDULED`: `PLAN_ENDED`, `RELEASE_FAILED` (also when one yearly
+occurrence failed for good) or `DEATH_REVIEW`. The page shows it in words. A `RELEASE_FAILED` message can be retried from Dead letters; the other two can't.
 
 **Current assessment** (computed per request at `evaluatedAt`, never persisted; the worker re-checks everything in its own
 transaction before releasing, so this is a snapshot, not permission):

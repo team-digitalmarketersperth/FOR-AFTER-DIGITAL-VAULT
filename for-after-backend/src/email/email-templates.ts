@@ -592,3 +592,18 @@ export function billingNotice(
     text: `For After\n\n${c.subject}\n\n${body.join('\n\n')}\n\n${c.cta ? `${c.cta}: ${url}\n\n` : ''}${FOOTER}\n`,
   };
 }
+
+/** Task 24: a billing notice for a customer whose death is verified. Staff only; nobody else has been told. */
+export function deceasedBillingNotice(accountId: string, subject: string, date: Date) {
+  const text = `For After operations alert
+
+A billing notice came due for an account with a verified death. It was not sent to the customer's address, a relative, a recipient or a Trusted Contact.
+
+Account: ${accountId}
+Notice: ${subject}
+Date it is about: ${utcDate(date)}
+
+The plan can still renew and charge the saved payment method while scheduled messages are left. Check the account in Admin > Billing. Tell only a person whose legal authority for this customer has been verified.
+`;
+  return { subject: 'Billing notice for an account with a verified death', text, html: `<pre>${text.replace(/[<>&]/g, '')}</pre>` };
+}

@@ -182,7 +182,8 @@ release both together.
   (`confirmedAt`, `endsAt`, audit `AFTER_DEATH_CANCELLATION_CONFIRMED`).
 - **A release is left** (`releasesLeft`) while the owner has a live `SCHEDULED` message that is not held, has a live Recipient, and is one-time (`NOW`,
   `FIXED_DATE`, `CUSTOM_EVENT`) or yearly **with a `lastYear`** and a pending, not failed, occurrence. Older yearly messages without a last year and
-  after-death timings never count, and none does once an unpaid renewal's 7-day grace is over (`graceEndsAt`). Released = committed in PostgreSQL; email delivery never decides.
+  after-death timings never count, and none does once an unpaid renewal's 7-day grace is over (`graceEndsAt`). A release more than 3 days overdue (`RELEASE_OVERDUE_MS`) stops counting too, whatever the
+  reason, so a stuck release nobody recorded cannot renew the plan for ever. Released = committed in PostgreSQL; email delivery never decides.
 - While one is left the request stays open and is looked at hourly. Each release, and the end of a yearly message, asks for a look at once (same transaction).
 - An earlier cancellation date is kept. The call carries no idempotency key: repeating it changes nothing, and a replayed
   Stripe answer could hide that the cancellation was undone since.
@@ -197,6 +198,24 @@ release both together.
 overruled. Recorded as `collectionPausedAt`, audit `AFTER_DEATH_COLLECTION_PAUSED`, one operator email and a note in Admin → Billing. While paused, cover is what paid
 invoices cover plus the 7-day grace (`coverageFromInvoices`), so unpaid periods never count as paid. An invoice that fails after the request is confirmed
 is not paused: by then the subscription no longer renews.
+
+**Three different things, never mixed:**
+
+| | Ordinary failed renewal | Collection paused after a verified death | Plan already cancelled |
+|---|---|---|---|
+| Starts | Stripe reports the renewal unpaid | A verified death with an open invoice | The customer, or staff for a verified representative, before or after |
+| Stripe goes on charging | Yes, its own retries | No, until a reviewer resumes it | No further renewal |
+| Is the period paid? | No | **No. Paused is not paid** | Yes, to its end |
+| Messages still sent | 7 days after the last paid period, then no | The same 7 days, never longer because of the pause | To the end of the paid period, no extra days |
+| Ends with | Payment, or read-only | A reviewer collects, corrects or writes it off. Nothing is waived by itself | Read-only |
+
+**Notices after a verified death.** No billing email goes to the customer, a relative, a Recipient or a Trusted Contact. A renewal reminder, failed payment
+or price-increase notice that falls due goes to `OPS_ALERT_EMAIL` instead (`deceasedBillingNotice`, account id only), so a person knows about a charge before it happens. Without
+that setting the notice is `suppressed` (`no_staff_address`) and an error is logged.
+
+**Accounts verified under the old rule.** The migration `20261226110000` holds their unreleased messages as `DEATH_REVIEW`: those people were told a verified death stops everything,
+so nothing may start going out by itself. A held message is never released, retried or counted; Admin → Releases shows why. Releasing one needs an owner decision
+and a separate, reviewed change.
 
 **Known limits:** a renewal charged before the verification is kept, so an annual plan can run up to a further year; Stripe refuses
 the change on a subscription controlled by a subscription schedule (this app creates none), which ends in the alert above.
@@ -1067,12 +1086,13 @@ The amount is not stored, so the email does not show it.
 | `unsettled` | An active renewal, a first payment or a price Stripe has not settled | Blocked, nothing recorded, asked again |
 | `ended` | Otherwise, including an ended trial and no plan at all | One-time: held as `PLAN_ENDED`; only a new time clears it, never a new purchase. Yearly: this year skipped, next planned |
 
-**Open:** an ended free trial still sends its messages (ledger Q7). §7 (verified death) is unchanged and conflicts with the owner's newer
-A14 direction, which has no completion rule yet (Q2–Q4).
-
 **Price increase** (`PRICE_INCREASE`, off unless `BILLING_PRICE_INCREASE=<price id>,<current cents>,<new cents>,<YYYY-MM-DD>`; a malformed value stops the API and
 worker from starting). One email to each account renewing at that Stripe price (`BillingAccount.stripePriceId`, filled at the next sync), only while 30 days or more remain. It
-**never changes a price**: whoever moves subscriptions must first check for a `SENT` notice and leave out everyone without one.
+**never changes a price**. To move prices later:
+1. Set the variable at least 32 days before the date, then wait until the notices have gone out.
+2. On or after the date, run [`price-increase-check.sql`](price-increase-check.sql) (one `SELECT`) with the same price id and date.
+3. Move only the subscriptions marked "may move". `DO NOT MOVE` means no notice was sent, it was sent less than 30 days before, or the death is verified and the customer was not told.
+4. The new price applies from the next renewal: no proration. A new buyer simply sees the new price at Checkout.
 
 **Retention** (`RETENTION_30_DAYS`, `RETENTION_7_DAYS`, off unless `RETENTION_NOTICES_ENABLED=true`). 30 and 7 days before day 90 after paid coverage ended; `periodEnd` is the
 proposed removal date. Sent at most a day late, never after a new purchase, never for a trial only. **No code removes content**, so keep it off until removal is validated and approved.

@@ -1,6 +1,7 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import type { Job } from 'bullmq';
+import { readFileSync } from 'node:fs';
 import { FakeEmailProvider } from './fake-email.js';
 import { BillingNoticeQueue, billingNoticeJobId, type BillingNoticeJobData } from '../src/billing-notices/billing-notice-queue.service.js';
 import { BillingNoticeProcessor } from '../src/billing-notices/billing-notice.processor.js';
@@ -24,9 +25,11 @@ describe('Billing notices (e2e)', () => {
   const run = Date.now();
   const DAY = 86_400_000;
   const APP = 'http://app.test';
+  const STAFF = `staff.${run}@example.test`;
   let n = 0;
 
   beforeAll(async () => {
+    vi.stubEnv('OPS_ALERT_EMAIL', STAFF);
     mod = await Test.createTestingModule({
       imports: [ConfigModule.forRoot({ isGlobal: true }), PrismaModule],
       providers: [
@@ -43,6 +46,7 @@ describe('Billing notices (e2e)', () => {
   });
 
   afterAll(async () => {
+    vi.unstubAllEnvs();
     await prisma.user.deleteMany({ where: { email: { contains: `.${run}@example.test` } } });
     await queue.queue.obliterate({ force: true }).catch(() => undefined);
     await queue.onModuleDestroy();
@@ -258,6 +262,21 @@ describe('Billing notices (e2e)', () => {
     expect(await notices(c.accountId)).toHaveLength(3);
   });
 
+  it('Task 24: after a verified death the renewal reminder goes to staff once, never to the customer’s address', async () => {
+    const now = new Date();
+    const c = await customer(new Date(now.getTime() + 2 * DAY), 'active', null);
+    await prisma.user.update({ where: { id: c.userId }, data: { status: 'PASSED' } });
+    await queue.planRenewals(now);
+    const row = await notice(c.accountId, 'RENEWAL_REMINDER_3_DAYS');
+    expect(await worker.process(job(row.id), now)).toBe('sent');
+    expect(await worker.process(job(row.id), now)).toBe('already_sent');
+    expect(inbox.to(c.email)).toHaveLength(0);
+    const mail = inbox.to(STAFF, 'ops-alert').filter((m) => m.text.includes(c.userId));
+    expect(mail).toHaveLength(1);
+    expect(mail[0].text).toMatch(/verified death[\s\S]*renews on/);
+    expect(mail[0].text + mail[0].html).not.toContain(c.email);
+  });
+
   it('Task 24: a cancelled renewal is never reminded; undoing the cancellation brings the reminder back', async () => {
     const c = await customer(new Date(Date.now() + 2 * DAY), 'active', null);
     const cancel = (on: boolean) => prisma.billingAccount.update({ where: { id: c.accountId }, data: { cancelAtPeriodEnd: on } });
@@ -275,7 +294,8 @@ describe('Billing notices (e2e)', () => {
 
   it('price increase (Task 24): only those renewing at the old price, once, with both amounts; no email when it is under 30 days', async () => {
     const now = new Date();
-    const from = new Date(now.getTime() + 40 * DAY);
+    const from = new Date(Math.floor(now.getTime() / DAY) * DAY + 40 * DAY); // midnight UTC, as parsePriceIncrease gives
+    const sql = readFileSync('docs/price-increase-check.sql', 'utf8').replace('2000-01-01', from.toISOString().slice(0, 10));
     const old = `price_old${run}`;
     const [a, cancelled, other] = [await customer(new Date(now.getTime() + 9 * DAY), 'active', null), await customer(new Date(now.getTime() + 9 * DAY), 'active', null), await customer(new Date(now.getTime() + 9 * DAY), 'active', null)];
     const set = (id: string, data: object) => prisma.billingAccount.update({ where: { id }, data });
@@ -292,6 +312,15 @@ describe('Billing notices (e2e)', () => {
       const [mail] = inbox.to(a.email, 'billing-notice');
       expect(mail.text).toContain('from A$5.99 a month to A$6.59 a month');
       expect(inbox.to(cancelled.email, 'billing-notice')).toHaveLength(0);
+      // The check run before anyone is moved: only a customer told at least 30 days ahead.
+      const verdict = async () =>
+        (await prisma.$queryRawUnsafe<{ verdict: string }[]>(sql.replace('price_REPLACE', old).trim().replace(/;$/, ''))).map((r) => r.verdict).sort();
+      expect(await verdict()).toEqual(['DO NOT MOVE: no notice sent', expect.stringMatching(/^may move/)]);
+      await prisma.billingNotice.update({ where: { id: row.id }, data: { sentAt: new Date(from.getTime() - 29 * DAY) } });
+      expect(await verdict()).toContain('DO NOT MOVE: less than 30 days');
+      await prisma.user.update({ where: { id: a.userId }, data: { status: 'PASSED' } });
+      expect(await verdict()).toContain('DO NOT MOVE: verified death, the customer was not told');
+      await prisma.user.update({ where: { id: a.userId }, data: { status: 'ACTIVE' } });
       // A notice that could not be sent in time is dropped, not sent late.
       await prisma.billingNotice.update({ where: { id: row.id }, data: { status: 'PENDING', claimedAt: null } });
       expect(await worker.process(job(row.id), new Date(now.getTime() + 11 * DAY))).toBe('suppressed');

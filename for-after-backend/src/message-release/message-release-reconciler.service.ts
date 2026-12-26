@@ -100,7 +100,7 @@ export class MessageReleaseReconciler
           releasedAt: null,
           failedAt: null, // held for review
           dueAt: { lte: horizon },
-          message: live,
+          message: { ...live, schedule: { releaseBlockedAt: null } },
         },
         select: { id: true, messageId: true, dueAt: true },
         orderBy: { dueAt: 'asc' },

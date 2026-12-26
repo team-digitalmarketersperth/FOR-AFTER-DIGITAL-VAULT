@@ -153,6 +153,8 @@ export const RELEASE_BLOCKED_NO_RECIPIENTS = 'NO_LIVE_RECIPIENTS';
 export const RELEASE_BLOCKED_PLAN_ENDED = 'PLAN_ENDED';
 /** Task 24: every retry failed for RELEASE_FAILED_AFTER_MS. Held for review; an admin's dead-letter retry can still release it. */
 export const RELEASE_BLOCKED_FAILED = 'RELEASE_FAILED';
+/** Task 24: the death was verified under the earlier rule, which stopped it for good (set by the migration only). Never released by the app. */
+export const RELEASE_BLOCKED_DEATH_REVIEW = 'DEATH_REVIEW';
 export const RELEASE_FAILED_AFTER_MS = 24 * 60 * 60 * 1000;
 
 /** After a verified death the subscription ends once nothing is left to release: look at it now, before it can renew. */
@@ -260,6 +262,7 @@ export class MessageReleaseService {
         // UTC instants on both sides; no clock tolerance: an early job is re-delayed.
         if (dueAt > now) return { result: 'not_due', dueAt };
         if (message.release) return { result: 'already_released' };
+        if (schedule.releaseBlockedReason === RELEASE_BLOCKED_DEATH_REVIEW) return { result: 'blocked', reason: 'held for review after a verified death' };
         const coverage = this.coverage(message.owner, now);
         if (coverage === 'unsettled') return { result: 'blocked', reason: 'subscription not settled' };
         // Once held for this it stays held, also after a new purchase: only a schedule change clears it.
@@ -387,6 +390,7 @@ export class MessageReleaseService {
                 annualMonth: true,
                 annualDay: true,
                 lastYear: true,
+                releaseBlockedReason: true,
               },
             },
             owner: { select: accessInputsSelect },
@@ -419,6 +423,7 @@ export class MessageReleaseService {
           verifiedDeathAt = a.deathVerificationCase.verifiedDeathAt;
         }
         if (occ.dueAt > now) return { result: 'not_due', dueAt: occ.dueAt };
+        if (schedule.releaseBlockedReason === RELEASE_BLOCKED_DEATH_REVIEW) return { result: 'blocked', reason: 'held for review after a verified death' };
 
         const assigned = await tx.messageRecipient.findFirst({
           where: {

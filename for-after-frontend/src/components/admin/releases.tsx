@@ -131,7 +131,7 @@ export function ReleaseList({ filters }: { filters: ReleaseUrlFilters }) {
                     cell: (r) => (
                       <span className="grid gap-1">
                         <AssessmentBadge a={r.assessment} />
-                        {r.assessment === 'past_due' && <span className="text-xs text-foreground-muted">Reason not recorded</span>}
+                        {(r.releaseBlockedReason || r.assessment === 'past_due') && <span className="text-xs text-foreground-muted">{heldReason(r.releaseBlockedReason)}</span>}
                         {r.deathCaseStatus && (
                           <span className="text-xs text-foreground-muted">
                             Case: <CaseStatusBadge status={r.deathCaseStatus} />
@@ -288,6 +288,14 @@ function ReleaseFilterForm({
 
 // ─── Detail ─────────────────────────────────────────────────────────────────
 
+const HELD: Record<string, string> = {
+  PLAN_ENDED: 'Held: the plan had ended when it was due. Only the customer can choose a new time.',
+  RELEASE_FAILED: 'Held for review: it kept failing for a day. Fix the cause, then retry its job under System, Queues.',
+  NO_LIVE_RECIPIENTS: 'Held: there is nobody left to receive it.',
+  DEATH_REVIEW: 'Held for review: the death was verified under the earlier rule, which stopped this message.',
+};
+const heldReason = (reason: string | null) => (reason && HELD[reason]) || 'Reason not recorded';
+
 const NOT_FOUND = { title: 'We couldn’t find this release', backHref: BASE, backLabel: 'Back to releases' };
 
 /** Stored facts only; links go to existing admin pages (each keeps its own access rules and audit). */
@@ -304,8 +312,8 @@ export function ReleaseDetail({ reference }: { reference: string }) {
                 <div className="grid gap-2">
                   <AssessmentBadge a={d.assessment} />
                   <p className="text-[15px] text-foreground-secondary">{ASSESSMENT[d.assessment].description}</p>
-                  {d.assessment === 'past_due' && (
-                    <p className="text-sm font-medium text-foreground">Reason not recorded</p>
+                  {(d.releaseBlockedReason || d.assessment === 'past_due') && (
+                    <p className="text-sm font-medium text-foreground">{heldReason(d.releaseBlockedReason)}</p>
                   )}
                   <p className="text-sm text-foreground-muted">
                     Assessed {formatTimestamp(d.evaluatedAt)} ({timeZoneLabel(new Date(d.evaluatedAt))}) from stored

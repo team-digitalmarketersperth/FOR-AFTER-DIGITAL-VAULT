@@ -1586,8 +1586,12 @@ trial had no link parameter. **Fix:** only `GuestGate` decides the destination; 
 - [x] Built, not deployed: renewal reminders 3 days and 1 day before; no sending after paid coverage ends
 - [x] Built, not deployed: messages go on after a verified death and renewal ends after the last one; yearly messages need a last year; failed releases
       held after a day; sending stops after a trial; unpaid invoices paused after a death; price-increase and retention emails (both off); new checkout notice
+- [x] Built, not deployed: renewal notices after a verified death go to staff; messages stopped under the old rule stay held; a stuck release stops counting after 3 days;
+      staff see why a release is held; read-only check before any price increase
+- [x] Browser evidence on isolated services (2026-12-26, Chromium): scheduling, checkout notice, attention list, delivery timeline, and verifying a death with one message
+      shared and one held
 - [ ] Four owner answers, listed in the internal decision ledger (kept outside this public repository)
-- [ ] Release, website and policy publication, browser evidence
+- [ ] Release, website and policy publication
 
 Task 22 (live payment and portal test) stays separate and open.
 

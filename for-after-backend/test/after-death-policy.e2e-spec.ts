@@ -1,6 +1,7 @@
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import Stripe from 'stripe';
 import { AfterDeathCancellationService } from '../src/billing/after-death-cancellation.service.js';
 import { AFTER_DEATH_POLICY_VERSION } from '../src/billing/billing-access.js';
@@ -257,6 +258,33 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
       await cancellations.run(new Date(t + 2 * HOUR));
       expect(renews(p)).toBe(false);
       expect(await releases().release(m.id)).toMatchObject({ result: 'released' });
+    });
+
+    it('a message stuck for days for a reason nobody recorded stops counting, so it can’t renew the plan for ever', async () => {
+      const p = await subscriber();
+      await overdue(p);
+      await verify(p);
+      const { cancellations } = services();
+      await cancellations.run(new Date(Date.now() + 2 * DAY));
+      expect(renews(p)).toBe(true);
+      await cancellations.run(new Date(Date.now() + 3 * DAY + HOUR));
+      expect(renews(p)).toBe(false);
+    });
+
+    it('a death verified before this release: the migration holds its messages, and nothing releases or renews for them', async () => {
+      const [old, living] = [await subscriber(), await subscriber()];
+      const yearly = { triggerType: 'ANNIVERSARY' as const, timezone: 'Australia/Perth', localTime: '09:00', annualMonth: 6, annualDay: 15, lastYear: new Date().getUTCFullYear() + 5 };
+      const [once, every, other] = [await overdue(old), await message(old, yearly), await overdue(living)];
+      const occ = await prisma.messageRecipientRelease.create({ data: { messageId: every.id, recipientId: old.recipientId, occurrenceYear: 2026, dueAt: later(-1) } });
+      await verify(old);
+      const sql = readFileSync('prisma/migrations/20261226110000_after_death_lifecycle/migration.sql', 'utf8');
+      await prisma.$executeRawUnsafe(`${sql.slice(sql.indexOf('UPDATE "MessageSchedule"')).trim().replace(/;$/, '')} AND u.id = '${old.id}'::uuid`);
+      expect(await releases().release(once.id)).toMatchObject({ result: 'blocked' });
+      expect(await releases().releaseOccurrence(occ.id)).toMatchObject({ result: 'blocked' });
+      expect(await releases().release(other.id)).not.toMatchObject({ reason: 'held for review after a verified death' });
+      expect((await prisma.messageSchedule.findUniqueOrThrow({ where: { messageId: once.id } })).releaseBlockedReason).toBe('DEATH_REVIEW');
+      await services().cancellations.run();
+      expect(renews(old)).toBe(false);
     });
 
     it('Stripe refusing the pause never stops the renewal from being ended; it stays open and is tried again', async () => {

@@ -38,7 +38,7 @@ test('four real items; scheduling and an accepted invitation make theirs disappe
     const sarah = await send('post', '/recipients', { firstName: 'Sarah', birthday: '1990-05-05' });
     const birthday = await send('post', '/messages', { title: 'Happy birthday', textContent: 'Fictional.', recipientIds: [sarah.id] });
     await send('post', `/messages/${birthday.id}/schedule`, { triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00', lastYear: 2040 });
-    await send('patch', `/recipients/${sarah.id}`, { birthday: null });
+    await send('patch', `/recipients/${sarah.id}`, { birthday: null, baseRevision: sarah.revision });
     // Two messages without timing.
     const drafts = [];
     for (const title of ['For Sarah', 'Another note'])
