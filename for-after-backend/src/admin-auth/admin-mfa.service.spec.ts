@@ -488,17 +488,17 @@ describe('Admin MFA DTOs', () => {
   });
 });
 
-describe('SessionAuthGuard admin idle timeout', () => {
+describe('SessionAuthGuard session age and admin idle timeout', () => {
   const guardFor = (role: string) =>
     new SessionAuthGuard(
       {
         findById: async () => ({ id: 'u1', role, status: 'ACTIVE' }),
       } as unknown as UsersService,
-      new ConfigService({ ADMIN_SESSION_IDLE_TIMEOUT_SECONDS: '1800' }),
+      new ConfigService({ ADMIN_SESSION_IDLE_TIMEOUT_SECONDS: '1800', SESSION_TTL_SECONDS: '604800' }),
     );
   const run = async (role: string, session: Row) => {
     const destroy = vi.fn((cb: () => void) => cb());
-    const req = { session: { userId: 'u1', ...session, destroy } } as Row;
+    const req = { session: { userId: 'u1', authenticatedAt: Date.now() - 60_000, ...session, destroy } } as Row;
     const ctx = { switchToHttp: () => ({ getRequest: () => req }) };
     const result = await guardFor(role)
       .canActivate(ctx as never)
@@ -536,5 +536,17 @@ describe('SessionAuthGuard admin idle timeout', () => {
     const { result, destroy } = await run('CUSTOMER', {});
     expect(result).toBe(true);
     expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it('a session ends SESSION_TTL_SECONDS after sign-in, however busy it is (Task 25)', async () => {
+    const now = Date.now();
+    const admin = { adminMfaVerifiedAt: now, lastActivityAt: now };
+    for (const role of ['CUSTOMER', 'ADMIN']) {
+      const inside = await run(role, { ...admin, authenticatedAt: now - 604_790_000 });
+      expect([role, inside.result]).toEqual([role, true]);
+      const over = await run(role, { ...admin, authenticatedAt: now - 604_801_000 });
+      expect(over.result).toBeInstanceOf(UnauthorizedException);
+      expect(over.destroy).toHaveBeenCalled();
+    }
   });
 });
