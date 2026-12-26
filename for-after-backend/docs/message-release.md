@@ -210,7 +210,7 @@ Always from PostgreSQL, inside one transaction:
 6. A `MessageRelease` already exists → **already released**.
 7. The owner's paid coverage ended (Task 24, [billing.md §10](billing.md#10-renewal-reminders-and-sending-after-a-plan-ends-task-24)) → **business block**, held as
    `PLAN_ENDED`; a yearly occurrence is skipped and the next year planned. Not settled by Stripe yet → blocked, nothing recorded, asked again.
-   `DEATH_REVIEW` (accounts verified before Task 24, [billing.md §7](billing.md#7-after-a-verified-death)) is never released.
+   `DEATH_REVIEW` (accounts verified before Task 24, [billing.md §7](billing.md#7-after-a-verified-death)) and `STOP_APPROVED` (a verified representative's approved request) are never released.
 8. No live assigned recipient → **business block**: not released, stays `SCHEDULED`.
 9. Otherwise create `MessageRelease { triggerType, scheduledFor: dueAt, releasedAt: now }`, the access grants, and set
    `status = RELEASED`, in the same transaction.

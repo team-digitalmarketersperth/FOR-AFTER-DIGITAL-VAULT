@@ -28,6 +28,12 @@ export const BILLING_NOTICE_BATCH = 200;
 // Recovery is looked for this long after a failure notice was sent (Stripe retries end well within it).
 const RECOVERY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
+/** Task 24: the renewal waits for a staff decision (AfterDeathCancellationService closes the request otherwise). */
+const ON_HOLD = { confirmedAt: null, renewalCancelledAt: null, NOT: { heldSubscriptionIds: { isEmpty: true } } } satisfies Prisma.AfterDeathCancellationWhereInput;
+export const onHoldSelect = { confirmedAt: true, renewalCancelledAt: true, heldSubscriptionIds: true } satisfies Prisma.AfterDeathCancellationSelect;
+export const onHold = (r: Prisma.AfterDeathCancellationGetPayload<{ select: typeof onHoldSelect }> | null) =>
+  !!r && !r.confirmedAt && !r.renewalCancelledAt && r.heldSubscriptionIds.length > 0;
+
 /**
  * Step 3 billing emails, producer side. PostgreSQL (BillingNotice) is the source of truth and the outbox: rows are
  * planned from each account's stored billing state (BillingService.sync keeps it equal to Stripe's, webhooks and the
@@ -155,7 +161,7 @@ export class BillingNoticeQueue implements OnModuleDestroy {
     return this.planAccounts(
       {
         subscriptionStatus: 'active',
-        cancelAtPeriodEnd: false,
+        OR: [{ cancelAtPeriodEnd: false }, { user: { afterDeathCancellation: ON_HOLD } }],
         currentPeriodEnd: { gt: now, lte: new Date(now.getTime() + RENEWAL_REMINDERS[0].before) },
       },
       (a) => planRenewal(a, now),
@@ -197,9 +203,9 @@ export class BillingNoticeQueue implements OnModuleDestroy {
         },
         orderBy: { id: 'asc' },
         take: BILLING_NOTICE_BATCH,
-        select: { id: true, subscriptionStatus: true, cancelAtPeriodEnd: true, currentPeriodEnd: true, graceEndsAt: true, stripePriceId: true },
+        select: { id: true, subscriptionStatus: true, cancelAtPeriodEnd: true, currentPeriodEnd: true, graceEndsAt: true, stripePriceId: true, user: { select: { afterDeathCancellation: { select: onHoldSelect } } } },
       });
-      const data = accounts.flatMap((a) => plan(a).map((r) => ({ ...r, billingAccountId: a.id })));
+      const data = accounts.flatMap((a) => plan({ ...a, onHold: onHold(a.user.afterDeathCancellation) }).map((r) => ({ ...r, billingAccountId: a.id })));
       if (data.length) created += (await this.prisma.billingNotice.createMany({ data, skipDuplicates: true })).count;
       if (accounts.length < BILLING_NOTICE_BATCH) return created;
       after = accounts[accounts.length - 1].id;

@@ -288,6 +288,16 @@ displayName, createdAt, canDelete, deleteRestriction }`: no URL, storage key, pr
 here: a file is deleted through its own feature's endpoint (message media only while the message is `DRAFT`). A full
 quota never blocks listing or deleting. See `docs/media-storage.md` §5a.
 Access response: `{ url, expiresAt }` (default 300 s); only for `READY` media (otherwise 409).
+
+### Download your content (Customer, Task 24)
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/users/me/content-export` | `{ export }`: the current prepared download, or `null` |
+| `POST` | `/users/me/content-export` | Prepares one: `{ export: { id, createdAt, expiresAt, downloading, parts: [{ number, files, sizeBytes, last }] } }` |
+| `GET` | `/users/me/content-export/:exportId/parts/:number` | The ZIP, streamed to the signed-in owner. No public link exists |
+
+Works without a plan, while the account is read-only. Recipients, Trusted Contacts and other customers can't reach it. It reads only: no delivery state changes. Limits and content:
+[media-storage.md](media-storage.md#download-your-content-task-24).
 Message state: upload, complete and delete need a **DRAFT** message (`SCHEDULED`/`RELEASED`/`CANCELLED` give 409; unschedule first). List and access-url work in any state.
 Uploads do not depend on the message's `contentType` (a TEXT draft may upload a photo before switching to MIXED); scheduling checks the final composition.
 A message or media item that is missing, deleted or someone else's gives 404. Storage outages give a generic 503; provider errors are never passed through.
@@ -409,6 +419,8 @@ After a case is `VERIFIED` the account is `PASSED`, so these routes (like every 
 | `GET` | `/admin/death-verifications[?status&page&limit]` | `{items, pagination}` (Step 16; was a bare array of the newest 200): cases with report count and account holder (id, email, name) |
 | `GET` | `/admin/death-verifications/:caseId` | Review detail: timeline, reports (snapshots, date, note), audit trail, activations. Writes `ADMIN_VIEWED_DEATH_CASE` |
 | `POST` | `/admin/death-verifications/:caseId/verify` | `{verifiedDeathAt (ISO 8601 + offset, not future), confirmVerification: true, decisionNote?}` → `VERIFIED`; only from `READY_FOR_REVIEW`, else `409` |
+| `GET` | `/admin/death-verifications/:caseId/after-death` | Verified cases only (Task 24): responsible admin, renewal status and date, amount (super admin only), dated messages by id, the record |
+| `POST` | `/admin/death-verifications/:caseId/after-death/entries` | Adds a record entry; rules in [billing.md §7](billing.md#7-after-a-verified-death). Approving a renewal is `SUPER_ADMIN` only |
 | `POST` | `/admin/death-verifications/:caseId/reject` | `{confirmRejection: true, decisionNote?}` → `REJECTED`; only from `READY_FOR_REVIEW`, else `409` |
 
 `ADMIN` / `SUPER_ADMIN` only (`SessionAuthGuard` + `AdminGuard`): Customers get `403`, Recipient/Trusted Contact sessions

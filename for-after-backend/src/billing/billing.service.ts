@@ -39,6 +39,7 @@ import {
   type BillingPolicy,
 } from './billing-access.js';
 import type { BillingAdminQueryDto } from './billing.dto.js';
+import { renewalStatus, renewalStatusSelect } from './after-death-case.js';
 import { StripeGateway } from './stripe-gateway.js';
 import { PriceCatalog, priceProblem, type SubscriptionPrice } from './stripe-prices.js';
 import { MAX_TRUSTED_CONTACTS } from '../trusted-contacts/trusted-contacts.service.js';
@@ -125,7 +126,7 @@ const billingSelect = {
       reconcileFailingSince: true,
     },
   },
-  afterDeathCancellation: { select: { requestedAt: true, failingSince: true, confirmedAt: true, endsAt: true, collectionPausedAt: true } },
+  afterDeathCancellation: { select: { requestedAt: true, failingSince: true, endsAt: true, collectionPausedAt: true, ...renewalStatusSelect } },
 } satisfies Prisma.UserSelect;
 type BillingRow = Prisma.UserGetPayload<{ select: typeof billingSelect }>;
 
@@ -1012,6 +1013,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         failingSince: r.afterDeathCancellation.failingSince?.toISOString() ?? null,
         endsAt: r.afterDeathCancellation.endsAt?.toISOString() ?? null,
         collectionPausedAt: r.afterDeathCancellation.collectionPausedAt?.toISOString() ?? null,
+        renewal: renewalStatus(r.afterDeathCancellation, r.billingAccount?.currentPeriodEnd ?? null),
       },
     };
   }

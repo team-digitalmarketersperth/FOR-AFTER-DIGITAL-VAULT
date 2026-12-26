@@ -492,7 +492,7 @@ selected; dead letters show only their `errorCode` category) or URL. The account
 Users page, which keeps its own audited view). No text search exists.
 
 **Held releases (Task 24).** List and detail return `releaseBlockedReason`, null unless the message is still `SCHEDULED`: `PLAN_ENDED`, `RELEASE_FAILED` (also when one yearly
-occurrence failed for good) or `DEATH_REVIEW`. The page shows it in words. A `RELEASE_FAILED` message can be retried from Dead letters; the other two can't.
+occurrence failed for good), `DEATH_REVIEW` or `STOP_APPROVED` (a verified representative's request). The page shows it in words. A `RELEASE_FAILED` message can be retried from Dead letters; the others can't.
 
 **Current assessment** (computed per request at `evaluatedAt`, never persisted; the worker re-checks everything in its own
 transaction before releasing, so this is a snapshot, not permission):

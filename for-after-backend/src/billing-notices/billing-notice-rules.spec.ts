@@ -99,6 +99,13 @@ describe('renewal reminders (Task 24): 3 days and 1 day before', () => {
   const active = (over: Partial<NoticeAccount> = {}): NoticeAccount => ({ subscriptionStatus: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: P, graceEndsAt: null, ...over });
   const kinds = (a: NoticeAccount, d: number) => planRenewal(a, at(d)).map((r) => r.kind);
 
+  it('after a verified death a renewal on hold is still announced (to staff), a plan the customer cancelled is not', () => {
+    const held = { ...active(), cancelAtPeriodEnd: true };
+    expect(planRenewal(held, at(-3))).toEqual([]);
+    expect(planRenewal({ ...held, onHold: true }, at(-3))).toEqual([{ kind: K.RENEWAL_REMINDER_3_DAYS, periodEnd: P, dueAt: at(-3) }]);
+    expect(planRenewal({ ...held, onHold: true, subscriptionStatus: 'past_due' }, at(-3))).toEqual([]);
+  });
+
   it('each is planned only in its own window; a scheduler that was down never sends both at once', () => {
     expect(kinds(active(), -3.01)).toEqual([]);
     expect(planRenewal(active(), at(-3))).toEqual([{ kind: K.RENEWAL_REMINDER_3_DAYS, periodEnd: P, dueAt: at(-3) }]);

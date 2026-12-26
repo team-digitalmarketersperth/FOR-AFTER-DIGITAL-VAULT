@@ -292,6 +292,7 @@ const HELD: Record<string, string> = {
   PLAN_ENDED: 'Held: the plan had ended when it was due. Only the customer can choose a new time.',
   RELEASE_FAILED: 'Held for review: it kept failing for a day. Fix the cause, then retry its job under System, Queues.',
   NO_LIVE_RECIPIENTS: 'Held: there is nobody left to receive it.',
+  STOP_APPROVED: 'Stopped: a person with verified legal authority asked for it. See the death verification case.',
   DEATH_REVIEW: 'Held for review: the death was verified under the earlier rule, which stopped this message.',
 };
 const heldReason = (reason: string | null) => (reason && HELD[reason]) || 'Reason not recorded';

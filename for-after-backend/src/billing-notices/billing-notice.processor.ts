@@ -12,7 +12,7 @@ import { withTimeout } from '../message-release/message-release-queue.service.js
 import { errorCode, PrismaService } from '../prisma/prisma.service.js';
 import { SEND_LEASE_MS } from '../release-notifications/release-notification.processor.js';
 import { eligibility } from './billing-notice-rules.js';
-import { type BillingNoticeJobData, BillingNoticeQueue } from './billing-notice-queue.service.js';
+import { type BillingNoticeJobData, BillingNoticeQueue, onHold, onHoldSelect } from './billing-notice-queue.service.js';
 
 export type BillingNoticeOutcome = 'sent' | 'already_sent' | 'suppressed' | 'stale';
 
@@ -95,7 +95,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
             currentPeriodEnd: true,
             graceEndsAt: true,
             stripePriceId: true,
-            user: { select: { id: true, email: true, firstName: true, status: true, deletedAt: true } },
+            user: { select: { id: true, email: true, firstName: true, status: true, deletedAt: true, afterDeathCancellation: { select: onHoldSelect } } },
           },
         },
       },
@@ -104,7 +104,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     if (row.status === BillingNoticeStatus.SENT) return 'already_sent';
     if (row.status === BillingNoticeStatus.SUPPRESSED) return 'suppressed';
     const user = row.billingAccount.user;
-    // Task 24: after a verified death the plan can still renew, so the notice is not dropped: staff get it, never the
+    // Task 24: after a verified death the renewal is on hold for a staff decision, so the notice is not dropped: staff get it, never the
     // customer's address, a relative or a Trusted Contact.
     const deceased = user.status === 'PASSED';
     const to = deceased ? this.staff : user.email;
@@ -125,7 +125,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     const sentAt = (k: BillingNoticeKind) => siblings.find((s) => s.kind === k)?.sentAt ?? null;
     const verdict = eligibility(
       row,
-      row.billingAccount,
+      { ...row.billingAccount, onHold: onHold(user.afterDeathCancellation) },
       { failureSentAt: sentAt(BillingNoticeKind.PAYMENT_FAILED), cancellationSentAt: sentAt(BillingNoticeKind.CANCELLED_NONPAYMENT) },
       now,
       this.queue.noticeSettings,

@@ -603,7 +603,7 @@ Account: ${accountId}
 Notice: ${subject}
 Date it is about: ${utcDate(date)}
 
-The plan can still renew and charge the saved payment method while scheduled messages are left. Check the account in Admin > Billing. Tell only a person whose legal authority for this customer has been verified.
+After a verified death a plan does not renew unless staff approve that renewal. Without an approval it ends on its paid date, and messages dated later are not sent. Open the case in Admin > Death verification and record a decision before the date. Share billing information only with a person whose legal authority for this customer has been verified. This email is not permission to charge the saved card.
 `;
   return { subject: 'Billing notice for an account with a verified death', text, html: `<pre>${text.replace(/[<>&]/g, '')}</pre>` };
 }

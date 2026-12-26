@@ -637,7 +637,7 @@ function LastYear({ form, error }: { form: Form; error?: string }) {
       label="Last year to share it"
       type="number"
       inputMode="numeric"
-      hint="After your verified death, your plan keeps renewing until your last message has been shared."
+      hint="After this year the message stops. It’s only shared while your plan is paid for."
       error={error}
       {...form.register("lastYear")}
     />

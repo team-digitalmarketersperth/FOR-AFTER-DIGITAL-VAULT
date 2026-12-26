@@ -229,6 +229,7 @@ enum AuditEventType {
   // After-death policy: Stripe confirmed no subscription will renew. References and dates only.
   AFTER_DEATH_CANCELLATION_CONFIRMED
   AFTER_DEATH_COLLECTION_PAUSED
+  AFTER_DEATH_CASE_UPDATED
 }
 
 // Admin actors (Step 16), the Customer acting on their own account (Step 22)
@@ -1709,8 +1710,60 @@ model AfterDeathCancellation {
   // Task 24: unpaid invoices whose collection was paused for review (each once, so a reviewer can resume it).
   collectionPausedAt DateTime?
   pausedInvoiceIds   String[]  @default([])
+  // The staff member responsible: whoever verified the death, until someone else takes it.
+  assignedToUserId    String?   @db.Uuid
+  // Subscriptions this app stopped from renewing. Only these may be allowed to renew again, never one cancelled before.
+  heldSubscriptionIds String[]  @default([])
+  // The one renewal (its period end) staff approved. The next renewal needs its own approval.
+  renewalApprovedFor  DateTime?
+  // A person with verified legal authority cancelled future renewals: no renewal can be approved any more.
+  renewalCancelledAt  DateTime?
+  // The plan's listed price at the last look at Stripe; null = not known for certain.
+  renewalAmountCents  Int?
+  renewalCurrency     String?
+  entries             AfterDeathCaseEntry[]
 
   @@index([confirmedAt, nextAttemptAt])
+}
+
+// Append-only record of what staff were asked and did after a verified death. A request to cancel the renewal, stop a
+// delivery or close the account is three different things and never implies another.
+model AfterDeathCaseEntry {
+  id             String                 @id @default(uuid()) @db.Uuid
+  cancellationId String                 @db.Uuid
+  cancellation   AfterDeathCancellation @relation(fields: [cancellationId], references: [id], onDelete: Cascade)
+  kind           AfterDeathEntryKind
+  decision       AfterDeathDecision? // requests only
+  authority      AfterDeathAuthority? // approved requests only
+  messageId      String?                @db.Uuid // STOP_DELIVERY only
+  effectiveAt    DateTime?
+  note           String // staff only, never logged
+  reviewerUserId String                 @db.Uuid
+  createdAt      DateTime               @default(now())
+
+  @@index([cancellationId, createdAt])
+}
+
+enum AfterDeathEntryKind {
+  RENEWAL
+  CANCEL_RENEWAL
+  STOP_DELIVERY
+  ACCOUNT_CLOSURE
+  COMMUNICATION
+  ESCALATION
+  ASSIGNMENT
+}
+
+enum AfterDeathDecision {
+  APPROVED
+  DECLINED
+  MORE_INFORMATION_NEEDED
+}
+
+enum AfterDeathAuthority {
+  EXECUTOR
+  ESTATE_ADMINISTRATOR
+  OTHER_LEGAL_AUTHORITY
 }
 
 // Webhook idempotency: one row per processed Stripe event id, written in the

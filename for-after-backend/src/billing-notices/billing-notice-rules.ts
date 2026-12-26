@@ -48,6 +48,8 @@ export type NoticeAccount = {
   graceEndsAt: Date | null;
   /** The Stripe price it is billed at now. */
   stripePriceId?: string | null;
+  /** Task 24: a renewal on hold after a verified death. Staff are reminded, so they can decide before it lapses. */
+  onHold?: boolean;
 };
 
 export type NoticeRow = { kind: BillingNoticeKind; periodEnd: Date; dueAt: Date; createdAt: Date };
@@ -80,6 +82,7 @@ export function planForGrace(a: NoticeAccount, now: Date): Omit<NoticeRow, 'crea
   return rows;
 }
 
+const remind = (a: NoticeAccount) => renews(a) || (!!a.onHold && a.subscriptionStatus === 'active' && !a.graceEndsAt);
 const renews = (a: NoticeAccount) => a.subscriptionStatus === 'active' && !a.cancelAtPeriodEnd && !a.graceEndsAt;
 
 /**
@@ -87,7 +90,7 @@ const renews = (a: NoticeAccount) => a.subscriptionStatus === 'active' && !a.can
  * suppressed row behind that would block it. A moved renewal date is a new periodEnd, so it gets its own reminders.
  */
 export function planRenewal(a: NoticeAccount, now: Date): Omit<NoticeRow, 'createdAt'>[] {
-  if (!renews(a) || !a.currentPeriodEnd) return [];
+  if (!remind(a) || !a.currentPeriodEnd) return [];
   const periodEnd = a.currentPeriodEnd;
   const left = periodEnd.getTime() - now.getTime();
   return RENEWAL_REMINDERS.filter((r) => left <= r.before && left > r.until).map((r) => ({
@@ -133,7 +136,7 @@ export function eligibility(row: NoticeRow, a: NoticeAccount, ctx: NoticeContext
   const reminder = RENEWAL_REMINDERS.find((r) => r.kind === row.kind);
   if (reminder) {
     if (!same(a.currentPeriodEnd, periodEnd)) return no('renewal_date_changed');
-    if (!renews(a)) return no(a.cancelAtPeriodEnd || a.subscriptionStatus === 'canceled' ? 'cancelled' : 'no_longer_applies');
+    if (!remind(a)) return no(a.cancelAtPeriodEnd || a.subscriptionStatus === 'canceled' ? 'cancelled' : 'no_longer_applies');
     return periodEnd.getTime() - now.getTime() > reminder.until ? { send: true } : no('too_late');
   }
   if (row.kind === BillingNoticeKind.PRICE_INCREASE) {

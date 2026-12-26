@@ -1584,13 +1584,14 @@ trial had no link parameter. **Fix:** only `GuestGate` decides the destination; 
 
 - [x] Audit of the artifact (A1–A18), code, public pages and official sources
 - [x] Built, not deployed: renewal reminders 3 days and 1 day before; no sending after paid coverage ends
-- [x] Built, not deployed: messages go on after a verified death and renewal ends after the last one; yearly messages need a last year; failed releases
+- [x] Built, not deployed: messages go on after a verified death while the plan is paid for; yearly messages need a last year; failed releases
       held after a day; sending stops after a trial; unpaid invoices paused after a death; price-increase and retention emails (both off); new checkout notice
 - [x] Built, not deployed: renewal notices after a verified death go to staff; messages stopped under the old rule stay held; a stuck release stops counting after 3 days;
       staff see why a release is held; read-only check before any price increase
-- [x] Browser evidence on isolated services (2026-12-26, Chromium): scheduling, checkout notice, attention list, delivery timeline, and verifying a death with one message
-      shared and one held
-- [ ] Four owner answers, listed in the internal decision ledger (kept outside this public repository)
+- [x] Browser evidence on isolated services (2026-12-26, Chromium): scheduling, attention list, delivery timeline, two-contact confirmation (`death-confirmations.spec.ts`),
+      verifying a death with one message shared, one held and one stopped by an approved request, and the owner's download. Checkout notice: browser run before its last wording change, unit test after it
+- [x] Built, not deployed: no renewal after a verified death without an approval for a person with proven legal authority; staff case record; "Download your content"
+- [ ] Facts still missing: GST registration, legal name and ABN, data locations of the other providers, legal review (kept in the internal decision ledger)
 - [ ] Release, website and policy publication
 
 Task 22 (live payment and portal test) stays separate and open.

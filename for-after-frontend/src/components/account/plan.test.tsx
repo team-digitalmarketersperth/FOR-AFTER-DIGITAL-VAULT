@@ -48,7 +48,7 @@ const storage = (usedBytes: number, limitBytes: number, allowanceApplies?: boole
   json(200, { usedBytes, reservedBytes: 0, limitBytes, percentage: Math.min(100, Math.round((usedBytes / limitBytes) * 100)), level: 'NORMAL', allowanceApplies });
 const aiMonth = (used: number, allowance: number) => json(200, { metered: true, kind: 'month', allowance, used, inProgress: 0, remaining: allowance - used, periodEndsAt: RESET, resetsAt: RESET });
 const routes = (b: BillingStatus, extra: Record<string, ReturnType<typeof json> | (() => Response)> = {}) =>
-  routeFetch({ 'GET /billing': json(200, b), 'GET /users/me/storage': storage(25_000_000, 2_000_000_000), 'GET /assistant/usage': aiMonth(0, 50), ...extra });
+  routeFetch({ 'GET /billing': json(200, b), 'GET /users/me/storage': storage(25_000_000, 2_000_000_000), 'GET /assistant/usage': aiMonth(0, 50), 'GET /users/me/content-export': json(200, { export: null }), ...extra });
 // Step 8: Settings → Plan has no sales cards or purchase controls; the tiers on sale are level-2 panels on the separate
 // purchase route (/settings/plan/choose), reached from the plan page's one "Choose a plan" link.
 const card = (name: string) => screen.getByRole('heading', { name, level: 2 }).closest('li')!;
@@ -266,7 +266,7 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     // The notice before every purchase, its key terms, and an unticked box: nothing can be bought until it is ticked.
     const notice2 = screen.getByRole('region', { name: 'Before you subscribe' });
     expect(notice2).toHaveTextContent(/renews automatically .* until you cancel\. We email you 3 days and 1 day before each renewal/);
-    expect(notice2).toHaveTextContent(/verifies your death, messages you have scheduled are still shared at the times you chose\..*After the last one, it ends at the close of the paid period/);
+    expect(notice2).toHaveTextContent(/verifies your death, nothing is sent because of that\..*Your plan stops renewing.*unless your verified executor or estate administrator, or another person with proven legal authority, approves a renewal/);
     const buy = within(complete).getByRole('button', { name: 'Continue to secure checkout' });
     const accept = within(notice2).getByRole('checkbox', { name: ACKNOWLEDGE });
     expect(accept).not.toBeChecked();

@@ -15,6 +15,7 @@ import {
   hasAllowance,
   NO_ALLOWANCE_TEXT,
 } from "@/components/account/storage-usage";
+import { ContentExportCard } from "@/components/account/content-export";
 import { Badge } from "@/components/admin/admin-ui";
 import { FormError } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
@@ -219,6 +220,7 @@ export function PlanPage({ checkout }: { checkout?: "success" | "cancelled" }) {
             )}
             <Current b={b} />
             <Usage b={b} />
+            <ContentExportCard />
           </div>
         )}
       </QueryView>

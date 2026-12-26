@@ -1,9 +1,9 @@
 # For After — customer policies
 
-<!-- INTERNAL HEADER, remove before publishing. Draft 1.2, 26 December 2026. Not published. Effective date = the publication date.
-True only once this branch is deployed: the reminders, stopped messages, and all of policies 4 and 5. -->
+<!-- INTERNAL HEADER, remove before publishing. Draft 1.3, 26 December 2026. Not published. Effective date = the publication date.
+True only once this branch is deployed: the reminders, stopped messages, the content download, and all of policies 4 and 5. -->
 
-Version 1.2 · Effective [publication date] · Contact: info@forafter.com.au
+Version 1.3 · Effective [publication date] · Contact: info@forafter.com.au
 
 ## 1. Subscription & Renewal
 
@@ -77,20 +77,27 @@ recording a death as verified.
 **Privacy.** Verification does not give the person who reported it, a relative or a Trusted Contact access to the account or its contents.
 Recipients see only what has been shared with them.
 
-**Scheduled messages.** After a death is verified, messages the customer scheduled are still shared at the times they chose, as long as the plan
-continues. Nothing already shared is taken back.
+**Scheduled messages.** Verifying a death does not send anything by itself, and a message can't be set to be sent because of a death. Messages with a
+date the customer chose are still shared at that time, while the plan is paid for. Nothing already shared is taken back.
 
-**Renewal.** The plan keeps renewing, and the saved payment method keeps being charged, only while a message with a set end is still to be shared.
-Yearly messages end with the last year the customer chose. When the last message has been shared, the plan does not renew again. It
-stays active until the end of the period already paid for, and the account is then read-only.
+**Renewal.** After a death is verified, the plan does not renew by itself and the saved payment method is not charged for a renewal, unless a person with
+proven legal authority approves that renewal. Each renewal needs its own approval. Without one, the plan ends with the period already paid for.
+**Messages dated after that are not shared.** They stay saved; ending the plan does not delete them.
 
-**Who we tell.** We don't send renewal notices to relatives, recipients or Trusted Contacts after a death is verified.
+**Who can act for the customer.** A verified executor or estate administrator, or another person with proven legal authority. We check who they are, their
+authority, and that it covers what they ask. This does not give them access to the account, its contents or its sign-in details.
 
-**If a message can't be shared.** We try again for a limited time, and then a person on our team looks into it. A message that can't be shared does not keep
-the plan renewing.
+**What they can ask for.** These are separate requests, and one does not mean the others:
+- to approve or cancel future renewals. After cancelling, messages due before the paid period ends are still shared;
+- to stop a particular message from being shared;
+- to close the account and delete personal information.
 
-**Cancelling.** If the customer had already cancelled, the plan ends as planned. A person with authority to act for the customer can ask us to
-stop renewal by emailing info@forafter.com.au. Messages due after the paid period ends are then not shared.
+We record each request, our decision and when it takes effect. Email info@forafter.com.au to start.
+
+**Who we tell.** We don't send renewal notices to relatives, recipients or Trusted Contacts by ourselves after a death is verified. We share billing information only
+with a person whose authority we have checked.
+
+**If a message can't be shared.** We try again for a limited time, and then a person on our team looks into it.
 
 ## 5. Unpaid Invoices After Verified Death
 
@@ -99,8 +106,7 @@ reviews it. This does not cancel the invoice by itself.
 
 **Relatives are not asked to pay.** We do not ask relatives, recipients or Trusted Contacts to pay a customer's subscription from their own money.
 
-**Scheduled messages.** If a renewal is not paid, messages can still be shared for 7 days after the period that was paid for. After that they are not shared, and the plan
-is set not to renew again.
+**Scheduled messages.** If a renewal is not paid, messages can still be shared for 7 days after the period that was paid for. After that they are not shared.
 
 **Wrong charges.** We correct or refund a charge that was taken in error, including one taken after the plan should have ended.
 
@@ -109,7 +115,12 @@ is set not to renew again.
 ## 6. Keeping and deleting your content, and getting help
 
 **While you have a plan or trial** we keep your content so we can provide the service. **After it ends** your content stays in your account,
-read-only. We do not delete it because you cancelled. We also don't promise to store it forever, so please keep your own copies of anything important.
+read-only, and you can still download it. We do not delete it because you cancelled. We also don't promise to store it forever, so please keep your own copies of anything important.
+
+**Download your content.** Sign in, open Your plan and choose Download your content. You get your writing as text and JSON, and your original photos, audio and
+videos, in one or more ZIP files, with a list of what is included and anything that could not be. It leaves out deleted items, earlier versions, billing and
+security information, and records of a death verification. Only you can download it, while your content is stored, also after your plan ends. Each prepared download is available
+for 24 hours, and downloading does not change or send any message.
 
 **Asking us to delete.** Email info@forafter.com.au from your account's email address to ask us to close your account and delete your
 personal information. We will confirm it's you first. Closing your account also stops your scheduled messages. We may need to keep some

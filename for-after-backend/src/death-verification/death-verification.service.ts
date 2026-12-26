@@ -798,9 +798,9 @@ export class DeathVerificationService {
         where: { id: ownerUserId },
         data: { status: UserStatus.PASSED, passedAt: verifiedDeathAt },
       });
-      // The request to end the subscription after its last scheduled message commits with the decision and never waits for Stripe
+      // The request to stop the subscription from renewing commits with the decision and never waits for Stripe
       // (AfterDeathCancellationService). Written for every account: a Checkout may still be completing.
-      await tx.afterDeathCancellation.create({ data: { userId: ownerUserId } });
+      await tx.afterDeathCancellation.create({ data: { userId: ownerUserId, assignedToUserId: adminUserId } });
       await audit(tx, caseId, 'ADMIN_VERIFIED', {
         type: 'ADMIN',
         userId: adminUserId,
