@@ -76,21 +76,13 @@ describe('assessRelease (current assessment, evaluated at a stated time)', () =>
     ).toBe('recurring');
   });
 
-  it('a verified death stops whatever was not released: never past due or scheduled', () => {
-    const owner = { status: 'PASSED' };
-    for (const s of [schedule('FIXED_DATE', PAST), schedule('FIXED_DATE', FUTURE), schedule('BIRTHDAY'), schedule('ON_DEATH')]) {
-      expect(assess({ owner, schedule: s, pastDueOccurrences: 1 })).toBe('stopped_death_verified');
-    }
-    expect(assess({ owner, status: 'RELEASED', schedule: schedule('FIXED_DATE', PAST) })).toBe('released');
-  });
-
   it('a scheduled message without a schedule row is reported as such', () => {
     expect(assess({})).toBe('no_schedule');
   });
 
   it('pastDueWhere is the reconciler’s due rule at now, live SCHEDULED messages only', () => {
     const w = pastDueWhere(NOW);
-    expect(w).toMatchObject({ status: 'SCHEDULED', deletedAt: null, owner: { status: { not: 'PASSED' } } });
+    expect(w).toMatchObject({ status: 'SCHEDULED', deletedAt: null });
     expect(JSON.stringify(w)).toContain(NOW.toISOString());
     expect(JSON.stringify(w)).toContain('"VERIFIED"');
   });
@@ -134,6 +126,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   schedule: schedule('ON_DEATH'),
   release: null,
   deathActivation: null,
+  recipientReleases: [],
   _count: { recipientReleases: 0 },
   ...over,
 });

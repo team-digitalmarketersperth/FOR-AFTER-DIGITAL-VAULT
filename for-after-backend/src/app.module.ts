@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { createObserveModule } from '@nestjs/observe';
 import { AdminModule } from './admin/admin.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { ContentExportModule } from './content-export/content-export.module.js';
 import { DeathVerificationModule } from './death-verification/death-verification.module.js';
 import { HealthModule } from './health/health.module.js';
 import { MediaModule } from './media/media.module.js';
@@ -48,6 +49,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     MyStoryModule,
     MyWishesModule,
     SupportModule,
+    ContentExportModule,
     AnnouncementsModule,
     CommunicationsModule,
     BillingModule,

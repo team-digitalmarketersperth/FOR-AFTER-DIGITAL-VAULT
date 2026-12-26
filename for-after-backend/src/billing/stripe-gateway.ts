@@ -98,12 +98,39 @@ export class StripeGateway {
   }
 
   /**
-   * After-death policy: no renewal; the current period runs out. No proration, refund or immediate cancellation, and any
+   * After a verified death: no renewal and no renewal invoice; the current period runs out.
+   * No proration, refund or immediate cancellation, and any
    * open invoice is left as it is. Repeating it changes nothing, so no idempotency key: a replayed answer could hide that
    * the cancellation was undone since.
    */
   cancelAtPeriodEnd(id: string) {
     return this.client().subscriptions.update(id, { cancel_at_period_end: true });
+  }
+
+  /** Task 24: lets a subscription this app held renew again. Stripe refuses once the period is over. */
+  resumeRenewal(id: string) {
+    return this.client().subscriptions.update(id, { cancel_at_period_end: false });
+  }
+
+  /** Task 24: renewal invoices Stripe has made but not charged yet (it finalises them about an hour later). */
+  async draftRenewals(subscription: string) {
+    const { data } = await this.client().invoices.list({ subscription, status: 'draft', limit: 100 });
+    return data.filter((i) => i.auto_advance && i.billing_reason === 'subscription_cycle');
+  }
+
+  /** Task 24: the subscription's unpaid, finalised invoices. shortcut: first 100, far more than retries ever leave open. */
+  async openInvoices(subscription: string) {
+    return (await this.client().invoices.list({ subscription, status: 'open', limit: 100 })).data;
+  }
+
+  /** Stops Stripe's retries and reminders for this invoice. It stays open and owed: not voided, not written off. */
+  pauseInvoice(id: string) {
+    return this.client().invoices.update(id, { auto_advance: false });
+  }
+
+  /** Later renewals stay as uncollected drafts until someone resumes collection in Stripe. */
+  pauseCollection(id: string) {
+    return this.client().subscriptions.update(id, { pause_collection: { behavior: 'keep_as_draft' } });
   }
 
   /** S2-002: the subscription's paid invoices, newest first. shortcut: newest 10, ample to reach the last renewal. */

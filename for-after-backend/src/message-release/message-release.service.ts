@@ -1,12 +1,13 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   DeathVerificationCaseStatus,
   MessageStatus,
   Prisma,
   ReleaseTriggerType,
-  UserStatus,
 } from '../generated/prisma/client.js';
 import { emailKey } from '../auth/dto/register.dto.js';
+import { accessInputsSelect, billingAccessPolicy, type BillingPolicy, paidCoverage } from '../billing/billing-access.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { stripPhone } from '../recipients/dto/create-recipient.dto.js';
 import { isRecurring, nextOccurrence } from './recipient-occurrences.js';
@@ -34,20 +35,6 @@ export type ReleaseOutcome =
   // Valid schedule, but releasing now would break a rule: stays SCHEDULED.
   | { result: 'blocked'; reason: string };
 
-/**
- * After-death policy (docs/billing.md §7): once an admin has verified the owner's death, nothing further is released.
- * The boundary is the owner's User row: verification locks it FOR UPDATE and this locks it FOR SHARE until the release
- * commits, so whichever commits first wins. Taken after the Message lock, the order message edits use.
- */
-export const OWNER_DEATH_VERIFIED = 'owner death verified';
-const ownerDeathVerified = async (tx: Prisma.TransactionClient, messageId: string) => {
-  const [owner] = await tx.$queryRaw<{ status: string }[]>`
-    SELECT status FROM "User"
-    WHERE id = (SELECT "ownerUserId" FROM "Message" WHERE id = ${messageId}::uuid)
-    FOR SHARE`;
-  return owner?.status === UserStatus.PASSED;
-};
-
 const isUniqueViolation = (err: unknown) =>
   err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 
@@ -56,8 +43,8 @@ const isUniqueViolation = (err: unknown) =>
  * cannot run that way: FIXED_DATE / CUSTOM_EVENT → scheduledFor (Step 12,
  * Phase 16). NOW → the moment it was scheduled. ON_DEATH / AFTER_DEATH → the
  * activation dueAt, only if the activation matches the trigger and its case
- * is VERIFIED (Step 15); activations are no longer created and a verified
- * owner's messages are stopped before this is asked (docs/billing.md §7). Recurring triggers release per Recipient instead
+ * is VERIFIED (Step 15); activations are no longer created, so these
+ * are never released (docs/billing.md §7). Recurring triggers release per Recipient instead
  * (releaseOccurrence), never here.
  */
 export const releaseDueAt = (
@@ -162,10 +149,62 @@ export const createAccessGrants = async (
  * are thrown so the job is retried.
  */
 export const RELEASE_BLOCKED_NO_RECIPIENTS = 'NO_LIVE_RECIPIENTS';
+/** Task 24: it came due after the owner's paid coverage ended. Held until the owner chooses a new time, never sent late. */
+export const RELEASE_BLOCKED_PLAN_ENDED = 'PLAN_ENDED';
+/** Task 24: every retry failed for RELEASE_FAILED_AFTER_MS. Held for review; an admin's dead-letter retry can still release it. */
+export const RELEASE_BLOCKED_FAILED = 'RELEASE_FAILED';
+/** Task 24: the death was verified under the earlier rule, which stopped it for good (set by the migration only). Never released by the app. */
+export const RELEASE_BLOCKED_DEATH_REVIEW = 'DEATH_REVIEW';
+/** Task 24: a person with verified legal authority asked to stop this delivery. Never released by the app. */
+export const RELEASE_BLOCKED_STOP_APPROVED = 'STOP_APPROVED';
+const STAFF_HOLDS: Record<string, string> = {
+  [RELEASE_BLOCKED_DEATH_REVIEW]: 'held for review after a verified death',
+  [RELEASE_BLOCKED_STOP_APPROVED]: 'stopped by an approved request',
+};
+export const RELEASE_FAILED_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/** After a verified death an approved renewal lapses once nothing is left to release: look at it now, before it can renew. */
+const checkAfterDeath = (tx: Prisma.TransactionClient, messageId: string, now: Date) =>
+  tx.afterDeathCancellation.updateMany({
+    where: { confirmedAt: null, user: { messages: { some: { id: messageId } } } },
+    data: { nextAttemptAt: now },
+  });
 
 @Injectable()
 export class MessageReleaseService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly accessPolicy: BillingPolicy;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    config: ConfigService,
+  ) {
+    this.accessPolicy = billingAccessPolicy((key) => config.get<string>(key));
+  }
+
+  private coverage(owner: Prisma.UserGetPayload<{ select: typeof accessInputsSelect }>, now: Date) {
+    return paidCoverage({ userCreatedAt: owner.createdAt, trial: owner.trial, account: owner.billingAccount }, this.accessPolicy, now);
+  }
+
+  /**
+   * A job used up its retries. The reconciler keeps trying for a day, then the release is held for review: a permanent
+   * failure must not keep a verified customer's subscription renewing. True once held. A database outage records nothing.
+   */
+  async recordFailure(messageId: string, occurrenceId?: string, now = new Date()): Promise<boolean> {
+    const longAgo = { lte: new Date(now.getTime() - RELEASE_FAILED_AFTER_MS) };
+    if (occurrenceId) {
+      const pending = { id: occurrenceId, releasedAt: null, failedAt: null };
+      await this.prisma.messageRecipientRelease.updateMany({ where: { ...pending, failingSince: null }, data: { failingSince: now } });
+      return !!(await this.prisma.messageRecipientRelease.updateMany({ where: { ...pending, failingSince: longAgo }, data: { failedAt: now } })).count;
+    }
+    const pending = { messageId, releaseBlockedAt: null };
+    await this.prisma.messageSchedule.updateMany({ where: { ...pending, releaseFailingSince: null }, data: { releaseFailingSince: now } });
+    return !!(
+      await this.prisma.messageSchedule.updateMany({
+        where: { ...pending, releaseFailingSince: longAgo },
+        data: { releaseBlockedAt: now, releaseBlockedReason: RELEASE_BLOCKED_FAILED },
+      })
+    ).count;
+  }
 
   async release(messageId: string, now = new Date()): Promise<ReleaseOutcome> {
     try {
@@ -186,7 +225,6 @@ export class MessageReleaseService {
             reason: locked ? `status ${locked.status}` : 'message not found',
           };
         }
-        if (await ownerDeathVerified(tx, messageId)) return { result: 'stale', reason: OWNER_DEATH_VERIFIED };
 
         const message = await tx.message.findUniqueOrThrow({
           where: { id: messageId },
@@ -197,8 +235,10 @@ export class MessageReleaseService {
                 scheduledFor: true,
                 afterDeathDays: true,
                 createdAt: true,
+                releaseBlockedReason: true,
               },
             },
+            owner: { select: accessInputsSelect },
             // Step 15: death triggers run only from an activation whose case
             // is VERIFIED. A report or reported date is never enough.
             deathActivation: {
@@ -228,6 +268,18 @@ export class MessageReleaseService {
         // UTC instants on both sides; no clock tolerance: an early job is re-delayed.
         if (dueAt > now) return { result: 'not_due', dueAt };
         if (message.release) return { result: 'already_released' };
+        const staffHold = STAFF_HOLDS[schedule.releaseBlockedReason ?? ''];
+        if (staffHold) return { result: 'blocked', reason: staffHold };
+        const coverage = this.coverage(message.owner, now);
+        if (coverage === 'unsettled') return { result: 'blocked', reason: 'subscription not settled' };
+        // Once held for this it stays held, also after a new purchase: only a schedule change clears it.
+        if (coverage === 'ended' || schedule.releaseBlockedReason === RELEASE_BLOCKED_PLAN_ENDED) {
+          await tx.messageSchedule.updateMany({
+            where: { messageId, OR: [{ releaseBlockedAt: null }, { releaseBlockedReason: RELEASE_BLOCKED_FAILED }] },
+            data: { releaseBlockedAt: now, releaseBlockedReason: RELEASE_BLOCKED_PLAN_ENDED },
+          });
+          return { result: 'blocked', reason: 'paid coverage ended' };
+        }
         // Scheduling required a live recipient; if all were deleted since,
         // do not release to nobody.
         if (!message._count.recipients) {
@@ -272,6 +324,7 @@ export class MessageReleaseService {
           where: { id: messageId },
           data: { status: MessageStatus.RELEASED },
         });
+        await checkAfterDeath(tx, messageId, now);
         return {
           result: 'released',
           triggerType: schedule.triggerType,
@@ -292,8 +345,8 @@ export class MessageReleaseService {
    * of the Message creates its MessageRelease; the Recipient's first one
    * creates their grant (permanent, as for any release). Every occurrence
    * gets its own ReleaseNotification and creates next year's occurrence. The
-   * Message stays SCHEDULED: it keeps recurring. Other Recipients are never
-   * touched, so nobody gets access before their own due time.
+   * Message stays SCHEDULED until everyone's last year (lastYear) is over,
+   * then becomes RELEASED. Other Recipients are never touched, so nobody gets access before their own due time.
    */
   async releaseOccurrence(
     occurrenceId: string,
@@ -319,7 +372,6 @@ export class MessageReleaseService {
             reason: locked ? `status ${locked.status}` : 'message not found',
           };
         }
-        if (await ownerDeathVerified(tx, messageId)) return { result: 'stale', reason: OWNER_DEATH_VERIFIED };
         // Re-read under the lock: unschedule may have removed it, or another
         // worker released it.
         const occ = await tx.messageRecipientRelease.findUnique({
@@ -344,8 +396,11 @@ export class MessageReleaseService {
                 localTime: true,
                 annualMonth: true,
                 annualDay: true,
+                lastYear: true,
+                releaseBlockedReason: true,
               },
             },
+            owner: { select: accessInputsSelect },
             deathActivation: {
               select: {
                 triggerType: true,
@@ -375,6 +430,8 @@ export class MessageReleaseService {
           verifiedDeathAt = a.deathVerificationCase.verifiedDeathAt;
         }
         if (occ.dueAt > now) return { result: 'not_due', dueAt: occ.dueAt };
+        const staffHold = STAFF_HOLDS[schedule.releaseBlockedReason ?? ''];
+        if (staffHold) return { result: 'blocked', reason: staffHold };
 
         const assigned = await tx.messageRecipient.findFirst({
           where: {
@@ -384,12 +441,58 @@ export class MessageReleaseService {
           },
           select: { recipient: { select: { birthday: true } } },
         });
+        // Task 24: nothing is left to come. RELEASED once anyone received it; if every year was skipped, held with the reason.
+        const finishIfLast = async (released: boolean) => {
+          if (schedule.lastYear == null || (await tx.messageRecipientRelease.count({ where: { messageId, releasedAt: null } }))) return;
+          await checkAfterDeath(tx, messageId, now);
+          if (released) await tx.message.update({ where: { id: messageId }, data: { status: MessageStatus.RELEASED } });
+          else
+            await tx.messageSchedule.updateMany({
+              where: { messageId, releaseBlockedAt: null },
+              data: { releaseBlockedAt: now, releaseBlockedReason: RELEASE_BLOCKED_PLAN_ENDED },
+            });
+        };
         // Deleted Recipient: no access, no email, no further years.
         if (!assigned) {
           await tx.messageRecipientRelease.delete({
             where: { id: occurrenceId },
           });
+          if (message.release) await finishIfLast(true);
           return { result: 'stale', reason: 'recipient removed' };
+        }
+
+        // ponytail: uses the birthday at release time; a birthday edited while
+        // scheduled moves only the years after the pending one.
+        const next = nextOccurrence(
+          schedule,
+          assigned.recipient.birthday,
+          verifiedDeathAt,
+          now,
+          occ.occurrenceYear + 1,
+        );
+        const planNext = async () => {
+          if (!next) return;
+          await tx.messageRecipientRelease.createMany({
+            data: [
+              {
+                messageId,
+                recipientId: occ.recipientId,
+                occurrenceYear: next.year,
+                dueAt: next.dueAt,
+              },
+            ],
+            skipDuplicates: true,
+          });
+        };
+
+        // Task 24: a year that falls after paid coverage is skipped, like any missed year, never sent late.
+        const coverage = this.coverage(message.owner, now);
+        if (coverage === 'unsettled') return { result: 'blocked', reason: 'subscription not settled' };
+        if (coverage === 'ended') {
+          await tx.messageRecipientRelease.delete({ where: { id: occurrenceId } });
+          await planNext();
+          await finishIfLast(!!message.release);
+          return { result: 'blocked', reason: 'paid coverage ended, this year skipped' };
         }
 
         const release =
@@ -427,28 +530,8 @@ export class MessageReleaseService {
             data: { grantId: grant.id, occurrenceId },
           });
         }
-        // ponytail: uses the birthday at release time; a birthday edited while
-        // scheduled moves only the years after the pending one.
-        const next = nextOccurrence(
-          schedule,
-          assigned.recipient.birthday,
-          verifiedDeathAt,
-          now,
-          occ.occurrenceYear + 1,
-        );
-        if (next) {
-          await tx.messageRecipientRelease.createMany({
-            data: [
-              {
-                messageId,
-                recipientId: occ.recipientId,
-                occurrenceYear: next.year,
-                dueAt: next.dueAt,
-              },
-            ],
-            skipDuplicates: true,
-          });
-        }
+        await planNext();
+        await finishIfLast(true);
         return {
           result: 'occurrence_released',
           triggerType: schedule.triggerType,

@@ -387,6 +387,19 @@ delete) and gets `STORAGE_FULL` on new reservations.
   sorting/filters/paging, safe fields, owner isolation, crafted deletes, full quota still deletes, usage drops, repeat
   delete, provider failure), component tests, Playwright (`e2e/storage.vault.spec.ts`, small `STORAGE_LIMIT_BYTES`).
 
+## Download your content (Task 24)
+
+`src/content-export/`, page Your plan. The owner prepares a download, then takes it as one or more ZIP files.
+
+- **No copy is stored.** Each ZIP is streamed from the private bucket through the API to the signed-in owner. Redis keeps only file ids per part, for 24 hours, so there is no temporary file and no public link.
+- **Who:** the owner's session, on creation, status and download. It works without a plan. It does not work once a death is verified, because the account is then closed.
+- **What:** `your-content.txt` and `.json`, the original files, and `READ-ME-FIRST.txt` with what is included, what is not, and every file that failed.
+- **Left out:** deleted items, unsaved changes, earlier versions, support requests, activity, billing, passwords, tokens, internal notes and death-verification records.
+- **Limits:** 250 MB or 1,000 files a part (a larger single file is its own part), one download at a time per account, 3 per API process, 14 minutes each. Railway ends a request after 15 minutes, so a full part needs about 2.5 Mbit/s;
+  a slower connection fails and can try again.
+- **Reads only.** Nothing is released, moved or sent. Logs hold the export id and counts, never names or text.
+- Dependency: `yazl` (ZIP writer), added because Node has none.
+
 ## 6. Content Types
 - **Accepted now:** photos JPEG, PNG, WebP; audio MP3, M4A, WebM, WAV; video MP4, WebM (messages only). No SVG.
 - **Product target, not built:** MOV, OGG, HEIC, PDF.

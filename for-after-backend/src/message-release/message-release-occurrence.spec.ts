@@ -1,6 +1,7 @@
+import type { ConfigService } from '@nestjs/config';
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { MessageReleaseService, OWNER_DEATH_VERIFIED } from './message-release.service.js';
+import { MessageReleaseService } from './message-release.service.js';
 
 // Phase 16: one Recipient's yearly occurrence (BIRTHDAY / ANNIVERSARY /
 // ANNUAL_AFTER_DEATH). Real concurrency is covered by the e2e suite.
@@ -33,11 +34,11 @@ const setup = ({
   assigned = { recipient: { birthday: new Date('1990-03-10') } } as
     object | null,
   email = 'sofia@example.com' as string | null,
-  owner = 'ACTIVE',
+  left = 0,
 } = {}) => {
   const tx = {
-    // The Message lock, then the owner's.
-    $queryRaw: vi.fn().mockResolvedValueOnce(status ? [{ status }] : []).mockResolvedValue([{ status: owner }]),
+    $queryRaw: vi.fn().mockResolvedValue(status ? [{ status }] : []),
+    afterDeathCancellation: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
     messageRecipientRelease: {
       findUnique: vi
         .fn()
@@ -46,6 +47,7 @@ const setup = ({
       update: vi.fn().mockResolvedValue({}),
       delete: vi.fn().mockResolvedValue({}),
       createMany: vi.fn().mockResolvedValue({ count: 1 }),
+      count: vi.fn().mockResolvedValue(left), // still pending
     },
     message: {
       findUniqueOrThrow: vi
@@ -82,7 +84,7 @@ const setup = ({
     tx,
     service: new MessageReleaseService({
       $transaction,
-    } as unknown as PrismaService),
+    } as unknown as PrismaService, { get: () => undefined } as unknown as ConfigService),
   };
 };
 
@@ -156,10 +158,17 @@ describe('MessageReleaseService.releaseOccurrence', () => {
     expect(tx.releaseNotification.create).not.toHaveBeenCalled();
   });
 
-  it('owner death verified: a queued yearly occurrence never releases', async () => {
-    const { tx, service } = setup({ owner: 'PASSED' });
-    expect(await service.releaseOccurrence(OCC, NOW)).toEqual({ result: 'stale', reason: OWNER_DEATH_VERIFIED });
-    nothingWritten(tx);
+  it('the last year (Task 24): nothing further is planned; RELEASED only once every Recipient is done', async () => {
+    const schedule = { ...birthday, lastYear: 2027 };
+    const waiting = setup({ schedule, left: 1 });
+    expect(await waiting.service.releaseOccurrence(OCC, NOW)).toMatchObject({ result: 'occurrence_released', next: null });
+    expect(waiting.tx.messageRecipientRelease.createMany).not.toHaveBeenCalled();
+    expect(waiting.tx.message.update).not.toHaveBeenCalled();
+    const last = setup({ schedule });
+    await last.service.releaseOccurrence(OCC, NOW);
+    expect(last.tx.message.update).toHaveBeenCalledWith({ where: { id: MSG }, data: { status: 'RELEASED' } });
+    const oneMore = setup({ schedule: { ...birthday, lastYear: 2028 }, left: 1 });
+    expect(await oneMore.service.releaseOccurrence(OCC, NOW)).toMatchObject({ next: new Date('2028-03-10T01:00:00Z') });
   });
 
   it('already released occurrence (duplicate job) → no writes', async () => {

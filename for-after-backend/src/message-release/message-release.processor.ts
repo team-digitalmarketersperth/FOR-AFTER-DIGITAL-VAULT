@@ -47,7 +47,8 @@ export class MessageReleaseProcessor implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`Release worker error (code: ${errorCode(err)})`),
     );
     // Exhausted → dead letter + alert. The message stays SCHEDULED and the
-    // reconciler queues it again; a later success resolves the dead letter.
+    // reconciler queues it again for a day, then it is held for review (recordFailure); a later success resolves the
+    // dead letter.
     this.deadLetters.watch(this.worker, 'message-release');
     // Fail fast: a worker process that cannot reach queue Redis is useless.
     await withTimeout(this.worker.waitUntilReady());
@@ -84,6 +85,10 @@ export class MessageReleaseProcessor implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `release_retryable_failure ${ctx} (code: ${errorCode(err)})`,
       );
+      if (job.attemptsMade + 1 >= (job.opts?.attempts ?? 1)) {
+        const held = await this.releases.recordFailure(messageId, occurrenceId).catch(() => false);
+        if (held) this.logger.error(`release_held_after_failures ${ctx}`);
+      }
       throw err;
     }
 

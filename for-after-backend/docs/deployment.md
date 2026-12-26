@@ -194,6 +194,15 @@ These must be solved before Recipients or Trusted Contacts can use production:
 - **Object storage:** bucket versioning against accidental overwrites/deletions.
 - **Restore tests** are mandatory, not optional.
 
+**Retention: four separate things (Task 24).** No duration below has been legally checked. Nothing deletes content because a plan ended or a person died.
+
+| What | Today | Decision still needed |
+|---|---|---|
+| Customer content | Kept, read-only after the plan ends. The 30-day and 7-day removal emails are built and off | Legal check of the 90-day direction, then a removal process, then the emails |
+| Death evidence | Kept with the case. Opened only by staff, through signed links | How long, who may delete it, and what proof of the decision is kept |
+| Billing and audit records | Audit rows can't be changed or deleted. Stripe keeps its own invoices | How long the law requires, from the accountant or lawyer |
+| Backups | Deleting something live does not remove it from backups made earlier | A stated lifetime for each kind of backup, and what happens to deleted data after a restore |
+
 ---
 
 ## 9. TLS

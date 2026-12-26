@@ -77,6 +77,7 @@ export const queryKeys = {
   activity: (page: number, limit: number) => ['activity', page, limit] as const,
   // Plan and access (Step 10); cleared on sign-out like every Customer query.
   billing: ['billing'] as const,
+  contentExport: ['content-export'] as const,
   // Updated Plans Step 5: private like everything here (cleared on sign-in, sign-out and session expiry).
   assistantUsage: ['assistant', 'usage'] as const,
   // Customer support (cleared with every other Customer query on sign-out).
@@ -129,6 +130,7 @@ export const adminKeys = {
   cases: ['admin', 'death-verifications'] as const,
   caseList: (f: CaseFilters) => ['admin', 'death-verifications', 'list', f] as const,
   case: (id: string) => ['admin', 'death-verifications', id] as const,
+  afterDeath: (caseId: string) => ['admin', 'death-verifications', caseId, 'after-death'] as const,
   auditLogs: ['admin', 'audit-logs'] as const,
   auditList: (f: AuditFilters) => ['admin', 'audit-logs', 'list', f] as const,
   auditLog: (id: string) => ['admin', 'audit-logs', id] as const,

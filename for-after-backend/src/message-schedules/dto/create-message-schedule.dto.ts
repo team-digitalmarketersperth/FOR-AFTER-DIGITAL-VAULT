@@ -81,6 +81,13 @@ export class CreateMessageScheduleDto {
   @Max(31)
   annualDay?: number | null;
 
+  // BIRTHDAY, ANNIVERSARY: the last calendar year it is shared (Task 24: a yearly message always ends).
+  @IsOptional()
+  @IsInt()
+  @Min(2000)
+  @Max(9999)
+  lastYear?: number | null;
+
   // CUSTOM_EVENT: the local calendar date, YYYY-MM-DD.
   @IsOptional()
   @Matches(DATE_ONLY, { message: 'eventDate must be YYYY-MM-DD' })

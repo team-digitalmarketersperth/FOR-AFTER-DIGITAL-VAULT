@@ -19,7 +19,7 @@ const DEFS: Record<'FREE_TRIAL' | 'PREMIUM' | 'COMPLETE', PlanDefinition> = {
   PREMIUM: { storageBytes: 2_000_000_000, recipients: 10, trustedContacts: 2, answeredQuestions: null, memoryVaultEntries: null, contentMedia: ['PHOTO', 'AUDIO'], memoryLinks: true, aiRequests: { successful: 50, per: 'month' }, support: 'standard' },
   COMPLETE: { storageBytes: 5_000_000_000, recipients: 50, trustedContacts: 2, answeredQuestions: null, memoryVaultEntries: null, contentMedia: ['PHOTO', 'AUDIO', 'VIDEO'], memoryLinks: true, aiRequests: { successful: 200, per: 'month' }, support: 'priority' },
 };
-const ACKNOWLEDGE = /^I understand that if an authorised For After administrator verifies my death/;
+const ACKNOWLEDGE = /^I understand that my plan renews automatically until I cancel/;
 const people = (r: number, rl: number | null, rs: 'trial' | 'plan' | null, c = 0, cl = 2, cs: 'trial' | 'maximum' = 'maximum') => ({
   recipients: { used: r, limit: rl, limitSource: rs },
   trustedContacts: { used: c, limit: cl, limitSource: cs },
@@ -48,7 +48,7 @@ const storage = (usedBytes: number, limitBytes: number, allowanceApplies?: boole
   json(200, { usedBytes, reservedBytes: 0, limitBytes, percentage: Math.min(100, Math.round((usedBytes / limitBytes) * 100)), level: 'NORMAL', allowanceApplies });
 const aiMonth = (used: number, allowance: number) => json(200, { metered: true, kind: 'month', allowance, used, inProgress: 0, remaining: allowance - used, periodEndsAt: RESET, resetsAt: RESET });
 const routes = (b: BillingStatus, extra: Record<string, ReturnType<typeof json> | (() => Response)> = {}) =>
-  routeFetch({ 'GET /billing': json(200, b), 'GET /users/me/storage': storage(25_000_000, 2_000_000_000), 'GET /assistant/usage': aiMonth(0, 50), ...extra });
+  routeFetch({ 'GET /billing': json(200, b), 'GET /users/me/storage': storage(25_000_000, 2_000_000_000), 'GET /assistant/usage': aiMonth(0, 50), 'GET /users/me/content-export': json(200, { export: null }), ...extra });
 // Step 8: Settings → Plan has no sales cards or purchase controls; the tiers on sale are level-2 panels on the separate
 // purchase route (/settings/plan/choose), reached from the plan page's one "Choose a plan" link.
 const card = (name: string) => screen.getByRole('heading', { name, level: 2 }).closest('li')!;
@@ -263,10 +263,10 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     await userEvent.keyboard('{ArrowRight}');
     expect(within(complete).getByRole('radio', { name: 'Annual' })).toBeChecked();
     expect(within(complete).getByText(/billed annually/)).toBeInTheDocument();
-    // The approved after-death notice, word for word, and an unticked box: nothing can be bought until it is ticked.
-    const notice2 = screen.getByRole('region', { name: 'After-death cancellation and scheduled messages' });
-    expect(notice2).toHaveTextContent('If an authorised For After administrator verifies your death, your subscription will be scheduled to end at the close of your current paid billing period and will not renew.');
-    expect(notice2).toHaveTextContent('Any scheduled messages that have not already been released will not be released after verification, even during the remaining paid period.');
+    // The notice before every purchase, its key terms, and an unticked box: nothing can be bought until it is ticked.
+    const notice2 = screen.getByRole('region', { name: 'Before you subscribe' });
+    expect(notice2).toHaveTextContent(/renews automatically .* until you cancel\. We email you 3 days and 1 day before each renewal/);
+    expect(notice2).toHaveTextContent(/verifies your death, nothing is sent because of that\..*Your plan stops renewing.*unless your verified executor or estate administrator, or another person with proven legal authority, approves a renewal/);
     const buy = within(complete).getByRole('button', { name: 'Continue to secure checkout' });
     const accept = within(notice2).getByRole('checkbox', { name: ACKNOWLEDGE });
     expect(accept).not.toBeChecked();
@@ -278,7 +278,7 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     await userEvent.click(within(complete).getByRole('button', { name: 'Continue to secure checkout' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://checkout.stripe.example/c/test'));
     expect(called('POST', '/billing/checkout')).toHaveLength(1);
-    expect(called('POST', '/billing/checkout')[0]!.body).toEqual({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: '2026-12-23' });
+    expect(called('POST', '/billing/checkout')[0]!.body).toEqual({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: '2026-12-26' });
     expect(document.body.textContent).not.toMatch(NEVER);
     expect(screen.queryByText(/\bsave \d|saving|% off|months free/i)).not.toBeInTheDocument(); // no annual-saving claim
     vi.unstubAllGlobals();
@@ -424,6 +424,7 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     renderWithClient(<PlanPage />);
     expect(await screen.findByText('Access ends')).toBeInTheDocument();
     expect(screen.getByText(/won’t renew. You keep full access until the date above/)).toBeInTheDocument();
+    expect(screen.getByText(/Messages scheduled after it won’t be sent unless you have an active plan then/)).toBeInTheDocument();
   });
 
   it('grace over while Stripe still retries: update payment via Manage billing, never a second plan (Checkout would 409)', async () => {

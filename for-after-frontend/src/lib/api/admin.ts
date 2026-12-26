@@ -212,6 +212,52 @@ export type DeathCaseEvidence = {
   createdAt: string;
 };
 
+/** Where the renewal stands after a verified death (backend after-death-case.ts). */
+export type RenewalAfterDeath = 'CANCELLED' | 'ENDING' | 'APPROVED' | 'ON_HOLD' | 'SETTING_UP';
+export type AfterDeathKind = 'RENEWAL' | 'CANCEL_RENEWAL' | 'STOP_DELIVERY' | 'ACCOUNT_CLOSURE' | 'COMMUNICATION' | 'ESCALATION' | 'ASSIGNMENT';
+type AfterDeathDecision = 'APPROVED' | 'DECLINED' | 'MORE_INFORMATION_NEEDED';
+type AfterDeathAuthority = 'EXECUTOR' | 'ESTATE_ADMINISTRATOR' | 'OTHER_LEGAL_AUTHORITY';
+/** The staff record of a verified death. Never a message's title or words. */
+export type AfterDeathCase = {
+  assignedTo: { id: string; name: string } | null;
+  renewal: {
+    status: RenewalAfterDeath;
+    date: string | null;
+    /** null for an ADMIN, or when the price is not certain. */
+    amountCents: number | null;
+    currency: string | null;
+    canApprove: boolean;
+    collectionPaused: boolean;
+    failing: boolean;
+    releasesLeft: boolean;
+  };
+  messages: { id: string; triggerType: ReleaseTrigger; dueAt: string | null; heldReason: string | null }[];
+  entries: {
+    id: string;
+    kind: AfterDeathKind;
+    decision: AfterDeathDecision | null;
+    authority: AfterDeathAuthority | null;
+    messageId: string | null;
+    effectiveAt: string | null;
+    note: string;
+    createdAt: string;
+    reviewer: string;
+  }[];
+};
+export type AfterDeathEntryInput = {
+  kind: AfterDeathKind;
+  note: string;
+  decision?: AfterDeathDecision;
+  authority?: AfterDeathAuthority;
+  identityVerified?: true;
+  authorityVerified?: true;
+  scopeVerified?: true;
+  billingInformationShared?: true;
+  /** The renewal date shown to the reviewer; the API refuses any other. */
+  renewalDate?: string;
+  messageId?: string;
+};
+
 export type DeathCaseDetail = {
   caseId: string;
   status: CaseStatus;
@@ -661,7 +707,7 @@ export type BillingSummary = {
   /** Periodic Stripe reconciliation has failed since then (stored state may be stale); null = last read succeeded. */
   syncFailingSince?: string | null;
   /** Set once a death is verified; confirmedAt null = Stripe has not confirmed that nothing will renew. */
-  afterDeathCancellation?: { requestedAt: string; confirmedAt: string | null; failingSince: string | null; endsAt: string | null } | null;
+  afterDeathCancellation?: { requestedAt: string; confirmedAt: string | null; failingSince: string | null; endsAt: string | null; collectionPausedAt?: string | null; renewal?: RenewalAfterDeath } | null;
 };
 export const BILLING_FILTERS = ['trial_active', 'trial_expired', 'paid_active', 'cancellation_scheduled', 'payment_issue', 'payment_pending', 'plan_unresolved', 'access_ended'] as const;
 export type BillingFilters = {
@@ -778,7 +824,6 @@ export type ReleaseAssessment =
   | 'scheduled'
   | 'recurring'
   | 'awaiting_death_verification'
-  | 'stopped_death_verified'
   | 'no_schedule';
 export const RELEASE_SORTS = ['updatedAt', 'createdAt', 'scheduledFor'] as const;
 
@@ -790,6 +835,8 @@ export type ReleaseItem = {
   scheduledFor: string | null;
   releasedAt: string | null;
   assessment: ReleaseAssessment;
+  /** Why the worker holds it; null when nothing is recorded. */
+  releaseBlockedReason: string | null;
   deathCaseStatus: CaseStatus | null;
   safeguardEndsAt: string | null;
   lastRecordedAt: string | null;
@@ -810,6 +857,7 @@ export type ReleaseDetail = {
   accountId: string;
   status: ReleaseStatus;
   assessment: ReleaseAssessment;
+  releaseBlockedReason: string | null;
   liveRecipients: number;
   schedule: {
     triggerType: ReleaseTrigger;
@@ -1012,6 +1060,10 @@ export const adminApi = {
     apiRequest<CasePage>(`/admin/death-verifications${toQuery(f)}`, { signal }),
   case: (id: string, signal?: AbortSignal) =>
     apiRequest<DeathCaseDetail>(`/admin/death-verifications/${id}`, { signal }),
+  afterDeathCase: (caseId: string, signal?: AbortSignal) =>
+    apiRequest<AfterDeathCase>(`/admin/death-verifications/${caseId}/after-death`, { signal }),
+  addAfterDeathEntry: (caseId: string, input: AfterDeathEntryInput) =>
+    post<AfterDeathCase>(`/admin/death-verifications/${caseId}/after-death/entries`, input),
   verify: (id: string, input: VerifyInput) => post<DeathCaseDetail>(`/admin/death-verifications/${id}/verify`, input),
   reject: (id: string, input: RejectInput) => post<DeathCaseDetail>(`/admin/death-verifications/${id}/reject`, input),
   /** Short-lived signed URL for one READY file; the view is recorded on the case timeline. */

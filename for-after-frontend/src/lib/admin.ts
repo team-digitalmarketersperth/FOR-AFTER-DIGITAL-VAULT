@@ -171,11 +171,6 @@ export const ASSESSMENT: Record<
     tone: 'neutral',
     description: 'After-death delivery is no longer available: this stays unreleased unless the customer picks another time.',
   },
-  stopped_death_verified: {
-    label: 'Stopped (death verified)',
-    tone: 'neutral',
-    description: 'The account holder’s death was verified before this was released, so it will not be released.',
-  },
   no_schedule: {
     label: 'Scheduled, no schedule found',
     tone: 'danger',

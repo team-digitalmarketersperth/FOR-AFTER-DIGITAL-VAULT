@@ -1,17 +1,18 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { DelayedError, type Job, UnrecoverableError, Worker } from 'bullmq';
 import { isUUID } from 'class-validator';
 import { maskEmail } from '../auth/dto/register.dto.js';
 import { DeadLetterService } from '../dead-letters/dead-letter.service.js';
 import { EmailProvider, EmailSendError } from '../email/email-provider.js';
-import { billingNotice } from '../email/email-templates.js';
+import { billingNotice, deceasedBillingNotice } from '../email/email-templates.js';
 import { EmailConfig } from '../email/email.module.js';
 import { BillingNoticeKind, BillingNoticeStatus } from '../generated/prisma/client.js';
 import { withTimeout } from '../message-release/message-release-queue.service.js';
 import { errorCode, PrismaService } from '../prisma/prisma.service.js';
 import { SEND_LEASE_MS } from '../release-notifications/release-notification.processor.js';
 import { eligibility } from './billing-notice-rules.js';
-import { type BillingNoticeJobData, BillingNoticeQueue } from './billing-notice-queue.service.js';
+import { type BillingNoticeJobData, BillingNoticeQueue, onHold, onHoldSelect } from './billing-notice-queue.service.js';
 
 export type BillingNoticeOutcome = 'sent' | 'already_sent' | 'suppressed' | 'stale';
 
@@ -27,6 +28,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
   private worker?: Worker<BillingNoticeJobData>;
   private timer?: NodeJS.Timeout;
   private reconciling?: Promise<unknown>;
+  private readonly staff: string | null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -34,7 +36,10 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     private readonly email: EmailProvider,
     private readonly config: EmailConfig,
     private readonly deadLetters: DeadLetterService,
-  ) {}
+    env: ConfigService,
+  ) {
+    this.staff = env.get<string>('OPS_ALERT_EMAIL')?.trim() || null;
+  }
 
   async onModuleInit(): Promise<void> {
     const { queueName, connection } = this.queue.settings;
@@ -84,9 +89,13 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
         billingAccount: {
           select: {
             subscriptionStatus: true,
+            cancelAtPeriodEnd: true,
+            plan: true,
+            tier: true,
             currentPeriodEnd: true,
             graceEndsAt: true,
-            user: { select: { email: true, firstName: true, status: true, deletedAt: true } },
+            stripePriceId: true,
+            user: { select: { id: true, email: true, firstName: true, status: true, deletedAt: true, afterDeathCancellation: { select: onHoldSelect } } },
           },
         },
       },
@@ -95,8 +104,13 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     if (row.status === BillingNoticeStatus.SENT) return 'already_sent';
     if (row.status === BillingNoticeStatus.SUPPRESSED) return 'suppressed';
     const user = row.billingAccount.user;
-    if (user.deletedAt || user.status !== 'ACTIVE') {
-      await this.suppress(id, 'account_inactive');
+    // Task 24: after a verified death the renewal is on hold for a staff decision, so the notice is not dropped: staff get it, never the
+    // customer's address, a relative or a Trusted Contact.
+    const deceased = user.status === 'PASSED';
+    const to = deceased ? this.staff : user.email;
+    if (user.deletedAt || (!deceased && user.status !== 'ACTIVE') || !to) {
+      if (!to) this.logger.error(`billing_notice_no_staff_address notice ${id}: set OPS_ALERT_EMAIL`);
+      await this.suppress(id, to ? 'account_inactive' : 'no_staff_address');
       return 'suppressed';
     }
     const siblings = await this.prisma.billingNotice.findMany({
@@ -111,9 +125,10 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     const sentAt = (k: BillingNoticeKind) => siblings.find((s) => s.kind === k)?.sentAt ?? null;
     const verdict = eligibility(
       row,
-      row.billingAccount,
+      { ...row.billingAccount, onHold: onHold(user.afterDeathCancellation) },
       { failureSentAt: sentAt(BillingNoticeKind.PAYMENT_FAILED), cancellationSentAt: sentAt(BillingNoticeKind.CANCELLED_NONPAYMENT) },
       now,
+      this.queue.noticeSettings,
     );
     if (!verdict.send) {
       if (verdict.reason === 'not_due') return 'stale'; // the reconciler queues it again when due
@@ -143,15 +158,18 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
     if (row.claimedAt) this.logger.warn(`billing_notice_possible_duplicate notice ${id} (lease expired)`);
 
     try {
+      const notice = billingNotice(row.kind, {
+        appBaseUrl: this.config.settings.appBaseUrl,
+        firstName: user.firstName,
+        graceEndsAt: row.billingAccount.graceEndsAt,
+        renewal: { at: row.periodEnd, tier: row.billingAccount.tier, interval: row.billingAccount.plan },
+        price: this.queue.noticeSettings.priceIncrease,
+      });
       const { providerMessageId } = await this.email.send({
-        kind: 'billing-notice',
-        to: user.email,
+        kind: deceased ? 'ops-alert' : 'billing-notice',
+        to,
         idempotencyKey: `billing-notice/${id}`,
-        ...billingNotice(row.kind, {
-          appBaseUrl: this.config.settings.appBaseUrl,
-          firstName: user.firstName,
-          graceEndsAt: row.billingAccount.graceEndsAt,
-        }),
+        ...(deceased ? deceasedBillingNotice(user.id, notice.subject, row.periodEnd) : notice),
       });
       await this.prisma.billingNotice.update({
         where: { id },
@@ -164,7 +182,7 @@ export class BillingNoticeProcessor implements OnModuleInit, OnApplicationBootst
           failedAt: null,
         },
       });
-      this.logger.log(`billing_notice_sent notice ${id} kind ${row.kind} to ${maskEmail(user.email)}`);
+      this.logger.log(`billing_notice_sent notice ${id} kind ${row.kind} to ${maskEmail(to)}`);
       return 'sent';
     } catch (err) {
       const code = err instanceof EmailSendError ? err.code : 'unknown_error';

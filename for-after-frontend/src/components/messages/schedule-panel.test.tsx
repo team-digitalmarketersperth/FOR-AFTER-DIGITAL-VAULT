@@ -65,6 +65,9 @@ const posted = (api: ReturnType<typeof routeFetch>) => api.called('POST', '/mess
 const submit = () => userEvent.click(screen.getByRole('button', { name: 'Schedule message' }));
 const pick = async (name: RegExp) => userEvent.click(await screen.findByRole('radio', { name }));
 
+// The form allows this year to 100 years ahead.
+const LAST_YEAR = String(new Date().getFullYear() + 10);
+
 describe('Schedule picker: Phase 16 triggers', () => {
   it('offers every approved option', async () => {
     routeFetch(draft());
@@ -106,6 +109,11 @@ describe('Schedule picker: Phase 16 triggers', () => {
     await userEvent.clear(time);
     await userEvent.type(time, '07:30');
     await submit();
+    // A yearly message always has a last year (Task 24).
+    expect(await screen.findByText(/^Enter a year from/)).toBeInTheDocument();
+    expect(posted(api)).toBeUndefined();
+    await userEvent.type(screen.getByLabelText('Last year to share it'), LAST_YEAR);
+    await submit();
     await waitFor(() =>
       expect(posted(api)).toEqual({
         triggerType: 'BIRTHDAY',
@@ -113,6 +121,7 @@ describe('Schedule picker: Phase 16 triggers', () => {
         afterDeathDays: null,
         timezone: 'Asia/Tokyo',
         localTime: '07:30',
+        lastYear: Number(LAST_YEAR),
       }),
     );
   });
@@ -130,6 +139,7 @@ describe('Schedule picker: Phase 16 triggers', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Tom Lee doesn’t have a birthday saved yet.',
     );
+    await userEvent.type(screen.getByLabelText('Last year to share it'), LAST_YEAR);
     await submit();
     expect(await screen.findByText(/needs a birthday for a birthday release/)).toBeInTheDocument();
   });
@@ -140,6 +150,7 @@ describe('Schedule picker: Phase 16 triggers', () => {
     await pick(/Every year on a date/);
     await userEvent.selectOptions(screen.getByLabelText('Month'), '2');
     await userEvent.selectOptions(screen.getByLabelText('Day'), '30');
+    await userEvent.type(screen.getByLabelText('Last year to share it'), LAST_YEAR);
     await submit();
     expect(await screen.findByText('Choose a day that exists in that month.')).toBeInTheDocument();
     expect(posted(api)).toBeUndefined();
@@ -155,6 +166,7 @@ describe('Schedule picker: Phase 16 triggers', () => {
         localTime: '09:00',
         annualMonth: 2,
         annualDay: 29,
+        lastYear: Number(LAST_YEAR),
       }),
     );
   });
@@ -196,6 +208,12 @@ describe('Schedule picker: Phase 16 triggers', () => {
 });
 
 describe('Scheduled repeating messages', () => {
+  it('one that keeps failing says our team is looking into it', async () => {
+    routeFetch(scheduled(schedule({ releaseBlockedReason: 'RELEASE_FAILED' })));
+    renderWithClient(<MessageDetail id="m1" />);
+    expect(await screen.findByText(/Our team is looking into it/)).toBeInTheDocument();
+  });
+
   const scheduled = (s: Schedule) => ({
     'GET /messages/m1': json(200, message({ status: 'SCHEDULED' })),
     'GET /messages/m1/media': json(200, []),
@@ -214,12 +232,12 @@ describe('Scheduled repeating messages', () => {
   });
 
   it('before anyone has received it: still Scheduled, timing can change (prefilled)', async () => {
-    routeFetch(scheduled(schedule({ triggerType: 'ANNIVERSARY', annualMonth: 2, annualDay: 29, localTime: '18:30' })));
+    routeFetch(scheduled(schedule({ triggerType: 'ANNIVERSARY', annualMonth: 2, annualDay: 29, localTime: '18:30', lastYear: 2040 })));
     renderWithClient(<MessageDetail id="m1" />);
     expect(
-      await screen.findByText('Every year on 29 February at 6:30 pm (Australia/Perth time)'),
+      await screen.findByText('Every year on 29 February at 6:30 pm (Australia/Perth time), until 2040'),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Repeats every year/)).toBeInTheDocument();
+    expect(screen.getByText(/Repeats every year until 2040/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Unschedule to edit' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Change timing' }));
     expect(screen.getByRole('radio', { name: /Every year on a date/ })).toBeChecked();
@@ -242,6 +260,13 @@ describe('Scheduled repeating messages', () => {
     expect(screen.queryByText('Released')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Change timing' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Unschedule to edit' })).not.toBeInTheDocument();
+  });
+
+  it('Task 24: a message held because the plan had ended says so and asks for a new time', async () => {
+    routeFetch(scheduled(schedule({ releaseBlockedReason: 'PLAN_ENDED' })));
+    renderWithClient(<MessageDetail id="m1" />);
+    expect(await screen.findByText(/wasn’t shared, because your plan had ended when its time came/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Change timing' })).toBeInTheDocument();
   });
 
   it('describes a custom event with its name, calendar date and zone', async () => {

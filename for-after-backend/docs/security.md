@@ -168,8 +168,7 @@ Full design: `docs/death-verification.md`.
   `403`; Recipient and Trusted Contact sessions `401`. Admins cannot self-register (role is set by an operator).
 - **Deceased account lockout.** Verification sets `User.status = PASSED` in the same transaction: login returns the
   generic `403` and every existing Customer session gets `401` on the next request (the guard re-reads the user).
-- **Releases stop at a verified death.** Every release checks the owner's `User` row under a lock verification also takes, so
-  none can commit after it (`death-verification.md` §6).
+- **After a verified death** scheduled messages go on under the same checks; nobody gains access to the account (`death-verification.md` §6).
 - **Data minimisation.** Customers see status + deadline; Trusted Contacts see status only; admins see reports, notes and
   the audit trail. The safety notice carries no report or content data. Admin decision notes and report notes are never
   logged; audit rows hold no free text.

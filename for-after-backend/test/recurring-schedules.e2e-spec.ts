@@ -234,6 +234,7 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
         triggerType: 'BIRTHDAY',
         timezone: ZONE,
         localTime: '09:00',
+        lastYear: new Date().getUTCFullYear() + 10,
       }).expect(409);
       expect(res.body.message).toMatch(/needs a birthday/);
       expect(await statusOf(m)).toBe('DRAFT');
@@ -248,12 +249,14 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
           triggerType: 'BIRTHDAY',
           timezone,
           localTime: '09:00',
+          lastYear: new Date().getUTCFullYear() + 10,
         }).expect(400);
       }
       await schedule(ana, m, {
         triggerType: 'BIRTHDAY',
         timezone: ZONE,
         localTime: '09:00',
+        lastYear: new Date().getUTCFullYear() + 10,
         scheduledFor: new Date(Date.now() + 60_000).toISOString(),
       }).expect(400);
     });
@@ -267,11 +270,13 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
         triggerType: 'BIRTHDAY',
         timezone: ZONE,
         localTime: '09:00',
+        lastYear: new Date().getUTCFullYear() + 10,
       }).expect(201);
       expect(res.body).toMatchObject({
         triggerType: 'BIRTHDAY',
         timezone: ZONE,
         localTime: '09:00',
+        lastYear: new Date().getUTCFullYear() + 10,
       });
       expect(await statusOf(id)).toBe('SCHEDULED');
       const occ = await occurrences(id);
@@ -416,6 +421,7 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
         triggerType: 'BIRTHDAY',
         timezone: ZONE,
         localTime: '09:00',
+        lastYear: new Date().getUTCFullYear() + 10,
       }).expect(201);
       const [occ] = await occurrences(m);
       await queue.obliterate({ force: true });
@@ -453,6 +459,7 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
         triggerType: 'ANNIVERSARY',
         timezone: 'America/New_York',
         localTime: '18:30',
+        lastYear: new Date().getUTCFullYear() + 10,
         annualMonth: 2,
         annualDay: 29,
       }).expect(201);
@@ -495,6 +502,7 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
         triggerType: 'ANNIVERSARY',
         timezone: ZONE,
         localTime: '09:00',
+        lastYear: new Date().getUTCFullYear() + 10,
         annualMonth: 12,
         annualDay: 31,
       }).expect(201);
@@ -571,6 +579,7 @@ describe('Recurring and per-Recipient schedules (e2e, PostgreSQL + Redis + BullM
         triggerType: 'BIRTHDAY',
         timezone: ZONE,
         localTime: '09:00',
+        lastYear: new Date().getUTCFullYear() + 10,
       }).expect(201);
       await ben.get(`/api/v1/messages/${id}/schedule`).expect(404);
       await ben

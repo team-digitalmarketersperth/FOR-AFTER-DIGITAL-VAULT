@@ -9,6 +9,7 @@ import {
   Prisma,
   ReleaseTriggerType,
 } from '../generated/prisma/client.js';
+import { RELEASE_BLOCKED_NO_RECIPIENTS } from '../message-release/message-release.service.js';
 import { MessageReleaseQueue } from '../message-release/message-release-queue.service.js';
 import { createFirstOccurrences } from '../message-release/recipient-occurrences.js';
 import { checkComposition } from '../messages/message-composition.js';
@@ -32,6 +33,7 @@ const scheduleSelect = {
   annualDay: true,
   eventDate: true,
   eventLabel: true,
+  lastYear: true,
   // Readiness S2-005: set when the release was refused for a reason only the Customer can fix.
   releaseBlockedAt: true,
   releaseBlockedReason: true,
@@ -57,6 +59,7 @@ type ScheduleState = Pick<
   | 'annualDay'
   | 'eventDate'
   | 'eventLabel'
+  | 'lastYear'
 >;
 type Field = Exclude<keyof ScheduleState, 'triggerType'>;
 const FIELDS: Field[] = [
@@ -68,6 +71,7 @@ const FIELDS: Field[] = [
   'annualDay',
   'eventDate',
   'eventLabel',
+  'lastYear',
 ];
 
 // Exactly the fields each trigger takes from the client (the DB CHECK in the
@@ -75,8 +79,8 @@ const FIELDS: Field[] = [
 const TRIGGER_FIELDS: Record<ReleaseTriggerType, Field[]> = {
   NOW: [],
   FIXED_DATE: ['scheduledFor'],
-  BIRTHDAY: ['timezone', 'localTime'],
-  ANNIVERSARY: ['timezone', 'localTime', 'annualMonth', 'annualDay'],
+  BIRTHDAY: ['timezone', 'localTime', 'lastYear'],
+  ANNIVERSARY: ['timezone', 'localTime', 'annualMonth', 'annualDay', 'lastYear'],
   CUSTOM_EVENT: ['timezone', 'localTime', 'eventDate', 'eventLabel'],
   ON_DEATH: [],
   AFTER_DEATH: ['afterDeathDays'],
@@ -98,11 +102,14 @@ export const MISSING_BIRTHDAY =
 export const ALREADY_RELEASED_TO_SOME =
   'This message has already been released to a recipient, so its schedule can no longer change.';
 
+export const LAST_YEAR_TOO_EARLY = 'The last year is before the first time this would be shared. Choose a later year.';
+const LAST_YEAR_MAX_AHEAD = 100;
+
 const bad = (message: string) => new BadRequestException(message);
 
 /**
- * After-death policy (docs/billing.md §7): verifying a death stops everything unreleased, so these can never be sent
- * and no new one is accepted. Schedules stored before the policy stay as they are.
+ * After-death policy (docs/billing.md §7): timing that starts from a verified death is withdrawn, so these are never
+ * sent and no new one is accepted. Schedules stored before the policy stay as they are.
  */
 const AFTER_DEATH_TRIGGERS: ReleaseTriggerType[] = [
   ReleaseTriggerType.ON_DEATH,
@@ -130,6 +137,9 @@ export function checkSchedule(
   }
   if (input.timezone != null && !isIanaZone(input.timezone)) {
     throw bad('timezone must be an IANA time zone, e.g. Australia/Perth.');
+  }
+  if (input.lastYear != null && input.lastYear > now.getUTCFullYear() + LAST_YEAR_MAX_AHEAD) {
+    throw bad(`lastYear can be at most ${LAST_YEAR_MAX_AHEAD} years ahead.`);
   }
   switch (t) {
     case ReleaseTriggerType.FIXED_DATE:
@@ -170,6 +180,7 @@ const fromDto = (dto: UpdateMessageScheduleDto): Partial<ScheduleState> => {
     'annualMonth',
     'annualDay',
     'eventLabel',
+    'lastYear',
   ] as const) {
     if (dto[f] !== undefined) (out as Record<string, unknown>)[f] = dto[f];
   }
@@ -241,7 +252,11 @@ const rebuildOccurrences = async (
     s.triggerType === ReleaseTriggerType.BIRTHDAY ||
     s.triggerType === ReleaseTriggerType.ANNIVERSARY
   ) {
-    await createFirstOccurrences(tx, messageId, s, now);
+    const planned = await createFirstOccurrences(tx, messageId, s, now);
+    // Everyone gets it at least once, or the Customer is told now.
+    if (s.lastYear != null && planned < (await tx.messageRecipient.count({ where: { messageId, recipient: { deletedAt: null } } }))) {
+      throw bad(LAST_YEAR_TOO_EARLY);
+    }
   }
 };
 
@@ -426,7 +441,7 @@ export class MessageSchedulesService {
           // An after-death trigger is only kept, never written back over a supported one chosen meanwhile.
           where: { ...this.scheduledBy(ownerUserId, messageId), ...(afterDeath && { triggerType: state.triggerType }) },
           // Readiness S2-005: a changed schedule is re-evaluated by the worker.
-          data: { ...toData(state), releaseBlockedAt: null, releaseBlockedReason: null },
+          data: { ...toData(state), releaseBlockedAt: null, releaseBlockedReason: null, releaseFailingSince: null },
           select: scheduleSelect,
         });
         await rebuildOccurrences(tx, messageId, state, now);
@@ -484,11 +499,12 @@ export class MessageSchedulesService {
           revision: { increment: 1 },
         },
       });
-      const row = await tx.messageSchedule.update({
-        where: { messageId },
+      // Only this hold: one held because the plan ended still needs a new time.
+      await tx.messageSchedule.updateMany({
+        where: { messageId, releaseBlockedReason: RELEASE_BLOCKED_NO_RECIPIENTS },
         data: { releaseBlockedAt: null, releaseBlockedReason: null },
-        select: scheduleSelect,
       });
+      const row = await tx.messageSchedule.findUniqueOrThrow({ where: { messageId }, select: scheduleSelect });
       await rebuildOccurrences(tx, messageId, row, now);
       await recordActivity(tx, { userId: ownerUserId, type: 'MESSAGE_RECIPIENTS_CHANGED', entityId: messageId });
       return row;

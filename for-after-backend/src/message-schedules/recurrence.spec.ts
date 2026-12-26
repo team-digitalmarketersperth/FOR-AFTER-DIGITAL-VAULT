@@ -158,6 +158,13 @@ describe('per-Recipient occurrences', () => {
     });
   });
 
+  it('ANNIVERSARY with a last year (Task 24): that year is included, the next is not', () => {
+    const s = { triggerType: 'ANNIVERSARY' as const, ...tz, annualMonth: 1, annualDay: 5, lastYear: 2028 };
+    expect(nextOccurrence(s, null, null, new Date('2027-01-05T01:00:00Z'), 2028)?.year).toBe(2028);
+    expect(nextOccurrence(s, null, null, new Date('2028-01-05T01:00:00Z'), 2029)).toBeNull();
+    expect(firstOccurrence({ ...s, lastYear: 2026 }, null, null, now)).toBeNull();
+  });
+
   it('ANNUAL_AFTER_DEATH: first anniversary one calendar year after the death', () => {
     const s = {
       triggerType: 'ANNUAL_AFTER_DEATH' as const,

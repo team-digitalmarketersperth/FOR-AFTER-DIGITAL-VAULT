@@ -1,6 +1,8 @@
-import { Equals, IsIn, IsISO8601, IsOptional, IsUUID, Matches } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { Equals, IsBoolean, IsEnum, IsIn, IsISO8601, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { PageQueryDto } from '../admin/dto/admin.dto.js';
-import { PaidTier } from '../generated/prisma/client.js';
+import { trim } from '../auth/dto/register.dto.js';
+import { AfterDeathAuthority, AfterDeathDecision, AfterDeathEntryKind, PaidTier } from '../generated/prisma/client.js';
 import { ADMIN_BILLING_FILTERS, AFTER_DEATH_POLICY_VERSION, type AdminBillingFilter } from './billing-access.js';
 
 /**
@@ -19,6 +21,54 @@ export class CheckoutDto {
     message: 'Please read and accept the after-death cancellation and scheduled messages notice. If you already have, refresh this page.',
   })
   afterDeathPolicyVersion: string;
+}
+
+/** Task 24: one step on a verified death's case. AfterDeathCaseService checks which fields belong together. */
+export class AfterDeathEntryDto {
+  @IsEnum(AfterDeathEntryKind)
+  kind: AfterDeathEntryKind;
+
+  @IsOptional()
+  @IsEnum(AfterDeathDecision)
+  decision?: AfterDeathDecision;
+
+  @IsOptional()
+  @IsEnum(AfterDeathAuthority)
+  authority?: AfterDeathAuthority;
+
+  @IsOptional()
+  @IsBoolean()
+  identityVerified?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  authorityVerified?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  scopeVerified?: boolean;
+
+  /** RENEWAL: the authorised person was told the date and the amount. */
+  @IsOptional()
+  @IsBoolean()
+  billingInformationShared?: boolean;
+
+  /** RENEWAL: the date the reviewer saw; an approval never covers another one. */
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  renewalDate?: string;
+
+  /** STOP_DELIVERY: the one message. */
+  @IsOptional()
+  @IsUUID()
+  messageId?: string;
+
+  /** Staff only. Never logged. */
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  note: string;
 }
 
 export class BillingAdminQueryDto extends PageQueryDto {

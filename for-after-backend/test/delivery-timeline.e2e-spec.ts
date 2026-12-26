@@ -104,11 +104,13 @@ describe('Delivery timeline (e2e)', () => {
       triggerType: 'BIRTHDAY',
       timezone: 'Australia/Perth',
       localTime: '09:00',
+      lastYear: new Date().getUTCFullYear() + 10,
     });
     ids.anniversary = await scheduled('Anniversary message', [ids.alex], {
       triggerType: 'ANNIVERSARY',
       timezone: 'Australia/Perth',
       localTime: '18:30',
+      lastYear: new Date().getUTCFullYear() + 10,
       annualMonth: 4,
       annualDay: 10,
     });

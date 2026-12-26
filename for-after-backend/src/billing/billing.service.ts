@@ -39,6 +39,7 @@ import {
   type BillingPolicy,
 } from './billing-access.js';
 import type { BillingAdminQueryDto } from './billing.dto.js';
+import { renewalStatus, renewalStatusSelect } from './after-death-case.js';
 import { StripeGateway } from './stripe-gateway.js';
 import { PriceCatalog, priceProblem, type SubscriptionPrice } from './stripe-prices.js';
 import { MAX_TRUSTED_CONTACTS } from '../trusted-contacts/trusted-contacts.service.js';
@@ -57,7 +58,9 @@ export const RENEWAL_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
  * when it bills a renewal, paid or not): a renewal being retried or left unpaid, or a subscription Stripe cancelled
  * because retries ran out. A requested cancellation and a first purchase never paid (incomplete) are not.
  */
-export const coverageFromInvoices = (sub: Pick<Stripe.Subscription, 'status' | 'cancellation_details'>) =>
+export const coverageFromInvoices = (sub: Pick<Stripe.Subscription, 'status' | 'cancellation_details'> & Partial<Pick<Stripe.Subscription, 'pause_collection'>>) =>
+  // Task 24: with collection paused, periods advance without being paid.
+  !!sub.pause_collection ||
   sub.status === 'past_due' || sub.status === 'unpaid' || (sub.status === 'canceled' && sub.cancellation_details?.reason === 'payment_failed');
 
 /**
@@ -123,7 +126,7 @@ const billingSelect = {
       reconcileFailingSince: true,
     },
   },
-  afterDeathCancellation: { select: { requestedAt: true, failingSince: true, confirmedAt: true, endsAt: true } },
+  afterDeathCancellation: { select: { requestedAt: true, failingSince: true, endsAt: true, collectionPausedAt: true, ...renewalStatusSelect } },
 } satisfies Prisma.UserSelect;
 type BillingRow = Prisma.UserGetPayload<{ select: typeof billingSelect }>;
 
@@ -859,6 +862,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       mapped.plan === account.plan &&
       mapped.tier === account.tier &&
       mapped.unresolved === account.priceUnresolved &&
+      best.stripePriceId === account.stripePriceId &&
       best.status === account.subscriptionStatus &&
       best.cancelAtPeriodEnd === account.cancelAtPeriodEnd &&
       best.currentPeriodEnd?.getTime() === account.currentPeriodEnd?.getTime() &&
@@ -886,6 +890,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
           plan: mapped.plan,
           tier: mapped.tier,
           priceUnresolved: mapped.unresolved,
+          stripePriceId: best.stripePriceId,
           subscriptionStatus: best.status,
           cancelAtPeriodEnd: best.cancelAtPeriodEnd,
           currentPeriodEnd: best.currentPeriodEnd,
@@ -959,6 +964,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       id: sub.id,
       created: sub.created ?? 0,
       price: this.prices.resolve(items),
+      stripePriceId: items.length === 1 ? (items[0]!.price?.id ?? null) : null,
       status: sub.status as string,
       cancelAtPeriodEnd: ending,
       currentPeriodEnd: periodEnd ? new Date((endsAt ?? periodEnd) * 1000) : null,
@@ -1006,6 +1012,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         confirmedAt: r.afterDeathCancellation.confirmedAt?.toISOString() ?? null,
         failingSince: r.afterDeathCancellation.failingSince?.toISOString() ?? null,
         endsAt: r.afterDeathCancellation.endsAt?.toISOString() ?? null,
+        collectionPausedAt: r.afterDeathCancellation.collectionPausedAt?.toISOString() ?? null,
+        renewal: renewalStatus(r.afterDeathCancellation, r.billingAccount?.currentPeriodEnd ?? null),
       },
     };
   }

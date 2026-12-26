@@ -17,6 +17,7 @@ import {
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
+import { AfterDeathPanel } from '@/components/admin/after-death-case';
 import {
   Badge,
   CaseStatusBadge,
@@ -574,6 +575,7 @@ export function CaseDetail({ id }: { id: string }) {
                 <Panel title="Supporting evidence">
                   <EvidenceList c={c} />
                 </Panel>
+                {c.status === 'VERIFIED' && <AfterDeathPanel caseId={c.caseId} />}
                 <Panel title="Timeline">
                   {c.auditEvents.length === 0 ? (
                     <p className="text-[15px] text-foreground-muted">No events have been recorded for this case.</p>
@@ -789,7 +791,7 @@ function Decision({ c, name, onConflict }: { c: DeathCaseDetail; name: string; o
               ['Verified', c.verifiedAt ? formatDateTime(c.verifiedAt) : '—'],
               ['Verified time of death', c.verifiedDeathAt ? formatDateTime(c.verifiedDeathAt) : '—'],
               ['Verified by', <ByAdmin key="by" id={c.verifiedByUserId} />],
-              ['Unreleased messages', 'Stopped'],
+              ['Dated messages', 'Still sent at their own times while the plan is paid for'],
             ]}
           />
           <DecisionNote note={c.adminDecisionNote} />
@@ -851,8 +853,8 @@ function Confirmation({ id, checked, onChange, children }: { id: string; checked
 /**
  * The most deliberate action in the portal: open case → open this dialog →
  * enter the verified time of death yourself (never copied from a report) →
- * tick the confirmation → confirm. The API then sets PASSED, stops unreleased
- * messages and requests the subscription's cancellation at period end.
+ * tick the confirmation → confirm. The API then sets PASSED. Scheduled
+ * messages go on while the plan is paid for; it renews only when staff approve it.
  */
 function VerifyAction({ c, name, onConflict }: { c: DeathCaseDetail; name: string; onConflict: (m: string) => void }) {
   const verify = useVerifyDeath(c.caseId);
@@ -876,9 +878,10 @@ function VerifyAction({ c, name, onConflict }: { c: DeathCaseDetail; name: strin
       title={`Verify the death of ${name}?`}
       description={
         <>
-          Verifying marks {name} as passed. Their account can no longer be used, scheduled messages that haven&apos;t been
-          released yet are stopped for good, and any subscription ends when its current paid period does. Messages already
-          released stay available. This can&apos;t be undone here.
+          Verifying marks {name} as passed. Their account can no longer be used. It sends nothing by itself: dated
+          messages are still shared at their own times while the plan is paid for. The plan stops renewing unless a renewal is
+          approved on this case, and collection of any unpaid invoice is paused. You become responsible for the case. This
+          can&apos;t be undone here.
         </>
       }
       confirmLabel="Verify death"

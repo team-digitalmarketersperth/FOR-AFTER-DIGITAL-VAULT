@@ -99,7 +99,7 @@ describe('Blocked release correction (e2e, PostgreSQL, billing enforced)', () =>
   const attentionKeys = async (n: Name) =>
     ((await agents[n].get(api('/users/me/attention')).expect(200)).body as { items: { key: string }[] }).items.map((i) => i.key);
 
-  it('a Customer whose plan has ended: the usual fix is refused (402), the correction works and the held release goes out once', async () => {
+  it('a Customer whose plan has ended: the usual fix is refused (402), the correction works; with access again the held release goes out once', async () => {
     const id = await blockedMessage('lapsed');
     const sofia = await person('lapsed', 'Sofia');
     // The trial ends.
@@ -122,18 +122,28 @@ describe('Blocked release correction (e2e, PostgreSQL, billing enforced)', () =>
     // Once corrected, it is no longer "no one left": a second correction is refused.
     expect((await a.put(api(`/messages/${id}/schedule/recipients`)).send({ recipientIds: [sofia], baseRevision: base + 1 })).status).toBe(409);
 
-    // The held release now goes out, to Sofia only, exactly once.
+    // With access again, the held release goes out, to Sofia only, exactly once.
+    const trial = (endsAt: Date) => prisma.customerTrial.update({ where: { userId: ids.lapsed }, data: { endsAt } });
+    await trial(new Date(Date.now() + DAY));
     expect(await releases.release(id)).toMatchObject({ result: 'released' });
     expect(await releases.release(id)).toMatchObject({ result: 'already_released' });
     const grants = await prisma.recipientMessageAccessGrant.findMany({ where: { messageId: id }, select: { recipientId: true } });
     expect(grants).toEqual([{ recipientId: sofia }]);
+
+    // Task 24: a message that comes due after the trial, with no plan, is held and not sent.
+    const later = (await a.post(api('/messages')).send({ title: 'Later', textContent: 'Words.', recipientIds: [sofia] }).expect(201)).body.id as string;
+    await a.post(api(`/messages/${later}/schedule`)).send({ triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + DAY).toISOString() }).expect(201);
+    await prisma.messageSchedule.update({ where: { messageId: later }, data: { scheduledFor: new Date(Date.now() - 1000) } });
+    await trial(new Date(Date.now() - 1000));
+    expect(await releases.release(later)).toEqual({ result: 'blocked', reason: 'paid coverage ended' });
+    expect(await prisma.recipientMessageAccessGrant.count({ where: { messageId: later } })).toBe(0);
   });
 
   it('a recurring birthday message: a chosen person without a birthday is refused and nothing changes', async () => {
     const a = agents.other;
     const gone = await person('other', 'Mia', '1990-05-01');
     const id = (await a.post(api('/messages')).send({ title: 'Happy birthday', textContent: 'Words.', recipientIds: [gone] }).expect(201)).body.id as string;
-    await a.post(api(`/messages/${id}/schedule`)).send({ triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00' }).expect(201);
+    await a.post(api(`/messages/${id}/schedule`)).send({ triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00', lastYear: new Date().getUTCFullYear() + 10 }).expect(201);
     await a.delete(api(`/recipients/${gone}`)).expect(204);
     const noBirthday = await person('other', 'Ava');
     const base = await revision(id);
@@ -146,5 +156,68 @@ describe('Blocked release correction (e2e, PostgreSQL, billing enforced)', () =>
     await a.put(api(`/messages/${id}/schedule/recipients`)).send({ recipientIds: [noBirthday], baseRevision: base }).expect(200);
     const occurrences = await prisma.messageRecipientRelease.findMany({ where: { messageId: id, releasedAt: null }, select: { recipientId: true } });
     expect(occurrences).toEqual([{ recipientId: noBirthday }]);
+  });
+
+  // Task 24. Dates are moved in the test database; no Stripe, no payment.
+  const plan = (data: object) => prisma.billingAccount.update({ where: { userId: ids.other }, data });
+  const scheduled = async (recipientId: string, body: object) => {
+    const id = (await agents.other.post(api('/messages')).send({ title: 'Later', textContent: 'Words.', recipientIds: [recipientId] }).expect(201)).body.id as string;
+    await agents.other.post(api(`/messages/${id}/schedule`)).send(body).expect(201);
+    return id;
+  };
+  const inADay = () => new Date(Date.now() + DAY).toISOString();
+  const due = (messageId: string) => prisma.messageSchedule.update({ where: { messageId }, data: { scheduledFor: new Date(Date.now() - 1000) } });
+  const active = { subscriptionStatus: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: new Date(run + 30 * DAY) };
+
+  it('Task 24: after cancelling, messages still go out and can be moved until the paid period ends; then nothing does', async () => {
+    const a = agents.other;
+    // The running trial would give access of its own.
+    await prisma.customerTrial.update({ where: { userId: ids.other }, data: { endsAt: new Date(run - DAY / 2) } });
+    const to = await person('other', 'Noah');
+    const [early, late] = [await scheduled(to, { triggerType: 'FIXED_DATE', scheduledFor: inADay() }), await scheduled(to, { triggerType: 'FIXED_DATE', scheduledFor: inADay() })];
+    await plan({ cancelAtPeriodEnd: true });
+    // Moved within the remaining paid period; a past date is refused as always.
+    await a.patch(api(`/messages/${early}/schedule`)).send({ scheduledFor: new Date(Date.now() + 2 * DAY).toISOString() }).expect(200);
+    await a.patch(api(`/messages/${early}/schedule`)).send({ scheduledFor: new Date(Date.now() - DAY).toISOString() }).expect(400);
+    await due(early);
+    expect(await releases.release(early)).toMatchObject({ result: 'released' });
+
+    // The paid period ends. A job already queued for the other message finds that out in PostgreSQL.
+    await plan({ currentPeriodEnd: new Date(Date.now() - 1000) });
+    await due(late);
+    expect(await releases.release(late)).toEqual({ result: 'blocked', reason: 'paid coverage ended' });
+    expect(await prisma.recipientMessageAccessGrant.count({ where: { messageId: late } })).toBe(0);
+    // Read-only: kept and readable, not changeable.
+    expect((await a.get(api(`/messages/${late}/schedule`)).expect(200)).body).toMatchObject({ releaseBlockedReason: 'PLAN_ENDED' });
+    await a.patch(api(`/messages/${late}/schedule`)).send({ scheduledFor: inADay() }).expect(402);
+
+    // A new purchase never sends it late by itself; a new time does.
+    await plan(active);
+    expect(await releases.release(late)).toMatchObject({ result: 'blocked' });
+    expect((await a.patch(api(`/messages/${late}/schedule`)).send({ scheduledFor: inADay() }).expect(200)).body).toMatchObject({ releaseBlockedReason: null });
+    await due(late);
+    expect(await releases.release(late)).toMatchObject({ result: 'released' });
+  });
+
+  it('Task 24: a renewal Stripe has not reported yet waits without being held, then goes out', async () => {
+    const id = await scheduled(await person('other', 'Zoe'), { triggerType: 'FIXED_DATE', scheduledFor: inADay() });
+    await due(id);
+    await plan({ ...active, currentPeriodEnd: new Date(Date.now() - 1000) });
+    expect(await releases.release(id)).toEqual({ result: 'blocked', reason: 'subscription not settled' });
+    expect(await prisma.messageSchedule.findUniqueOrThrow({ where: { messageId: id } })).toMatchObject({ releaseBlockedAt: null });
+    await plan(active);
+    expect(await releases.release(id)).toMatchObject({ result: 'released' });
+  });
+
+  it('Task 24: a yearly message skips a year that falls after paid coverage, and the next year stays planned', async () => {
+    const id = await scheduled(await person('other', 'Leo', '1990-05-01'), { triggerType: 'BIRTHDAY', timezone: 'Australia/Perth', localTime: '09:00', lastYear: new Date().getUTCFullYear() + 10 });
+    const pending = () => prisma.messageRecipientRelease.findMany({ where: { messageId: id }, select: { id: true, occurrenceYear: true, releasedAt: true } });
+    const [first] = await pending();
+    await prisma.messageRecipientRelease.update({ where: { id: first.id }, data: { dueAt: new Date(Date.now() - 1000) } });
+    await plan({ subscriptionStatus: 'canceled', currentPeriodEnd: new Date(Date.now() - 1000) });
+    expect(await releases.releaseOccurrence(first.id)).toMatchObject({ result: 'blocked' });
+    expect(await pending()).toEqual([{ id: expect.not.stringMatching(first.id), occurrenceYear: first.occurrenceYear + 1, releasedAt: null }]);
+    expect(await prisma.messageRelease.count({ where: { messageId: id } })).toBe(0);
+    await plan(active);
   });
 });

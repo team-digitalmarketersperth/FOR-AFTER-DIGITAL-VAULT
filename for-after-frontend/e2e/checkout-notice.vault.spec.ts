@@ -21,14 +21,10 @@ test('Checkout: the after-death notice is shown, starts unticked and must be acc
   });
 
   await page.goto('/settings/plan/choose');
-  const notice = page.getByRole('region', { name: 'After-death cancellation and scheduled messages' });
-  await expect(notice).toContainText(
-    'If an authorised For After administrator verifies your death, your subscription will be scheduled to end at the close of your current paid billing period and will not renew.',
-  );
-  await expect(notice).toContainText(
-    'Any scheduled messages that have not already been released will not be released after verification, even during the remaining paid period.',
-  );
-  const box = notice.getByRole('checkbox', { name: /^I understand that if an authorised For After administrator verifies my death/ });
+  const notice = page.getByRole('region', { name: 'Before you subscribe' });
+  await expect(notice).toContainText('We email you 3 days and 1 day before each renewal.');
+  await expect(notice).toContainText('Your plan stops renewing, so your saved payment method is not charged again, unless');
+  const box = notice.getByRole('checkbox', { name: /^I understand that my plan renews automatically until I cancel/ });
   await expect(box).not.toBeChecked();
   // The notice comes before every way to buy, and none works until it is accepted.
   const buy = page.getByRole('main').getByRole('listitem').getByRole('button');
@@ -36,7 +32,7 @@ test('Checkout: the after-death notice is shown, starts unticked and must be acc
   expect(count).toBeGreaterThan(0);
   expect((await notice.boundingBox())!.y).toBeLessThan((await buy.first().boundingBox())!.y);
   for (let i = 0; i < count; i++) await expect(buy.nth(i)).toBeDisabled();
-  await expect(page.getByText('Tick the after-death notice above to continue.').first()).toBeVisible();
+  await expect(page.getByText('Tick the notice above to continue.').first()).toBeVisible();
 
   await box.check();
   for (let i = 0; i < count; i++) await expect(buy.nth(i)).toBeEnabled();
@@ -45,7 +41,7 @@ test('Checkout: the after-death notice is shown, starts unticked and must be acc
   expect(sent).toEqual([]);
   await box.check();
   await buy.first().click();
-  await expect.poll(() => sent).toEqual([{ ...billing.checkoutOptions[0], afterDeathPolicyVersion: '2026-12-23' }]);
+  await expect.poll(() => sent).toEqual([{ ...billing.checkoutOptions[0], afterDeathPolicyVersion: '2026-12-26' }]);
 
   // A new visit asks again.
   await page.reload();

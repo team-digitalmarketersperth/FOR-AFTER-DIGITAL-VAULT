@@ -288,7 +288,7 @@ as an admin: an operator sets `User.role`.
   case has no recorded confirmation requirement and cannot be verified.` for an older case without one).
 - One transaction sets `VERIFIED`, `verifiedAt = now`, `verifiedDeathAt`, `verifiedByUserId`, `adminDecisionNote`,
   `resolvedAt`, sets the account holder to `PASSED` (§7), writes the subscription cancellation request
-  (`AfterDeathCancellation`, [billing.md §7](billing.md)) and `ADMIN_VERIFIED`. Unreleased messages stop there (§6).
+  (`AfterDeathCancellation`, [billing.md §7](billing.md)) and `ADMIN_VERIFIED`. Scheduled messages go on (§6).
 - Already `VERIFIED`, `REJECTED` or `CANCELLED` → `409` (never a second verification).
 
 ### Reject
@@ -314,26 +314,16 @@ transaction. PostgreSQL row locking guarantees exactly one wins; the others see 
 
 ---
 
-## 6. What a verified death stops
+## 6. What a verified death changes
 
-After-death policy (product owner, 2026-12-23; billing side: [billing.md §7](billing.md#7-after-a-verified-death-decided-2026-12-23-built-not-released)).
-A report, a safeguard or a review changes no delivery: scheduled messages carry on until an admin verifies.
+Product owner, 2026-12-26 (Task 24; on the Task 24 branch, not deployed). Billing side: [billing.md §7](billing.md#7-after-a-verified-death). The 2026-12-23 rule that stopped every unreleased message is replaced.
 
-**From the moment the verification commits, nothing more is released:** one-time dates, yearly occurrences and the after-death
-triggers (`ON_DEATH`, `AFTER_DEATH`, `ANNUAL_AFTER_DEATH`), including overdue ones and ones with a job already queued. The rows
-are kept as they were (`SCHEDULED`); nothing is deleted. Messages released before stay available to their Recipients.
-
-**The boundary is the account holder's `User` row.** Verification locks it `FOR UPDATE` and sets `PASSED`. Every release
-(`MessageReleaseService.release` and `releaseOccurrence`, the only two ways to release) locks it `FOR SHARE` and refuses when it is
-`PASSED` (`stale: owner death verified`). Whichever commits first wins:
-- verification first: the waiting release finds `PASSED` and writes nothing;
-- release first: verification waits, then commits. That release stands and **cannot be recalled**; its email or SMS notice may be
-  sent after the verification.
-
-The release reconciler no longer queues anything for a `PASSED` account holder. Since verification was the only thing that ever
-released an after-death trigger, those triggers can now **never** be released. The app no longer offers them, and a message that
-still has one tells its owner to choose another time. The API refuses new ones (400) and keeps
-existing ones readable and changeable ([api.md](api.md)).
+- **Scheduled messages go on.** One-time dates and yearly occurrences are released at their own times, under the same rules as for a living Customer:
+  only while the plan covers them ([billing.md §10](billing.md#10-renewal-reminders-and-sending-after-a-plan-ends-task-24)).
+- **After-death triggers** (`ON_DEATH`, `AFTER_DEATH`, `ANNUAL_AFTER_DEATH`) are never released. The app does not offer them, the API refuses new ones (400) and
+  existing ones stay readable and changeable ([api.md](api.md)).
+- **The subscription** stops renewing after the last release with an end; unpaid invoices are paused for review.
+- Messages released before stay available. Nothing is deleted.
 
 `DeathTriggeredMessageActivation` and `deathTriggersActivatedAt` are no longer written; existing rows are history.
 
@@ -363,7 +353,7 @@ PostgreSQL is the source of truth; Redis/BullMQ only accelerates execution.
 | `death-verification` queue | One delayed job per active safeguard: id `death-verification-safeguard-<caseId>` (BullMQ forbids a single `:` in custom ids), payload `{caseId}` only |
 | Safeguard worker | Re-reads PostgreSQL. Due → `READY_FOR_REVIEW`. Early → moved back to delayed for the stored `safeguardEndsAt`. Cancelled/rejected/verified/advanced → no-op |
 | Death reconciler (startup + every `DEATH_VERIFICATION_RECONCILE_INTERVAL_SECONDS`) | ① `PENDING` cases with a report and no notice → send notice (retry). ② `SAFEGUARD_ACTIVE` → overdue ones advance now, others get their job ensured. |
-| Release reconciler (Step 12) | Skips every message of a `PASSED` account holder (§6) |
+| Release reconciler (Step 12) | Same for a `PASSED` account holder as for a living one (§6) |
 
 The safeguard worker and the death reconciler run only in the worker process (`DeathVerificationProcessor`, Phase 17B);
 the API sends the safety notice right after a report and queues the safeguard job, and the reconciler retries anything

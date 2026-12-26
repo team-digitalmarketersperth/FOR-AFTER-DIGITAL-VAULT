@@ -1,8 +1,9 @@
+import type { ConfigService } from '@nestjs/config';
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import {
   createAccessGrants,
-  MessageReleaseService, OWNER_DEATH_VERIFIED,
+  MessageReleaseService,
   senderDisplayName,
 } from './message-release.service.js';
 
@@ -36,15 +37,15 @@ const message = (over: object = {}) => ({
 });
 
 // `status` = what the FOR UPDATE row lock returns (null = no live row).
-const setup = (status: string | null = 'SCHEDULED', row = message(), owner = 'ACTIVE') => {
+const setup = (status: string | null = 'SCHEDULED', row = message()) => {
   const tx = {
-    // The Message lock, then the owner's.
-    $queryRaw: vi.fn().mockResolvedValueOnce(status ? [{ status }] : []).mockResolvedValue([{ status: owner }]),
+    $queryRaw: vi.fn().mockResolvedValue(status ? [{ status }] : []),
     message: {
       findUniqueOrThrow: vi.fn().mockResolvedValue(row),
       update: vi.fn().mockResolvedValue({}),
     },
     messageRelease: { create: vi.fn().mockResolvedValue({ id: RELEASE_ID }) },
+    afterDeathCancellation: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
     messageSchedule: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     messageRecipient: { findMany: vi.fn().mockResolvedValue(assigned) },
     recipientMessageAccessGrant: {
@@ -73,7 +74,7 @@ const setup = (status: string | null = 'SCHEDULED', row = message(), owner = 'AC
     $transaction,
     service: new MessageReleaseService({
       $transaction,
-    } as unknown as PrismaService),
+    } as unknown as PrismaService, { get: () => undefined } as unknown as ConfigService),
   };
 };
 
@@ -136,11 +137,13 @@ describe('MessageReleaseService', () => {
     );
   });
 
-  it('owner death verified: a queued, overdue job never releases; the owner row is locked until commit', async () => {
-    const { tx, service } = setup('SCHEDULED', message(), 'PASSED');
-    expect(await service.release(ID, NOW)).toEqual({ result: 'stale', reason: OWNER_DEATH_VERIFIED });
-    expect(tx.$queryRaw.mock.calls[1][0].join('?')).toMatch(/FROM "User"[\s\S]*FOR SHARE/);
-    noWrites(tx);
+  it('a release asks a waiting after-death cancellation to look again, in the same transaction (Task 24)', async () => {
+    const { tx, service } = setup();
+    await service.release(ID, NOW);
+    expect(tx.afterDeathCancellation.updateMany).toHaveBeenCalledWith({
+      where: { confirmedAt: null, user: { messages: { some: { id: ID } } } },
+      data: { nextAttemptAt: NOW },
+    });
   });
 
   it('is idempotent: already RELEASED or an existing MessageRelease → no-op', async () => {

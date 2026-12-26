@@ -466,6 +466,11 @@ export type BillingNoticeTemplateKind =
   | 'PAYMENT_FAILED'
   | 'GRACE_REMINDER'
   | 'GRACE_ENDED'
+  | 'RENEWAL_REMINDER_3_DAYS'
+  | 'RENEWAL_REMINDER_1_DAY'
+  | 'PRICE_INCREASE'
+  | 'RETENTION_30_DAYS'
+  | 'RETENTION_7_DAYS'
   | 'PAYMENT_RECOVERED'
   | 'CANCELLED_NONPAYMENT';
 
@@ -474,19 +479,65 @@ const utcDate = (d: Date) =>
   `${d.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })} (UTC)`;
 
 /**
- * Step 3 billing emails. Facts only: no amounts, card details or private content. The link opens the signed-in plan
+ * Step 3 billing emails. Facts only: no amounts (except an announced price increase), card details or private content. The link opens the signed-in plan
  * page (Manage billing creates a fresh Stripe portal session there); it is never a stored portal URL.
  */
 export function billingNotice(
   kind: BillingNoticeTemplateKind,
-  input: { appBaseUrl: string; firstName?: string | null; graceEndsAt?: Date | null },
+  input: {
+    appBaseUrl: string;
+    firstName?: string | null;
+    graceEndsAt?: Date | null;
+    /** at: the renewal, the date a new price applies from, or the proposed removal date. */
+    renewal?: { at: Date; tier: string | null; interval: string | null };
+    price?: { fromCents: number; toCents: number } | null;
+  },
 ): RenderedEmail {
   const url = `${input.appBaseUrl}/settings/plan`;
   const name = input.firstName?.replace(/\s+/g, ' ').trim();
   const greeting = name ? `Hi ${name},` : 'Hello,';
   const until = input.graceEndsAt ? utcDate(input.graceEndsAt) : null;
   const howTo = 'Sign in to For After and open Your plan, then choose Manage billing to update your payment method.';
+  const r = input.renewal;
+  const renewsOn = r ? utcDate(r.at) : 'its renewal date';
+  const planName = r?.tier === 'PREMIUM' ? 'For After Premium' : r?.tier === 'COMPLETE' ? 'For After Complete' : 'For After';
+  const billed = r?.interval === 'annual' ? ', billed yearly,' : r?.interval === 'monthly' ? ', billed monthly,' : '';
+  const renewalReminder = {
+    subject: `Your For After plan renews on ${renewsOn}`,
+    lines: [
+      `Your ${planName} plan${billed} renews automatically on ${renewsOn}. Your saved payment method will be charged then.`,
+      'If you want it to continue, there is nothing you need to do.',
+      `To see the amount, change your payment method or cancel, sign in to For After, open Your plan and choose Manage billing before ${renewsOn}. There is no cancellation fee. If you cancel, you keep full access until that date.`,
+      'If you can’t use Manage billing, email info@forafter.com.au.',
+    ],
+    cta: 'Open Your plan',
+  };
+  const aud = (cents: number) => `A$${(cents / 100).toFixed(2)}`;
+  const every = r?.interval === 'annual' ? ' a year' : r?.interval === 'monthly' ? ' a month' : '';
+  const retention = {
+    subject: `Your saved For After content is due to be removed on ${renewsOn}`,
+    lines: [
+      `Your paid plan has ended. You can still sign in, read and delete what you saved, but it is due to be removed on ${renewsOn}.`,
+      'To keep it, sign in to For After, open Your plan and choose a plan before that date. Or open and save anything you want to keep.',
+      'If you need more time or have a question, email info@forafter.com.au.',
+    ],
+    cta: 'Open Your plan',
+  };
   const content: Record<BillingNoticeTemplateKind, { subject: string; lines: string[]; cta: string | null }> = {
+    RENEWAL_REMINDER_3_DAYS: renewalReminder,
+    RENEWAL_REMINDER_1_DAY: renewalReminder,
+    PRICE_INCREASE: {
+      subject: 'The price of your For After plan is changing',
+      lines: [
+        `The price of your ${planName} plan is changing${input.price ? ` from ${aud(input.price.fromCents)}${every} to ${aud(input.price.toCents)}${every}` : ''}.`,
+        `The new price applies from your first renewal on or after ${renewsOn}. Until then you pay your current price.`,
+        'If you don’t want to continue at the new price, sign in to For After, open Your plan and choose Manage billing to cancel before that renewal. There is no cancellation fee, and you keep full access until your paid period ends.',
+        'If you can’t use Manage billing, email info@forafter.com.au.',
+      ],
+      cta: 'Open Your plan',
+    },
+    RETENTION_30_DAYS: retention,
+    RETENTION_7_DAYS: retention,
     PAYMENT_FAILED: {
       subject: 'We couldn’t process your For After payment',
       lines: [
@@ -500,7 +551,7 @@ export function billingNotice(
       subject: 'Your For After payment is still outstanding',
       lines: [
         'The payment for your For After plan renewal still hasn’t gone through.',
-        `Your plan stays fully available until ${until ?? 'the end of your grace period'}. After that, paid features pause until the payment is made.`,
+        `Your plan stays fully available until ${until ?? 'the end of your grace period'}. After that, paid features pause and scheduled messages are not sent until the payment is made.`,
         howTo,
       ],
       cta: 'Open Your plan',
@@ -509,7 +560,7 @@ export function billingNotice(
       subject: 'Your For After paid features are paused',
       lines: [
         'The payment for your For After plan renewal didn’t go through, and the grace period has ended, so paid features are paused.',
-        'Everything you have saved is kept. Nothing is deleted or released because of this.',
+        'Everything you have saved is kept. Nothing is deleted or released because of this. Scheduled messages are not sent while your plan is paused; any that come due will need a new date.',
         howTo,
       ],
       cta: 'Open Your plan',
@@ -523,7 +574,7 @@ export function billingNotice(
       subject: 'Your For After subscription has ended',
       lines: [
         'Your For After subscription has ended because the renewal payment couldn’t be completed.',
-        'Everything you have saved is kept. Nothing is deleted or released because of this.',
+        'Everything you have saved is kept. Nothing is deleted or released because of this. Scheduled messages are not sent without an active plan; any that come due will need a new date.',
         'To use paid features again, sign in to For After, open Your plan and choose a plan.',
       ],
       cta: 'Open Your plan',
@@ -540,4 +591,19 @@ export function billingNotice(
     ),
     text: `For After\n\n${c.subject}\n\n${body.join('\n\n')}\n\n${c.cta ? `${c.cta}: ${url}\n\n` : ''}${FOOTER}\n`,
   };
+}
+
+/** Task 24: a billing notice for a customer whose death is verified. Staff only; nobody else has been told. */
+export function deceasedBillingNotice(accountId: string, subject: string, date: Date) {
+  const text = `For After operations alert
+
+A billing notice came due for an account with a verified death. It was not sent to the customer's address, a relative, a recipient or a Trusted Contact.
+
+Account: ${accountId}
+Notice: ${subject}
+Date it is about: ${utcDate(date)}
+
+After a verified death a plan does not renew unless staff approve that renewal. Without an approval it ends on its paid date, and messages dated later are not sent. Open the case in Admin > Death verification and record a decision before the date. Share billing information only with a person whose legal authority for this customer has been verified. This email is not permission to charge the saved card.
+`;
+  return { subject: 'Billing notice for an account with a verified death', text, html: `<pre>${text.replace(/[<>&]/g, '')}</pre>` };
 }

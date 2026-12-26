@@ -14,6 +14,8 @@ import {
   type AuditFilters,
   type AuditLog,
   type CaseFilters,
+  type AfterDeathCase,
+  type AfterDeathEntryInput,
   type DeathCaseDetail,
   type CasePage,
   type DeadLetter,
@@ -503,6 +505,23 @@ export function useReactivateUser(id: string) {
     mutationKey: ['admin', 'users', 'reactivate'],
     mutationFn: (reason) => adminApi.reactivate(id, reason),
     onSettled: () => refresh(qc, adminKeys.users),
+  });
+}
+
+export const useAfterDeathCase = (caseId: string) =>
+  useQuery<AfterDeathCase, ApiError>({
+    queryKey: adminKeys.afterDeath(caseId),
+    queryFn: ({ signal }) => adminApi.afterDeathCase(caseId, signal),
+  });
+
+export function useAddAfterDeathEntry(caseId: string) {
+  const qc = useQueryClient();
+  return useMutation<AfterDeathCase, ApiError, AfterDeathEntryInput>({
+    mutationKey: ['admin', 'death-verifications', 'after-death'],
+    mutationFn: (input) => adminApi.addAfterDeathEntry(caseId, input),
+    onSuccess: (data) => qc.setQueryData(adminKeys.afterDeath(caseId), data),
+    // A refusal can mean it changed meanwhile.
+    onError: () => void qc.invalidateQueries({ queryKey: adminKeys.afterDeath(caseId) }),
   });
 }
 

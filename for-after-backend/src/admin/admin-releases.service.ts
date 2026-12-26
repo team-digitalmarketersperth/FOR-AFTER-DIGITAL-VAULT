@@ -5,10 +5,9 @@ import {
   Prisma,
   ReleaseNotificationStatus,
   ReleaseTriggerType as T,
-  UserStatus,
 } from '../generated/prisma/client.js';
 import { paginate } from '../audit/audit-log.service.js';
-import { releaseDueAt } from '../message-release/message-release.service.js';
+import { RELEASE_BLOCKED_FAILED, releaseDueAt } from '../message-release/message-release.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { ReleaseListQueryDto } from './dto/admin.dto.js';
 
@@ -31,8 +30,7 @@ const OPEN_CASE: DeathVerificationCaseStatus[] = [
 
 /**
  * "Past due, not yet released": the release reconciler's own due rules with
- * the horizon at `now`, for live SCHEDULED Messages of owners without a
- * verified death (those are stopped, not late). Shared by the Overview
+ * the horizon at `now`, for live SCHEDULED Messages. Shared by the Overview
  * count and the Releases filter so both count the same Messages. Includes
  * releases the worker refused (for example no live recipients); it is not a
  * claim that the worker is late.
@@ -40,7 +38,6 @@ const OPEN_CASE: DeathVerificationCaseStatus[] = [
 export const pastDueWhere = (now: Date): Prisma.MessageWhereInput => ({
   status: MessageStatus.SCHEDULED,
   deletedAt: null,
-  owner: { status: { not: UserStatus.PASSED } },
   OR: [
     {
       schedule: {
@@ -72,13 +69,10 @@ export type ReleaseAssessment =
   | 'scheduled'
   | 'recurring'
   | 'awaiting_death_verification'
-  // After-death policy (docs/billing.md §7): the owner's death was verified first, so it never releases.
-  | 'stopped_death_verified'
   | 'no_schedule';
 
 type AssessInput = {
   status: MessageStatus;
-  owner: { status: UserStatus };
   schedule: { triggerType: T; scheduledFor: Date | null; afterDeathDays: number | null; createdAt: Date } | null;
   deathActivation: {
     triggerType: T;
@@ -91,7 +85,6 @@ type AssessInput = {
 export function assessRelease(m: AssessInput, now: Date): ReleaseAssessment {
   if (m.status === MessageStatus.RELEASED) return 'released';
   if (m.status === MessageStatus.CANCELLED) return 'cancelled';
-  if (m.owner.status === UserStatus.PASSED) return 'stopped_death_verified';
   const s = m.schedule;
   if (!s) return 'no_schedule';
   // Same predicates as pastDueWhere.
@@ -119,6 +112,11 @@ const SORT = {
   createdAt: (dir: Prisma.SortOrder) => [{ createdAt: dir }],
   scheduledFor: (dir: Prisma.SortOrder) => [{ schedule: { scheduledFor: { sort: dir, nulls: 'last' as const } } }],
 } satisfies Record<string, (dir: Prisma.SortOrder) => Prisma.MessageOrderByWithRelationInput[]>;
+
+/** Task 24: a yearly release held after a day of failures (failedAt); one-time ones carry the reason on the schedule. */
+const FAILED_YEAR = { where: { releasedAt: null, failedAt: { not: null } }, select: { id: true }, take: 1 };
+const heldFor = (m: { status: MessageStatus; schedule: { releaseBlockedReason: string | null } | null; recipientReleases: unknown[] }) =>
+  m.status !== MessageStatus.SCHEDULED ? null : (m.schedule?.releaseBlockedReason ?? (m.recipientReleases.length ? RELEASE_BLOCKED_FAILED : null));
 
 export const RELEASE_NOT_FOUND = 'Release not found.';
 
@@ -163,7 +161,6 @@ export class AdminReleasesService {
         select: {
           id: true,
           ownerUserId: true,
-          owner: { select: { status: true } },
           status: true,
           updatedAt: true,
           schedule: {
@@ -178,6 +175,7 @@ export class AdminReleasesService {
               deathVerificationCase: { select: { status: true } },
             },
           },
+          recipientReleases: FAILED_YEAR,
           _count: { select: { recipientReleases: { where: { releasedAt: null, dueAt: { lte: now } } } } },
         },
       }),
@@ -212,7 +210,7 @@ export class AdminReleasesService {
           releasedAt: r.release?.releasedAt ?? null,
           assessment,
           // Readiness S2-005: why the worker refused it (still listed as past due, as documented), and since when.
-          releaseBlockedReason: r.schedule?.releaseBlockedReason ?? null,
+          releaseBlockedReason: heldFor(r),
           releaseBlockedAt: r.schedule?.releaseBlockedAt ?? null,
           // Only while the release is waiting for a death to be verified.
           deathCaseStatus: waiting?.status ?? null,
@@ -234,8 +232,9 @@ export class AdminReleasesService {
         owner: { select: { status: true } },
         status: true,
         schedule: {
-          select: { triggerType: true, scheduledFor: true, afterDeathDays: true, createdAt: true, updatedAt: true },
+          select: { triggerType: true, scheduledFor: true, afterDeathDays: true, createdAt: true, updatedAt: true, releaseBlockedReason: true },
         },
+        recipientReleases: FAILED_YEAR,
         release: {
           select: {
             id: true,
@@ -334,6 +333,7 @@ export class AdminReleasesService {
       accountId: m.ownerUserId,
       status: m.status,
       assessment: assessRelease({ ...m, pastDueOccurrences: occPastDue }, now),
+      releaseBlockedReason: heldFor(m),
       liveRecipients: m._count.recipients,
       schedule: m.schedule && {
         triggerType: m.schedule.triggerType,

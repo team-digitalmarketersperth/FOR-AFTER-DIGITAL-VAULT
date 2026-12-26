@@ -21,10 +21,7 @@ import { MediaStorage } from '../src/media/storage/media-storage.service.js';
 import { FakeMediaStorage } from './fake-media-storage.js';
 import { MessageReleaseQueue } from '../src/message-release/message-release-queue.service.js';
 import { MessageReleaseReconciler } from '../src/message-release/message-release-reconciler.service.js';
-import {
-  MessageReleaseService,
-  OWNER_DEATH_VERIFIED,
-} from '../src/message-release/message-release.service.js';
+import { MessageReleaseService } from '../src/message-release/message-release.service.js';
 import { MessageSchedulesModule } from '../src/message-schedules/message-schedules.module.js';
 import { MessagesModule } from '../src/messages/messages.module.js';
 import type { OtpDeliveryInput } from '../src/otp-auth/otp-auth.service.js';
@@ -281,7 +278,7 @@ describe('Death verification workflow (e2e)', () => {
     }
   });
 
-  describe('happy path: report → safeguard → review → VERIFIED → nothing more is released', () => {
+  describe('happy path: report → safeguard → review → VERIFIED → scheduled messages go on', () => {
     it('report starts the safeguard only after the safety notice is sent', async () => {
       const setup = await setupCustomer('lisa', [
         { title: 'On death', schedule: { triggerType: 'ON_DEATH' } },
@@ -314,6 +311,7 @@ describe('Death verification workflow (e2e)', () => {
             triggerType: 'ANNIVERSARY',
             timezone: 'Australia/Perth',
             localTime: '09:00',
+            lastYear: new Date().getUTCFullYear() + 10,
             annualMonth: 6,
             annualDay: 15,
           },
@@ -508,8 +506,8 @@ describe('Death verification workflow (e2e)', () => {
       ).toEqual([expect.objectContaining({ confirmedAt: null, failures: 0 })]);
     });
 
-    it('nothing unreleased goes out: one-time, yearly and after-death, even overdue with a job already queued', async () => {
-      const unreleased = [ids.onDeath, ids.afterOverdue, ids.afterFuture, ids.fixed, ids.annual, ids.yearly];
+    it('scheduled messages go out at their own times after verification; after-death timings never do (Task 24)', async () => {
+      const never = [ids.onDeath, ids.afterOverdue, ids.afterFuture, ids.annual];
       const occ = await prisma.messageRecipientRelease.findFirstOrThrow({
         where: { messageId: ids.yearly, releasedAt: null },
       });
@@ -520,29 +518,29 @@ describe('Death verification workflow (e2e)', () => {
       const queue = app.get(MessageReleaseQueue);
       await queue.ensure(ids.fixed, past);
       await queue.ensureOccurrence(ids.yearly, occ.id, past);
-      await until(async () => (await releaseQueue.getJobCounts('completed')).completed >= 3); // with the living release
+      await until(async () => (await statusOf(ids.fixed)) === 'RELEASED');
+      await until(async () => !!(await prisma.messageRecipientRelease.findUniqueOrThrow({ where: { id: occ.id } })).releasedAt);
       const releases = app.get(MessageReleaseService);
-      const stopped = { result: 'stale', reason: OWNER_DEATH_VERIFIED };
-      for (const id of unreleased) expect(await releases.release(id)).toEqual(stopped);
-      expect(await releases.releaseOccurrence(occ.id)).toEqual(stopped);
+      for (const id of never) expect(await releases.release(id)).toMatchObject({ result: 'stale' });
       await app.get(MessageReleaseReconciler).reconcile();
       await app.get(DeathVerificationQueue).reconcile();
       await sleep(1000);
 
-      for (const id of unreleased) expect(await statusOf(id)).toBe('SCHEDULED'); // kept, not deleted
-      const where = { messageId: { in: unreleased } };
+      expect(await statusOf(ids.yearly)).toBe('SCHEDULED'); // next year is planned
+      for (const id of never) expect(await statusOf(id)).toBe('SCHEDULED'); // kept, not deleted
+      const where = { messageId: { in: never } };
       expect(await prisma.messageRelease.count({ where })).toBe(0);
       expect(await prisma.recipientMessageAccessGrant.count({ where })).toBe(0);
       expect(await prisma.messageRecipientRelease.count({ where: { ...where, releasedAt: { not: null } } })).toBe(0);
     });
 
-    it('what was released before stays available to the Recipient; the rest never appears', async () => {
+    it('what was released, before or after, is available to the Recipient; after-death timings never appear', async () => {
       const sofia = await otpSignIn('recipient-auth', SOFIA);
       const { body } = await sofia.get(api('/recipient/messages')).expect(200);
-      expect(body.map((m: { title: string }) => m.title)).toEqual(['Released while living']);
+      expect(body.map((m: { title: string }) => m.title).sort()).toEqual(['Every year on a date', 'Fixed date', 'Released while living']);
       const one = await sofia.get(api(`/recipient/messages/${ids.released}`)).expect(200);
       expect(one.body.textContent).toBe('Fictional death-trigger text.');
-      await sofia.get(api(`/recipient/messages/${ids.fixed}`)).expect(404);
+      await sofia.get(api(`/recipient/messages/${ids.onDeath}`)).expect(404);
     });
 
     it('the verified Customer can no longer sign in or use an old session; admins still can', async () => {

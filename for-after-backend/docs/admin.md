@@ -278,7 +278,7 @@ arbitrary Redis key:
 
 | Public name | Queue | Env |
 |---|---|---|
-| `message-release` | Step 12 release jobs (never for an owner with a verified death) | `RELEASE_QUEUE_NAME` |
+| `message-release` | Step 12 release jobs | `RELEASE_QUEUE_NAME` |
 | `death-verification` | Step 15 safeguard jobs | `DEATH_VERIFICATION_QUEUE_NAME` |
 | `email-delivery` | Step 24 "a message is waiting" emails; payload `{ notificationId }` only, shown as "Email <id>" ([email setup](email-production-setup.md)) | `EMAIL_QUEUE_NAME` |
 
@@ -449,7 +449,7 @@ and sections that could not be loaded. "Nothing in these counts needs attention 
 section loaded, every count is zero and PostgreSQL and Redis are healthy. Links use only filters the target pages read
 (`/admin/users?role=CUSTOMER&status=…`, `/admin/death-verifications?status=…`, `/admin/system/queues`).
 
-**Not measured (gaps):** worker liveness, scanner health, held releases (no "held" state exists), uncertain delivery
+**Not measured (gaps):** worker liveness, scanner health, a count of held releases (the Releases list and detail show the reason, §16), uncertain delivery
 outcomes (no tracking), upload/scan states (`MediaAssetStatus` has no scan state: `PENDING_UPLOAD` means not yet uploaded
 and `FAILED` mixes malware and verification failures across five tables), registrations by date range on the Users page.
 
@@ -491,6 +491,9 @@ event label, anniversary date, recipient name or contact, evidence, payload, pro
 selected; dead letters show only their `errorCode` category) or URL. The account is its User id (link to the existing
 Users page, which keeps its own audited view). No text search exists.
 
+**Held releases (Task 24).** List and detail return `releaseBlockedReason`, null unless the message is still `SCHEDULED`: `PLAN_ENDED`, `RELEASE_FAILED` (also when one yearly
+occurrence failed for good), `DEATH_REVIEW` or `STOP_APPROVED` (a verified representative's request). The page shows it in words. A `RELEASE_FAILED` message can be retried from Dead letters; the others can't.
+
 **Current assessment** (computed per request at `evaluatedAt`, never persisted; the worker re-checks everything in its own
 transaction before releasing, so this is a snapshot, not permission):
 
@@ -500,7 +503,6 @@ transaction before releasing, so this is a snapshot, not permission):
 | `cancelled` (Cancelled) | `Message.status = CANCELLED` |
 | `past_due` (Past due, not yet released) | `SCHEDULED` and the reconciler's due rule holds at `now` (`pastDueWhere`, shared with the Overview): FIXED_DATE/CUSTOM_EVENT `scheduledFor ≤ now`; NOW; a pending yearly occurrence with `dueAt ≤ now`; or an ON_DEATH/AFTER_DEATH activation with a `VERIFIED` case and `dueAt ≤ now` |
 | `recurring` (Recurring) | BIRTHDAY / ANNIVERSARY, or ANNUAL_AFTER_DEATH after activation, with no occurrence due yet |
-| `stopped_death_verified` (Stopped, death verified) | Not released, and the owner is `PASSED`: it never will be. Takes precedence over every state below; never past due |
 | `awaiting_death_verification` (After-death timing, not released) | ON_DEATH / AFTER_DEATH where `releaseDueAt()` (the release service's own pure policy function) gives no date, or ANNUAL_AFTER_DEATH without an activation. Never past due because of age. The owner's newest open case status and safeguard end are shown alongside |
 | `scheduled` (Scheduled) | anything else not yet due |
 | `no_schedule` (Scheduled, no schedule found) | `SCHEDULED` with no `MessageSchedule` row (the worker would report it stale) |

@@ -35,6 +35,14 @@ export const BillingBadge = ({ b }: { b: BillingSummary | null }) =>
   b ? <Badge tone={ACCESS_TONE[b.state]}>{ACCESS_LABEL[b.state]}</Badge> : <span className="text-foreground-muted">—</span>;
 
 /** Admin → Users detail: the same summary, for SUPER_ADMIN viewers only (the API omits it otherwise). */
+const AFTER_DEATH_RENEWAL = {
+  CANCELLED: 'future renewals cancelled by a person with authority',
+  ENDING: 'will not renew',
+  APPROVED: 'one renewal approved',
+  ON_HOLD: 'renewal on hold, needs a decision on the case',
+  SETTING_UP: 'renewal being put on hold',
+} as const;
+
 export function BillingFacts({ b }: { b: BillingSummary }) {
   return (
     <>
@@ -441,11 +449,11 @@ function Records({ data, filters, nav }: { data: BillingPage; filters: BillingFi
                     )}
                     {b.afterDeathCancellation && (
                       <span className="text-xs text-warning">
-                        {b.afterDeathCancellation.confirmedAt
-                          ? 'Death verified: will not renew'
-                          : b.afterDeathCancellation.failingSince
-                            ? `Death verified: cancellation failing since ${formatTimestamp(b.afterDeathCancellation.failingSince)}`
-                            : 'Death verified: cancellation pending'}
+                        {b.afterDeathCancellation.failingSince
+                          ? `Death verified: the renewal hold is failing since ${formatTimestamp(b.afterDeathCancellation.failingSince)}`
+                          : `Death verified: ${AFTER_DEATH_RENEWAL[b.afterDeathCancellation.renewal ?? 'ENDING']}`}
+                        {b.afterDeathCancellation.collectionPausedAt &&
+                          `. Unpaid invoice paused ${formatTimestamp(b.afterDeathCancellation.collectionPausedAt)}: review in Stripe`}
                       </span>
                     )}
                     {b.syncFailingSince && (
