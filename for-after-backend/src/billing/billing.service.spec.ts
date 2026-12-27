@@ -43,6 +43,23 @@ describe('BillingService launch gate', () => {
     expect(create.mock.calls).toEqual([[{ customer: 'cus_x', return_url: 'https://app.example.test/settings/plan' }]]);
   });
 
+  it('Checkout and the portal return to the first FRONTEND_URL origin only', async () => {
+    const env = { FRONTEND_URL: 'https://app.forafter.com.au/, https://other.example.test', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' };
+    const gateway = new StripeGateway(config(env));
+    const session = vi.fn(async () => ({ id: 'cs_x', url: 'https://checkout.stripe.example/c/x' }));
+    const portal = vi.fn(async () => ({ url: 'https://billing.stripe.example/p/x' }));
+    Object.assign(gateway, { createCheckout: session, createPortal: portal });
+    const db = {
+      checkoutAttempt: { updateMany: async () => ({ count: 1 }) },
+      billingAccount: { findUnique: async () => ({ stripeCustomerId: 'cus_x', stripeSubscriptionId: 'sub_x', livemode: false }) },
+    } as unknown as PrismaService;
+    const billing = new BillingService(db, gateway, config(env));
+    await billing['createSession']({ id: 'a', userId: 'u', priceId: 'price_x', expiresAt: new Date() } as never, 'cus_x');
+    await billing.portal('u');
+    expect(session.mock.calls).toMatchObject([[{ successUrl: 'https://app.forafter.com.au/settings/plan?checkout=success', cancelUrl: 'https://app.forafter.com.au/settings/plan?checkout=cancelled' }]]);
+    expect(portal.mock.calls).toEqual([['cus_x', 'https://app.forafter.com.au/settings/plan']]);
+  });
+
   it('test keys are test mode; only a live key is live mode', () => {
     expect(new StripeGateway(config({ STRIPE_SECRET_KEY: 'sk_test_x' })).livemode).toBe(false);
     expect(new StripeGateway(config({ STRIPE_SECRET_KEY: 'sk_live_x' })).livemode).toBe(true);

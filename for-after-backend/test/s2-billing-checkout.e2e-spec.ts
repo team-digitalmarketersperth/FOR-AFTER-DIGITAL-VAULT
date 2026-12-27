@@ -83,7 +83,7 @@ describe('S2-001 Checkout attempts and duplicate subscriptions (e2e, Stripe fake
     createPortal: vi.fn(async () => ({ url: 'https://billing.stripe.example/p/s2' }) as Stripe.BillingPortal.Session),
     retrievePrice: vi.fn(
       async (id: string) =>
-        ({ id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: id.includes('premium') ? (/annual|year/.test(id) ? 5900 : 599) : /annual|year/.test(id) ? 9900 : 1999, recurring: { interval: id.includes('annual') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price,
+        ({ id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: id.includes('premium') ? (/annual|year/.test(id) ? 6490 : 659) : /annual|year/.test(id) ? 10890 : 2199, recurring: { interval: id.includes('annual') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price,
     ),
     retrieveSubscription: vi.fn(async (id: string) => subs.get(id)!),
     // S2-002 default: one paid invoice covering the subscription's own period (a paid renewal).
@@ -610,6 +610,16 @@ describe('S2-001 Checkout attempts and duplicate subscriptions (e2e, Stripe fake
       expect(fake.createCheckout.mock.calls.length).toBe(created);
       expect(openAtStripe('abe')).toHaveLength(1);
       expect((await attempts('abe')).map((x) => x.status)).toEqual(['OPEN']);
+    });
+
+    it('Task 28: a session still open at a replaced price is closed, and the same plan gets a new session at the current price', async () => {
+      const old = await buy('bea', 'PREMIUM', 'monthly').expect(200);
+      const [attempt] = await attempts('bea');
+      await prisma.checkoutAttempt.update({ where: { id: attempt!.id }, data: { priceId: 'price_s2_old_premium_monthly' } });
+      const next = await buy('bea', 'PREMIUM', 'monthly').expect(200);
+      expect(next.body.url).not.toBe(old.body.url);
+      expect((await attempts('bea')).map((x) => [x.status, x.priceId])).toEqual([['EXPIRED', 'price_s2_old_premium_monthly'], ['OPEN', 'price_s2_premium_monthly']]);
+      expect(openAtStripe('bea').map((s) => s.price)).toEqual(['price_s2_premium_monthly']);
     });
   });
 });

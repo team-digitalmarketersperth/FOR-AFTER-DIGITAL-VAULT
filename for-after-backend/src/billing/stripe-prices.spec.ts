@@ -29,9 +29,9 @@ describe('PriceCatalog (Updated Plans Step 6)', () => {
   });
 
   it('a superseded price keeps its tier for existing subscriptions but is never sold', () => {
-    const c = PriceCatalog.fromConfig(env({ STRIPE_PRICE_PREMIUM_MONTHLY: 'price_pm599', STRIPE_PRICE_PREMIUM_MONTHLY_PREVIOUS: ' price_pm999 ,' }));
-    expect(c.priceFor('PREMIUM', 'monthly')).toBe('price_pm599');
-    expect(c.resolve([item('price_pm999')])).toEqual({ kind: 'mapped', tier: 'PREMIUM', interval: 'monthly' });
+    const c = PriceCatalog.fromConfig(env({ STRIPE_PRICE_PREMIUM_MONTHLY: 'price_pm659', STRIPE_PRICE_PREMIUM_MONTHLY_PREVIOUS: ' price_pm599 ,' }));
+    expect(c.priceFor('PREMIUM', 'monthly')).toBe('price_pm659');
+    expect(c.resolve([item('price_pm599')])).toEqual({ kind: 'mapped', tier: 'PREMIUM', interval: 'monthly' });
     expect(c.options.filter((o) => o.tier === 'PREMIUM')).toEqual([{ tier: 'PREMIUM', interval: 'monthly' }]);
     expect(() => PriceCatalog.fromConfig(env({ STRIPE_PRICE_PREMIUM_MONTHLY_PREVIOUS: 'price_cm' }))).toThrow(/same Stripe price/);
   });
@@ -59,7 +59,7 @@ describe('PriceCatalog (Updated Plans Step 6)', () => {
   });
 
   it('Checkout price checks: this mode, active, AUD, not tax-exclusive, recurring, the intended interval, licensed, the approved amount', () => {
-    const ok = { active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: 599, recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } };
+    const ok = { active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: 659, recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } };
     expect(priceProblem(ok, 'PREMIUM', 'monthly', false)).toBeNull();
     expect(priceProblem(ok, 'PREMIUM', 'annual', false)).toBe('wrong_interval');
     expect(priceProblem({ ...ok, recurring: { ...ok.recurring, interval_count: 3 } }, 'PREMIUM', 'monthly', false)).toBe('wrong_interval');
@@ -74,13 +74,14 @@ describe('PriceCatalog (Updated Plans Step 6)', () => {
     expect(priceProblem({ ...ok, tax_behavior: 'inclusive' }, 'PREMIUM', 'monthly', false)).toBeNull();
     expect(priceProblem({ ...ok, tax_behavior: 'unspecified' }, 'PREMIUM', 'monthly', false)).toBeNull();
     // Exactly the four approved totals, each only for its own tier and interval.
-    for (const [tier, interval, cents] of [['PREMIUM', 'monthly', 599], ['PREMIUM', 'annual', 5900], ['COMPLETE', 'monthly', 1999], ['COMPLETE', 'annual', 9900]] as const) {
+    for (const [tier, interval, cents, replaced] of [['PREMIUM', 'monthly', 659, 599], ['PREMIUM', 'annual', 6490, 5900], ['COMPLETE', 'monthly', 2199, 1999], ['COMPLETE', 'annual', 10890, 9900]] as const) {
       const p = { ...ok, unit_amount: cents, recurring: { ...ok.recurring, interval: interval === 'monthly' ? 'month' : 'year' } };
       expect(priceProblem(p, tier, interval, false)).toBeNull();
       expect(priceProblem({ ...p, unit_amount: cents + 1 }, tier, interval, false)).toBe('wrong_amount');
       expect(priceProblem({ ...p, unit_amount: null }, tier, interval, false)).toBe('wrong_amount');
+      expect(priceProblem({ ...p, unit_amount: replaced }, tier, interval, false)).toBe('wrong_amount'); // Task 28: the old totals
     }
-    expect(priceProblem({ ...ok, unit_amount: 1999 }, 'PREMIUM', 'monthly', false)).toBe('wrong_amount');
+    expect(priceProblem({ ...ok, unit_amount: 2199 }, 'PREMIUM', 'monthly', false)).toBe('wrong_amount');
   });
 });
 

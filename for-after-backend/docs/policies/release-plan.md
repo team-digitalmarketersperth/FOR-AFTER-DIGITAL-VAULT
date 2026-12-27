@@ -64,13 +64,10 @@ permissions the live key already has. It starts no charge and touches no message
 No live API keys and no customer details in the record.
 
 1. **API key permissions: nothing to change.** Invoices: Write and Subscriptions: Write are present (Chrome, 26 December 2026).
-2. **Upcoming-renewal email (7 days before) is on: turn it off.** For After sends the only renewal reminders, 3 days and 1 day before. Capture before and after. Do it when this release is live and
-   before billing starts, so there is never a time with neither. Plan switching in the portal is off: leave it off.
+2. **Upcoming-renewal email (7 days before): leave it on.** Reminders go out 7, 3 and 1 days before: Stripe sends the first, For After the other two. Plan switching in the portal is off: leave it off.
 3. **Cancellation:** at the end of the period, no fee; the portal shows the renewal date and amount.
 4. **Failed payments:** the subscription is cancelled after retries end, as already saved for Task 21. Confirm only.
-5. **New prices, once the owner has confirmed the tax setup:** four AUD, tax-inclusive, recurring prices with quantity 1: Premium 6.59 a month and 64.90 a year; Complete 21.99 a month and 108.90 a year. **Send back:** the four
-   price ids, product ids, amounts, interval and tax behaviour. Do not archive the old prices and do not move any subscription. The app still refuses these
-   amounts; its price check, the settings and the website change together in the pricing task, never one at a time.
+5. **New prices:** done under Task 28, see [release-plan-task28.md](../release-plan-task28.md).
 6. **Reviewing a paused invoice:** in Stripe, open the subscription and its invoice. To collect, resume both. To correct, void or credit the invoice. To write off, mark it uncollectible. Record who decided.
    Pausing is not payment: messages stop 7 days after the last paid period either way.
 7. **Countries for the Privacy Policy:** Singapore is verified for the application, database, sessions, stored files and backups. Read the data location in the Microsoft 365, Twilio, Stripe and Groq

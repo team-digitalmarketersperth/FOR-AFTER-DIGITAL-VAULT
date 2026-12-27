@@ -480,7 +480,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     for (let round = 0; round < 3; round++) {
       const active = await this.prisma.checkoutAttempt.findFirst({ where: { userId, status: { in: ACTIVE_ATTEMPT } } });
       if (active) {
-        const samePlan = active.tier === tier && active.interval === interval;
+        // The price too: a session opened before a price change is closed, never handed out at the old price.
+        const samePlan = active.tier === tier && active.interval === interval && active.priceId === price;
         const open = await this.resolveAttempt(active, account.stripeCustomerId, samePlan, now);
         if (open) {
           if (samePlan && open.url) {

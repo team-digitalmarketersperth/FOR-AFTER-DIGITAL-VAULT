@@ -265,7 +265,7 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     expect(within(complete).getByText(/billed annually/)).toBeInTheDocument();
     // The notice before every purchase, its key terms, and an unticked box: nothing can be bought until it is ticked.
     const notice2 = screen.getByRole('region', { name: 'Before you subscribe' });
-    expect(notice2).toHaveTextContent(/renews automatically .* until you cancel\. We email you 3 days and 1 day before each renewal/);
+    expect(notice2).toHaveTextContent(/renews automatically .* until you cancel\. We email you 7 days, 3 days and 1 day before each renewal/);
     expect(notice2).toHaveTextContent(/verifies your death, nothing is sent because of that\..*Your plan stops renewing.*unless your verified executor or estate administrator, or another person with proven legal authority, approves a renewal/);
     const buy = within(complete).getByRole('button', { name: 'Continue to secure checkout' });
     const accept = within(notice2).getByRole('checkbox', { name: ACKNOWLEDGE });
@@ -278,7 +278,7 @@ describe('Plan page: plans and purchase (Updated Plans Step 7)', () => {
     await userEvent.click(within(complete).getByRole('button', { name: 'Continue to secure checkout' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://checkout.stripe.example/c/test'));
     expect(called('POST', '/billing/checkout')).toHaveLength(1);
-    expect(called('POST', '/billing/checkout')[0]!.body).toEqual({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: '2026-12-26' });
+    expect(called('POST', '/billing/checkout')[0]!.body).toEqual({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: '2026-12-27' });
     expect(document.body.textContent).not.toMatch(NEVER);
     expect(screen.queryByText(/\bsave \d|saving|% off|months free/i)).not.toBeInTheDocument(); // no annual-saving claim
     vi.unstubAllGlobals();

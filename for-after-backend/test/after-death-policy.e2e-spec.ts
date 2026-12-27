@@ -58,7 +58,7 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
       return s as unknown as Stripe.Checkout.Session;
     }),
     retrievePrice: vi.fn(async (id: string) => ({
-      id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: 1999,
+      id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: 2199,
       recurring: { interval: id === PRICE.year ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' },
     }) as Stripe.Price),
     retrieveSubscription: vi.fn(async (id: string) => subs.get(id)!),
