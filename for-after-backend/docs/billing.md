@@ -278,7 +278,7 @@ verification and no Checkout call, and only a verification sets `PASSED`. So no 
 | Their subscriptions | Admin → Billing by account, then the live Stripe customer: status, period end, `cancel_at`, open invoices, subscription schedule | None is `past_due`/`unpaid` (undecided above) or run by a subscription schedule |
 | Messages still `SCHEDULED` for those accounts | Admin → Releases by account | The owner accepts that they stop for good |
 | Living customers with after-death timing | The query, "unreleased messages by timing" | The owner decides whether to tell them it can't be sent |
-| Live key permissions | Stripe → API keys (view only) | Subscriptions **Write** (includes reading), plus what the app already uses: Customers, Checkout Sessions and Customer portal Write, Prices and Invoices Read |
+| Live key permissions | Stripe → API keys (view only) | Subscriptions **Write** (includes reading), plus what the app already uses: Customers, Checkout Sessions, Customer portal and Invoices Write, Prices Read. Nothing else |
 | Operator alert | Railway API service: `OPS_ALERT_EMAIL` is set (name only). The person responsible for that inbox confirms they read it; the setting does not prove it | Set and confirmed. Unset means a failing cancellation is only logged |
 | Cases waiting | Admin → Death verifications, Ready for review | Written down, to compare afterwards |
 | Backup | Latest `backup_fresh` log | Fresh |

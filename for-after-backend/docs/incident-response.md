@@ -136,7 +136,7 @@ Audit rows cannot be edited or deleted (database trigger); corrections are new r
 
 | Stage | Action |
 |---|---|
-| **Contain** | Invalidate all sessions: Redis keys `for_after:sess:*` (Customers and admins), `for_after:admin_auth:challenge:*` (pending admin MFA), `for_after:recipient_sess:*` (Recipients), `for_after:trusted_contact_sess:*` (Trusted Contacts). Rotate `RECIPIENT_OTP_PEPPER` and `TRUSTED_CONTACT_OTP_PEPPER` to invalidate all pending codes; rotate `SESSION_SECRET` |
+| **Contain** | Invalidate all sessions: Redis keys `for_after:sess:*` (Customers), `for_after:admin_sess:*` (admins), `for_after:admin_auth:challenge:*` (pending admin MFA), `for_after:recipient_sess:*` (Recipients), `for_after:trusted_contact_sess:*` (Trusted Contacts). Rotate `RECIPIENT_OTP_PEPPER` and `TRUSTED_CONTACT_OTP_PEPPER` to invalidate all pending codes; rotate `SESSION_SECRET` |
 | **Remediate** | Forced password resets for affected or all Customers |
 | **Notify** | Tell affected users |
 | **Comply** | Notify regulators (e.g. the OAIC in Australia) within mandatory timeframes if PII is exposed |
@@ -163,12 +163,13 @@ Audit rows cannot be edited or deleted (database trigger); corrections are new r
 
 - **Database:** PostgreSQL point-in-time recovery (PITR).
 - **Media storage:** bucket versioning against malicious or accidental deletion.
-- **RPO/RTO:** targets defined and reviewed quarterly; restores tested.
+- **RPO/RTO:** no agreed targets yet. The off-platform copy was decrypted and checked on 2026-12-19; a full restore into a
+  hosted database has not been rehearsed.
 
 ---
 
 ## 10. Contact and escalation
 
-- An on-call rotation ensures 24/7 coverage.
-- Escalation paths define when to involve senior engineering or leadership by severity (**P1 = immediate executive
-  notification**).
+- There is no 24/7 on-call rotation. Uptime, readiness, worker and backup alerts go to the operations mailbox.
+- **To be named by the owner before public registration:** who responds to a P1, their backup, and who decides on
+  customer and regulator notices. Keep names and phone numbers outside this public repository.

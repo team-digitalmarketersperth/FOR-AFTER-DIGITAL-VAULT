@@ -308,16 +308,15 @@ describe('Announcement customer broadcasts (e2e, PostgreSQL, provider mocked)', 
     const mine = await customer('dupe');
     const { id, version } = await newDraft();
     const { reviewToken } = (await review(id, version).expect(200)).body as { reviewToken: string };
-    const op = randomUUID();
-    const [a, b, c] = await Promise.all([
-      confirm(id, { clientOperationId: op, expectedVersion: version, reviewToken }),
-      confirm(id, { clientOperationId: op, expectedVersion: version, reviewToken }),
-      confirm(id, { clientOperationId: randomUUID(), expectedVersion: version, reviewToken }),
-    ]);
-    expect([a.status, b.status].sort((x, y) => x - y)).toEqual([202, 202]);
-    expect(a.body.id).toBe(b.body.id);
-    expect(c.status).toBe(409);
-    expect(a.headers['cache-control']).toBe('no-store');
+    const [op1, op2] = [randomUUID(), randomUUID()];
+    const send = (clientOperationId: string) => confirm(id, { clientOperationId, expectedVersion: version, reviewToken });
+    const [a, b, c] = await Promise.all([send(op1), send(op1), send(op2)]);
+    // Arrival order is not fixed: the operation that takes the lock first wins, the other one is refused.
+    expect([[202, 202, 409], [409, 409, 202]]).toContainEqual([a.status, b.status, c.status]);
+    const [run, op] = c.status === 202 ? [c, op2] : [a, op1];
+    if (op === op1) expect(b.body.id).toBe(a.body.id);
+    expect((await send(op).expect(202)).body.id).toBe(run.body.id);
+    expect(run.headers['cache-control']).toBe('no-store');
     expect(await prisma.announcementSendRun.count({ where: { announcementId: id } })).toBe(1);
     await confirm(id, { clientOperationId: op, expectedVersion: version + 1, reviewToken }).expect(409); // operation reuse
     const again = (await review(id, version).expect(200)).body as { reviewToken: string | null; blockers: { code: string }[] };
@@ -329,14 +328,14 @@ describe('Announcement customer broadcasts (e2e, PostgreSQL, provider mocked)', 
     expect(o.blockers.map((x) => x.code)).toContain('run_in_progress');
     expect(o.reviewToken).toBeNull();
     // Duplicate jobs / concurrent drivers: one holds the lease, every customer gets one email.
-    const [d1, d2] = await Promise.all([processor.drive(a.body.id), processor.drive(a.body.id)]);
+    const [d1, d2] = await Promise.all([processor.drive(run.body.id), processor.drive(run.body.id)]);
     expect([d1, d2]).toContain('busy');
-    await driveAll(a.body.id);
+    await driveAll(run.body.id);
     expect(inbox.to(mine.email)).toHaveLength(1);
-    const total = await prisma.announcementRunRecipient.count({ where: { runId: a.body.id, status: 'ACCEPTED' } });
+    const total = await prisma.announcementRunRecipient.count({ where: { runId: run.body.id, status: 'ACCEPTED' } });
     expect(inbox.sent).toHaveLength(total);
     expect(new Set(inbox.sent.map((m) => m.to)).size).toBe(total);
-    const audit = await prisma.auditLog.findMany({ where: { subjectId: a.body.id }, orderBy: { createdAt: 'asc' } });
+    const audit = await prisma.auditLog.findMany({ where: { subjectId: run.body.id }, orderBy: { createdAt: 'asc' } });
     expect(audit.map((r) => r.eventType)).toEqual(['ANNOUNCEMENT_BROADCAST_REQUESTED', 'ANNOUNCEMENT_BROADCAST_QUEUED', 'ANNOUNCEMENT_BROADCAST_FINISHED']);
     expect(JSON.stringify(audit)).not.toMatch(/Hello|Line one|@example\.test/);
   });

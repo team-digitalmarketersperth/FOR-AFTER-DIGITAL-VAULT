@@ -21,6 +21,7 @@ import { ADMIN_ROLES } from './admin.guard.js';
 export class SessionAuthGuard implements CanActivate {
   private readonly logger = new Logger(SessionAuthGuard.name);
   private readonly adminIdleMs: number;
+  private readonly maxAgeMs: number;
 
   constructor(
     private readonly users: UsersService,
@@ -28,6 +29,7 @@ export class SessionAuthGuard implements CanActivate {
   ) {
     this.adminIdleMs =
       positiveInt(config, 'ADMIN_SESSION_IDLE_TIMEOUT_SECONDS', 1800) * 1000;
+    this.maxAgeMs = positiveInt(config, 'SESSION_TTL_SECONDS', 604_800) * 1000;
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -42,8 +44,10 @@ export class SessionAuthGuard implements CanActivate {
     const revokedBefore = Math.max(
       passwordChangedAt?.getTime() ?? 0,
       emailChangedAt?.getTime() ?? 0,
+      // The store renews its own expiry on every request, so a copied cookie would never end: count from sign-in.
+      Date.now() - this.maxAgeMs,
     );
-    if (revokedBefore && (req.session.authenticatedAt ?? 0) < revokedBefore) {
+    if ((req.session.authenticatedAt ?? 0) < revokedBefore) {
       await new Promise<void>((resolve) =>
         req.session.destroy(() => resolve()),
       );

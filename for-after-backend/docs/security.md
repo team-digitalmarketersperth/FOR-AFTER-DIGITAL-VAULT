@@ -32,6 +32,7 @@
 
 - **Cookies**: Sessions are maintained using `HttpOnly`, `Secure`, and `SameSite=Lax` cookies to mitigate XSS and CSRF. They are host-only on `app.forafter.com.au`: no cookie domain is set, so the WordPress marketing site never receives them.
 - **Storage**: Server-side Redis sessions ensure tokens cannot be manipulated by the client.
+- **Lifetime**: Customer and admin sessions end `SESSION_TTL_SECONDS` (7 days) after sign-in, however busy they are (Task 25). Before, the store renewed its own expiry on every request, so a copied cookie could be kept alive. Admin sessions also end after 30 idle minutes.
 - **Audit**: A secondary session table tracks hash, IP address, user agent, and expiry for robust session auditing and invalidation.
 
 ## 4. Data Encryption
@@ -52,7 +53,9 @@ We utilize `@nestjs/throttler` to mitigate brute-force and DDoS attempts:
   (`for_after:throttle:`), shared by every API instance (`docs/authentication.md`).
 - **Death Reports**: 2 reports per day per user. *As built (Step 14):* one report per Trusted Contact per case (unique
   index), behind Trusted Contact OTP (5 requests per email + 20 per IP per 15 minutes, 5 attempts per code).
-- **Export Jobs**: 1 per hour.
+- **Customer changes (Task 25)**: 300 a minute per account across all Customer routes (`CustomerGuard`), besides the
+  stricter limits above; storage and file-size limits also apply.
+- **Content export**: 5 starts and 30 downloads a minute per IP.
 
 ## 6. Input Validation
 
@@ -72,6 +75,7 @@ Implemented via `helmet`:
 - `X-Frame-Options: DENY`
 - `Strict-Transport-Security: max-age=31536000; includeSubDomains`
 - `Content-Security-Policy`: Strictly configured to prevent inline scripts and unauthorized external resources.
+- `Cache-Control: no-store` on every `/api/v1` answer, errors included (Task 25): private data and signed URLs stay out of the browser's disk cache and any proxy.
 
 ## 9. Idempotency Keys
 
@@ -101,8 +105,7 @@ An append-only `AuditLog` table records critical actions (built in Step 16 for a
 
 ## 12. Dependency Security
 
-- Automated `npm audit` on CI/CD.
-- Scans using Snyk / Dependabot to catch vulnerabilities.
+- `npm audit` is run by hand before a release; CI has no audit step. CI runs a secret scan on every push, and GitHub secret scanning with push protection is on.
 - Prisma ORM is pinned to `v7` to ensure predictable database interactions.
 
 ## 13. Admin Security

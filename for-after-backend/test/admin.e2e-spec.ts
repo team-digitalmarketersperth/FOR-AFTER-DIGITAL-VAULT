@@ -1541,7 +1541,7 @@ describe('Admin backend (e2e)', () => {
     ).toEqual(before);
   });
 
-  it('Cache-Control: no-store on every admin JSON response (errors too), not on Customer routes', async () => {
+  it('Cache-Control: no-store on every admin JSON response (errors too), and on Customer routes', async () => {
     for (const path of [
       '/admin/dashboard',
       '/admin/users',
@@ -1565,8 +1565,8 @@ describe('Admin backend (e2e)', () => {
     // Error responses on admin routes are private too.
     expect((await http().get(api('/admin/users')).expect(401)).headers['cache-control']).toBe('no-store');
     expect((await agents.admin.get(api(`/admin/releases/${ZERO}`)).expect(404)).headers['cache-control']).toBe('no-store');
-    // Not global: a Customer route keeps its own (no) caching policy.
-    expect((await agents.lisa.get(api('/auth/me')).expect(200)).headers['cache-control']).toBeUndefined();
+    // Task 25: Customer data is as private as admin data.
+    expect((await agents.lisa.get(api('/auth/me')).expect(200)).headers['cache-control']).toBe('no-store');
   });
 
   it('security activity: recorded security rows only, explicit fields, verified accounts, bounded; reading writes nothing', async () => {

@@ -154,7 +154,7 @@ describe('My Wishes notice (Phase 15A)', () => {
       const ctx = {
         switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
       } as ExecutionContext;
-      expect(new CustomerGuard().canActivate(ctx)).toBe(false);
+      expect(new CustomerGuard({} as never).canActivate(ctx)).toBe(false);
     });
   });
 });

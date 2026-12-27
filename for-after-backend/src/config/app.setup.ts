@@ -13,7 +13,8 @@ export const SESSION_COOKIE = 'for_after_session';
 // Admins have their own session (Step 23 follow-up), so a Customer and an admin
 // can be signed in in the same browser. Only admin routes ever read it.
 export const ADMIN_SESSION_COOKIE = 'for_after_admin_session';
-const ADMIN_PATH = /^\/api\/v1\/admin(-auth)?(\/|$)/;
+// Case-insensitive because Express routing is: /API/V1/ADMIN must not fall through to the Customer session.
+const ADMIN_PATH = /^\/api\/v1\/admin(-auth)?(\/|$)/i;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
@@ -97,11 +98,9 @@ export function configureApp(
   // Health checks stay at /health/* for load balancers.
   app.setGlobalPrefix('api/v1', { exclude: ['health/*path'] });
   app.use(helmet());
-  // Admin JSON (every /admin and /admin-auth route, errors included) is
-  // private operational data, and support conversations (Step 7) are private
-  // too: never stored by a browser or proxy. Other Customer, public and health
-  // routes are unaffected.
-  app.use(['/api/v1/admin', '/api/v1/admin-auth', '/api/v1/support', '/api/v1/billing'], (_req: Request, res: Response, next: NextFunction) => {
+  // Every API answer is private to one session (messages, signed media URLs, account data, admin data), errors included:
+  // never stored by a browser or proxy, so nothing is left to read after sign-out.
+  app.use('/api/v1', (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
