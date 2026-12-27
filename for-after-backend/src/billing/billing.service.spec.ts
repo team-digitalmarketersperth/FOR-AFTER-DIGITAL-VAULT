@@ -30,7 +30,12 @@ describe('BillingService launch gate', () => {
     const build = (env: Record<string, string>) => new BillingService(noDb, new StripeGateway(config(env)), config(env));
     expect(() => build({ ...on, STRIPE_SECRET_KEY: 'sk_live_x' })).toThrow(/BILLING_AFTER_DEATH_POLICY_APPROVED/);
     expect(() => build({ ...on, STRIPE_SECRET_KEY: 'rk_live_x', BILLING_AFTER_DEATH_POLICY_APPROVED: 'yes' })).toThrow(/§7/);
-    expect(build({ ...on, STRIPE_SECRET_KEY: 'sk_live_x', BILLING_AFTER_DEATH_POLICY_APPROVED: 'true' }).policy.enabled).toBe(true);
+    const live = { ...on, STRIPE_SECRET_KEY: 'sk_live_x', BILLING_AFTER_DEATH_POLICY_APPROVED: 'true' };
+    // Live sales never open to everyone by omission, and a typo or a whole domain is refused.
+    for (const list of [undefined, '', ' , ', '@example.test', 'qa', '*,qa@example.test', '*@example.test']) {
+      expect(() => build({ ...live, ...(list === undefined ? {} : { BILLING_SALES_ALLOWLIST: list }) })).toThrow(/BILLING_SALES_ALLOWLIST/);
+    }
+    for (const list of ['qa@example.test', '*']) expect(build({ ...live, BILLING_SALES_ALLOWLIST: list }).policy.enabled).toBe(true);
     expect(build({ ...on, STRIPE_SECRET_KEY: 'sk_test_x' }).policy.enabled).toBe(true);
     expect(build({ STRIPE_SECRET_KEY: 'sk_live_x' }).policy.enabled).toBe(false);
   });

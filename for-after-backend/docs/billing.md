@@ -57,6 +57,7 @@ content retention after access ends; Stripe dunning settings; billing visibility
 | Name | Meaning |
 |---|---|
 | `BILLING_ENABLED` | `true` turns billing on. Unset/anything else: no new trial or checkout; accounts without a plan stay read-only (`BILLING_REQUIRE_PLAN`). Webhooks and the after-death cancellation (§7) still run while Stripe is configured |
+| `BILLING_SALES_ALLOWLIST` | Who may start a trial or buy while billing is on: exact account emails (a controlled live test) or `*` for everyone. To any other account billing looks switched off (Checkout 503, trial 404). Subscriptions that exist, webhooks and the portal are unaffected. With a live key the API **refuses to start** without it; in test mode unset means everyone |
 | `BILLING_REQUIRE_PLAN` | Leave unset: every Customer needs an active trial/paid entitlement, even while sales are off. Only `false` restores the billing-off and grandfathered exemptions (local/tests) |
 | `BILLING_ENFORCE_FROM` | ISO instant, **required** when enabled; only accounts created at/after it are subject to billing |
 | `STRIPE_SECRET_KEY` | `sk_test_…` (test) or `sk_live_…` (live); its mode must match every event |

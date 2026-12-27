@@ -175,6 +175,24 @@ describe('S2-001 Checkout attempts and duplicate subscriptions (e2e, Stripe fake
     await app?.close();
   });
 
+  it('BILLING_SALES_ALLOWLIST: only the listed account can buy or start a trial; to anyone else billing looks switched off', async () => {
+    const env: Record<string, string> = { ...ENV, BILLING_SALES_ALLOWLIST: ` ${email('kim').toUpperCase()} ` };
+    const billing = new BillingService(prisma, app.get(StripeGateway), { get: (k: string) => env[k] } as unknown as ConfigService);
+    const checkout = (who: Name) => billing.checkout(ids[who], 'PREMIUM', 'monthly', AFTER_DEATH_POLICY_VERSION);
+    expect(await billing.status(ids.kim)).toMatchObject({ enabled: true, trialEligible: true, plans: ['monthly', 'annual'] });
+    expect(await billing.status(ids.lou)).toMatchObject({ enabled: false, trialEligible: false, plans: [], checkoutOptions: [], hasAccess: false });
+    const [customers, created] = [fake.createCustomer.mock.calls.length, fake.createCheckout.mock.calls.length];
+    await expect(checkout('lou')).rejects.toMatchObject({ status: 503 });
+    await expect(billing.startTrial(ids.lou, { type: 'CUSTOMER', userId: ids.lou })).rejects.toMatchObject({ status: 404 });
+    expect([fake.createCustomer.mock.calls.length, fake.createCheckout.mock.calls.length]).toEqual([customers, created]); // Stripe untouched
+    expect(await prisma.customerTrial.count({ where: { userId: ids.lou } })).toBe(0);
+    const { url } = await checkout('kim');
+    expect(url).toBe(openAtStripe('kim')[0]!.url);
+    // Leave kim as the next test expects.
+    openAtStripe('kim')[0]!.status = 'expired';
+    await prisma.checkoutAttempt.deleteMany({ where: { userId: ids.kim } });
+  });
+
   it('two tabs, different plans: the first session is expired at Stripe before the second exists; one payable session remains', async () => {
     const first = await buy('kim', 'PREMIUM', 'monthly').expect(200);
     const second = await buy('kim', 'COMPLETE', 'annual').expect(200);

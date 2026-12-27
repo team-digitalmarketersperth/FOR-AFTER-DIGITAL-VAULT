@@ -78,6 +78,21 @@ export function billingPolicy(
 }
 
 /**
+ * Who may start a trial or buy while BILLING_ENABLED=true: exact account emails (a controlled live test) or "*" for
+ * everyone (null here). A live key needs it set, so real sales never open to every account by omission.
+ */
+export function salesAllowlist(get: (key: string) => string | undefined, livemode: boolean): ReadonlySet<string> | null {
+  const list = (get('BILLING_SALES_ALLOWLIST') ?? '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (list.length ? !(list.join() === '*' || list.every((e) => /^[^@\s*]+@[^@\s*]+$/.test(e))) : livemode) {
+    throw new Error('BILLING_SALES_ALLOWLIST must be exact account emails, or * for everyone. Live billing needs it set.');
+  }
+  return !list.length || list[0] === '*' ? null : new Set(list);
+}
+
+/**
  * Access enforcement is independent of selling plans: every Customer, including older accounts, needs an active trial
  * or plan to write, while BILLING_ENABLED still controls new trials and Checkout. Fails closed: only an explicit
  * BILLING_REQUIRE_PLAN=false (local work, general tests) brings back the billing-off and grandfathered exemptions, so
