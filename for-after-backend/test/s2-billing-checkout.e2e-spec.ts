@@ -613,13 +613,13 @@ describe('S2-001 Checkout attempts and duplicate subscriptions (e2e, Stripe fake
     });
 
     it('Task 28: a session still open at a replaced price is closed, and the same plan gets a new session at the current price', async () => {
-      const old = await buy('bea', 'PREMIUM', 'monthly').expect(200);
-      const [attempt] = await attempts('bea');
+      const old = await buy('abe', 'PREMIUM', 'monthly').expect(200);
+      const [attempt] = await attempts('abe'); // left open by the test above
       await prisma.checkoutAttempt.update({ where: { id: attempt!.id }, data: { priceId: 'price_s2_old_premium_monthly' } });
-      const next = await buy('bea', 'PREMIUM', 'monthly').expect(200);
+      const next = await buy('abe', 'PREMIUM', 'monthly').expect(200);
       expect(next.body.url).not.toBe(old.body.url);
-      expect((await attempts('bea')).map((x) => [x.status, x.priceId])).toEqual([['EXPIRED', 'price_s2_old_premium_monthly'], ['OPEN', 'price_s2_premium_monthly']]);
-      expect(openAtStripe('bea').map((s) => s.price)).toEqual(['price_s2_premium_monthly']);
+      expect((await attempts('abe')).map((x) => [x.status, x.priceId])).toEqual([['EXPIRED', 'price_s2_old_premium_monthly'], ['OPEN', 'price_s2_premium_monthly']]);
+      expect(openAtStripe('abe').map((s) => s.price)).toEqual(['price_s2_premium_monthly']);
     });
   });
 });
