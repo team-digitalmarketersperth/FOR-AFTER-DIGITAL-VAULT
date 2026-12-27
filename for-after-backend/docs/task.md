@@ -71,8 +71,8 @@ Snapshot of the working tree on **2026-11-03**: last commit `345ad28` (2026-11-0
       [Task 23](#task-23--website-to-app-journey-2026-12-25)
 - [~] **Task 24: customer policies** — open. Code and policy drafts are on a branch; nothing deployed or
       published, four owner questions open. Details: [Task 24](#task-24--customer-policies-2026-12-26)
-- [~] **Task 28: pricing cutover** — new totals 6.59 / 64.90 / 21.99 / 108.90 built, not deployed. Details:
-      [release-plan-task28](release-plan-task28.md)
+- [x] **Task 28: pricing cutover** — configuration and publication complete, 2026-12-27: 6.59 / 64.90 / 21.99 / 108.90.
+      No real payment or invoice verified (Task 22). Evidence and limits: [release-plan-task28](release-plan-task28.md)
 - [~] **Email (Microsoft Graph)** — live-verified locally 2026-10-22; production credential + SPF/DKIM/DMARC open
 - [~] **Media** — production ImageKit keys and retiring the legacy B2 bucket open
 - [~] **Staging** — Railway demo live; worker service, CI, separate secrets and QA open
@@ -1544,7 +1544,7 @@ than `BILLING_ENFORCE_FROM`, every customer counted as exempt: writes were open 
   unpaid restriction, but Manage billing is refused again while sales are off
 - [~] Secrets audit: the reported password was changed, **confirmed by the owner** 2026-12-24, not independently verified.
       Other old sign-in fields are still for the owner to check (listed to the owner directly: this repository is public)
-- [ ] Controlled live purchase (AUD 6.59 once Task 28 is live) and customer portal test (owner approval and payment method)
+- [ ] Controlled live purchase (AUD 6.59, live since Task 28) and customer portal test (owner approval and payment method)
 - [ ] Before live billing: unpaid renewal invoices after a verified death; Terms, Privacy and marketing wording
 
 Stripe is a fake in all these tests: no sandbox or live payment was made for this correction. FE-20 is not part of this task.
