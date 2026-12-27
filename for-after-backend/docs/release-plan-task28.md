@@ -21,6 +21,9 @@ month, 108.90 a year. They apply to new purchases only.
 
 Both sets are needed. Without `_PREVIOUS`, a purchase completed late on an old price would have no paid access.
 
+Apply all eight as one set. An id in both a main and a `_PREVIOUS` setting stops the API from starting, so never apply `_PREVIOUS` while the main settings still hold
+the old ids. Railway then keeps the running version, because the new one never becomes healthy.
+
 ## How the settings and the code go live together
 
 The services have no connected repository: merging deploys nothing, and code arrives only through `railway up`. Railway doesn't document whether `railway up` includes uncommitted staged
