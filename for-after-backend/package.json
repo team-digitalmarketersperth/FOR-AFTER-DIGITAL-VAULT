@@ -80,5 +80,10 @@
     "typescript": "^6.0.2",
     "vite-tsconfig-paths": "^5.1.4",
     "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "prisma": {
+      "mysql2": "3.25.0"
+    }
   }
 }

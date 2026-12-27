@@ -15,8 +15,8 @@ code and what a signed-out visitor can see.
 | 4. The breach guide named the wrong place for admin sessions, so a wipe would have left admins signed in | Medium | `src/main.ts` stores them under `for_after:admin_sess:*` | Guide corrected | Document only | Not merged | Merge |
 | 5. `/API/V1/ADMIN` used the Customer cookie because the path check was case-sensitive | Low | New test; access was still refused without admin MFA | Case-insensitive check | `app.setup.spec.ts` | Not deployed | Merge, deploy |
 | 6. Known-vulnerable packages with an in-range fix: axios, es-toolkit, minimatch (backend); parse5, postcss-selector-parser (frontend) | High by advisory; no reachable path found in this app | `npm audit` | Lock files updated, no major versions | Full suites | Not deployed | Merge, deploy |
-| 7. `mysql2` through the Prisma tool | High by advisory, not reachable: the app connects to PostgreSQL only | `npm ls mysql2`, no import in `src` | None in Prisma 7; Prisma 8 is a major upgrade | None | Present | Owner accepts, or schedules Prisma 8 |
-| 8. `effect` through the Prisma tool | High by advisory | Latest Prisma 7 still pins 3.20.0 | None in Prisma 7 | None | Present | Accepted by the owner until 2027-01-31 |
+| 7. `mysql2` 3.24.4 through the Prisma tool (GHSA-f763-mv98-7rv9, CVE-2026-139877) | High by advisory; loaded only by Prisma Studio's MySQL mode, which nothing here runs | `npm ls mysql2`; Prisma 7.10.1 pins 3.24.4 | Override in `package.json`, for Prisma only: `mysql2` 3.25.0, the version Prisma's 7.11.0 development build uses | Prisma's MySQL adapter against both versions; generate and migrate on an isolated database | Not deployed | Merge, deploy. Remove the override when a stable Prisma 7.11 carries the fix |
+| 8. `effect` through the Prisma tool (GHSA-7589-6fvf-x4pw) | High by advisory | The newest stable Prisma 7 (7.10.1) pins 3.20.0 and also bundles a copy | None in a stable Prisma 7 yet; the 7.11.0 development build has 3.22.1. Prisma 8 is a major upgrade | None | Present | Accepted by the owner until 2027-01-31 |
 
 Account and provider settings that only the owner can change are tracked outside this public repository.
 
