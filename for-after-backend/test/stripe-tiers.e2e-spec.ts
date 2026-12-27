@@ -37,14 +37,14 @@ import { revisionOf } from './revision.js';
 // charged). This is NOT sandbox evidence. Fictional people; fictional ids. Premium prices are test configuration only
 // (real Premium pricing is undecided).
 const WHSEC = 'whsec_test_fictional_secret_for_tiers_e2e';
-const PRICE = { pm: 'price_t6_premium_month', pa: 'price_t6_premium_year', cm: 'price_t6_complete_month', ca: 'price_t6_complete_year', legacy: 'price_t6_legacy_month', other: 'price_t6_not_configured' };
+const PRICE = { pm: 'price_t6_premium_month', pa: 'price_t6_premium_year', cm: 'price_t6_complete_month', ca: 'price_t6_complete_year', legacy: 'price_t6_legacy_month', oldPm: 'price_t6_old_premium_month', oldPa: 'price_t6_old_premium_year', oldCm: 'price_t6_old_complete_month', oldCa: 'price_t6_old_complete_year', other: 'price_t6_not_configured' };
 describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () => {
   const DAY = 86_400_000;
   let app: NestExpressApplication;
   let prisma: PrismaService;
   let usage: AiUsageService;
   const run = Date.now();
-  const names = ['cara', 'pete', 'leg', 'unk', 'held', 'amb', 'lock'] as const;
+  const names = ['cara', 'pete', 'leg', 'unk', 'held', 'amb', 'lock', 'late'] as const;
   type Name = (typeof names)[number];
   const emails = Object.fromEntries(names.map((n) => [n, `tiers6.${n}.${run}@example.test`])) as Record<Name, string>;
   const agents = {} as Record<Name, ReturnType<typeof request.agent>>;
@@ -60,6 +60,10 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     STRIPE_PRICE_PREMIUM_ANNUAL: PRICE.pa,
     STRIPE_PRICE_COMPLETE_MONTHLY: PRICE.cm,
     STRIPE_PRICE_COMPLETE_ANNUAL: PRICE.ca,
+    STRIPE_PRICE_PREMIUM_MONTHLY_PREVIOUS: PRICE.oldPm,
+    STRIPE_PRICE_PREMIUM_ANNUAL_PREVIOUS: PRICE.oldPa,
+    STRIPE_PRICE_COMPLETE_MONTHLY_PREVIOUS: PRICE.oldCm,
+    STRIPE_PRICE_COMPLETE_ANNUAL_PREVIOUS: PRICE.oldCa,
     STRIPE_PRICE_MONTHLY: PRICE.legacy,
     STRIPE_PRICE_ANNUAL: '',
     STORAGE_LIMIT_BYTES: '7000000000',
@@ -86,7 +90,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
           livemode: false,
           type: 'recurring',
           currency: 'aud',
-          unit_amount: id.includes('premium') ? (id.endsWith('_year') ? 5900 : 599) : id.endsWith('_year') ? 9900 : 1999,
+          unit_amount: id.includes('premium') ? (id.endsWith('_year') ? 6490 : 659) : id.endsWith('_year') ? 10890 : 2199,
           recurring: { interval: id.endsWith('_year') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' },
           ...priceOverrides.get(id),
         }) as Stripe.Price,
@@ -194,7 +198,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     for (const body of [{ tier: 'COMPLETE', interval: 'monthly', price: PRICE.pm }, { tier: 'COMPLETE', interval: 'monthly', priceId: PRICE.cm }, { tier: 'complete', interval: 'monthly' }, { interval: 'annual' }, { tier: 'COMPLETE', interval: 'annual', metadata: { tier: 'COMPLETE' } }])
       await agents.cara.post(api('/billing/checkout')).send({ ...body, afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(400);
     // A configured price that Stripe says is unusable: 503, logged for operators, no Checkout session.
-    for (const bad of [{ active: false }, { recurring: { interval: 'month', interval_count: 1 } }, { livemode: true }, { type: 'one_time', recurring: null }] as Partial<Stripe.Price>[]) {
+    for (const bad of [{ active: false }, { recurring: { interval: 'month', interval_count: 1 } }, { livemode: true }, { type: 'one_time', recurring: null }, { unit_amount: 9900 }, { currency: 'usd' }, { tax_behavior: 'exclusive' }] as Partial<Stripe.Price>[]) {
       priceOverrides.set(PRICE.ca, bad);
       await agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(503);
     }
@@ -310,6 +314,19 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     expect(await storageLimit('leg')).toBe(7_000_000_000); // the configured default, unchanged
     expect(await usage.status(ids.leg)).toMatchObject({ metered: false, reason: 'unmapped_paid' });
     await write('leg').expect(201);
+  });
+
+  it('Task 28: a purchase completed late on a replaced price keeps the plan it was sold as, with access; replaced prices are never on sale', async () => {
+    expect((await billing('late')).checkoutOptions).toHaveLength(4);
+    for (const [i, [price, tier, interval, bytes]] of ([[PRICE.oldPm, 'PREMIUM', 'monthly', 2e9], [PRICE.oldPa, 'PREMIUM', 'annual', 2e9], [PRICE.oldCm, 'COMPLETE', 'monthly', 5e9], [PRICE.oldCa, 'COMPLETE', 'annual', 5e9]] as const).entries()) {
+      const sub = `sub_t6_late_${i}_${run}`;
+      subs.delete(`sub_t6_late_${i - 1}_${run}`);
+      setSub(sub, 'late', 'active', [price], { created: i + 1 });
+      await send(event('checkout.session.completed', { id: `cs_t6_late_${i}`, customer: customer('late'), subscription: sub })).expect(200);
+      expect(await billing('late'), price).toMatchObject({ state: 'paid_active', hasAccess: true, productTier: { tier, interval, mapping: 'mapped' } });
+      expect(await storageLimit('late')).toBe(bytes);
+      expect(await stored('late')).toMatchObject({ stripePriceId: price, priceUnresolved: false });
+    }
   });
 
   it('an unknown price on a new subscription is unresolved: no tier, no paid access, a diagnostic, and no second Checkout', async () => {

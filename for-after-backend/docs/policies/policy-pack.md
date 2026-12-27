@@ -14,7 +14,7 @@ A yearly plan is one payment for the year.
 **Automatic renewal.** Your plan renews automatically every month or every year, and your saved payment method is charged, until you
 cancel. Your plan page shows the next renewal date.
 
-**Reminders.** We email you about 3 days and again about 1 day before your plan renews. Please keep your email address up to date. You can cancel at
+**Reminders.** We email you about 7 days, 3 days and 1 day before your plan renews. Please keep your email address up to date. You can cancel at
 any time, whether or not you have seen a reminder.
 
 **Free trial.** The 7-day free trial needs no payment card and never turns into a paid plan by itself. To continue, you choose and

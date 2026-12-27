@@ -170,7 +170,8 @@ verified death stopped every unreleased message.
 
 **Checkout notice.** The plan page shows the approved notice with an unticked box above the plans; no plan can be bought until
 it is ticked. `POST /billing/checkout` requires `afterDeathPolicyVersion` equal to `AFTER_DEATH_POLICY_VERSION` (400 otherwise) and
-the purchase attempt stores the version and time (`CheckoutAttempt.afterDeathPolicyVersion`, `afterDeathPolicyAcceptedAt`). When the
+the purchase attempt stores the version and time (`CheckoutAttempt.afterDeathPolicyVersion`, `afterDeathPolicyAcceptedAt`). Version `2026-12-27`
+(Task 28) names the 7-day reminder, which Stripe sends, beside the app's own 3-day and 1-day ones. When the
 wording changes, change the version in `billing-access.ts` and in the frontend's `src/lib/after-death-policy.ts` together, and
 release both together.
 
@@ -901,8 +902,9 @@ values).
 
 | Setting | Means | Sold by Checkout |
 |---|---|---|
-| `STRIPE_PRICE_PREMIUM_MONTHLY` / `_ANNUAL` | PREMIUM + that interval | yes, when set (unset today: Premium pricing is undecided) |
-| `STRIPE_PRICE_COMPLETE_MONTHLY` / `_ANNUAL` | COMPLETE + that interval (sandbox amounts approved: AUD 99 / AUD 999) | yes, when set |
+| `STRIPE_PRICE_PREMIUM_MONTHLY` / `_ANNUAL` | PREMIUM + that interval | yes, when set (AUD 6.59 / 64.90) |
+| `STRIPE_PRICE_COMPLETE_MONTHLY` / `_ANNUAL` | COMPLETE + that interval | yes, when set (AUD 21.99 / 108.90) |
+| any of these four + `_PREVIOUS` (comma-separated) | the same tier and interval, for replaced prices | no |
 | `STRIPE_PRICE_MONTHLY` / `STRIPE_PRICE_ANNUAL` (legacy) | an interval only, **no tier** (the existing unmapped behaviour) | no |
 
 - Every id must look like `price_…` and appear in one setting only. A duplicate, including legacy versus tier, fails
@@ -916,13 +918,19 @@ values).
 - The server picks the configured price. An unconfigured pair is 400.
 - Before creating a session, the price is read from Stripe and must be active, recurring, of that interval (count 1),
   licensed and in this mode, in AUD, not tax-exclusive, and exactly the approved amount for that tier and interval
-  (599 / 5900 / 1999 / 9900 cents; `wrong_amount` otherwise) (Task 17, 2026-12-22: approved prices are final totals and
-  Checkout adds no tax; create live prices with `tax_behavior=inclusive`). Otherwise the request gets 503 "This plan isn't available right now", and the log gets
+  (659 / 6490 / 2199 / 10890 cents; `wrong_amount` otherwise) (Task 28, 2026-12-27: approved prices are final ordinary
+  totals; Checkout sends one line item, no automatic tax, no tax rates and no fees; create live prices with
+  `tax_behavior=inclusive`). Otherwise the request gets 503 "This plan isn't available right now", and the log gets
   `billing_price_rejected` with the reason. This is the only Stripe call added; `GET /billing` reads configuration
   only.
 - These are kept from before: authentication, the account-bound Stripe customer, fixed return URLs, and the
   idempotency key (now `checkout-<user>-<tier>-<interval>-<hour>`).
 - "Already subscribed" (409) now also covers `plan_unresolved`.
+- **Changing a price (Task 28).** Deploy the approved amount and the new price id together, and put the old id in the
+  `_PREVIOUS` setting. A purchase completed late on the old price then keeps its plan and access; without it, the
+  subscription is `plan_unresolved` and has no paid access. A Checkout session still open at the old price is expired
+  when the customer asks for the same plan again; one nobody returns to can still be paid until its 60 minutes end.
+  Never remove an id that was ever sold, including when rolling back.
 - `GET /billing` adds `checkoutOptions: [{ tier, interval }]` and `subscription.mapping` (`mapped` / `unmapped` /
   `unresolved`). `plans` is kept, as the intervals of `checkoutOptions`.
 

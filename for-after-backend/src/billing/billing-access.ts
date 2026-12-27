@@ -7,7 +7,7 @@ import { MediaKind, PaidTier, Prisma } from '../generated/prisma/client.js';
  * holds the text). Change both when
  * the wording changes: a purchase needs the current version, and each attempt records the one accepted.
  */
-export const AFTER_DEATH_POLICY_VERSION = '2026-12-26';
+export const AFTER_DEATH_POLICY_VERSION = '2026-12-27';
 
 /** When a subscription ends, from Stripe's own fields (seconds). `ending` = it will not renew. */
 export const subscriptionEnd = (sub: Stripe.Subscription) => {
