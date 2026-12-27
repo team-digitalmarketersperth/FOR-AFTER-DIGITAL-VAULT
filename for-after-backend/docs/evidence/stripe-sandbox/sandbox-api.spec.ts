@@ -55,8 +55,9 @@ describe('Stripe sandbox runner', () => {
   it('the API gets a clean environment: nothing else from this shell, email off, one listed buyer', () => {
     const shell = { PATH: 'p', DATABASE_URL: 'd', REDIS_URL: 'r', QUEUE_REDIS_URL: 'q', MS_CLIENT_SECRET: 'x', TWILIO_AUTH_TOKEN: 'x', MEDIA_BUCKET_SECRET_ACCESS_KEY: 'x', STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_API_KEY: 'x' };
     const env = sandbox.apiEnv(good, shell);
-    expect(env).toMatchObject({ ...good, EMAIL_PROVIDER: 'disabled', BILLING_ENABLED: 'true', BILLING_SALES_ALLOWLIST: 'sandbox.buyer@example.test' });
-    expect(Object.keys(env).filter((k) => /^(MS_|TWILIO|MEDIA_|STRIPE_API)/.test(k))).toEqual([]);
+    expect(env).toMatchObject({ ...good, EMAIL_PROVIDER: 'disabled', SMS_VERIFY_PROVIDER: 'disabled', SMS_MESSAGING_PROVIDER: 'disabled', BILLING_ENABLED: 'true', BILLING_SALES_ALLOWLIST: 'sandbox.buyer@example.test' });
+    expect(Object.values(env).filter((v) => v === 'x' || String(v).includes('sk_live_'))).toEqual([]);
+    expect(env.MEDIA_BUCKET_ENDPOINT).toBe('https://storage.invalid');
     expect(sandbox.apiEnv(good, shell, false).BILLING_ENABLED).toBe('false');
   });
 
