@@ -10,9 +10,17 @@ QA account on `https://app.forafter.com.au`. Public registration stays closed. N
 | The API release with `BILLING_SALES_ALLOWLIST` is live, billing still off | Owner approves, then CLI |
 | One existing, email-verified customer account chosen as the QA account: no subscription, not an admin, no open death report | Owner |
 | A card whose holder agrees to one real charge of AUD 6.59 | Owner |
-| `BILLING_AFTER_DEATH_POLICY_APPROVED=true` for the length of the test. The API refuses live billing without it. The rule is built and deployed, but the legal check is still open: for this test the owner accepts that for one consenting account. It is removed at the end | Owner |
+| `BILLING_AFTER_DEATH_POLICY_APPROVED=true` for the length of the test. The API refuses live billing without it. It is one switch for the whole API, not for one account: see below. It is removed at the end | Owner |
 | Stripe, read only: webhook endpoint Active at `https://app.forafter.com.au/api/v1/webhooks/stripe`, sending `checkout.session.completed`, `checkout.session.expired`, `customer.subscription.created`, `.updated`, `.deleted`, `invoice.paid` and `invoice.payment_failed`; portal allows cancelling at period end; no subscription exists | Chrome |
 | [`live-test-evidence.sql`](live-test-evidence.sql) run once: right account, nobody else has a subscription or an open checkout | Chrome, in Railway's database view |
+
+## What `BILLING_AFTER_DEATH_POLICY_APPROVED` does
+
+The code reads it in one place: at start-up, an API with billing on and a live Stripe key stops unless it is exactly `true`. It changes nothing
+else. It does not switch the after-death handling on (that runs already, also with billing off), and it does not limit anything to the QA account.
+What keeps other accounts out is `BILLING_SALES_ALLOWLIST`, a separate setting. If the list were `*`, this flag would let live sales open to everyone.
+
+Setting it for the test is an operational step. It is **not** a legal or policy approval, and the legal check stays open. Record it that way.
 
 ## 1. Open billing for the QA account only (API service)
 
