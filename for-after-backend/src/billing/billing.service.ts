@@ -25,6 +25,7 @@ import {
   billingAccessPolicy,
   creationCaps,
   recipientLimit,
+  salesAllowlist,
   featureAccess,
   allowedMediaKinds,
   entitledPaidTier,
@@ -147,6 +148,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   readonly policy: BillingPolicy;
   readonly accessPolicy: BillingPolicy;
   private readonly prices: PriceCatalog;
+  private readonly salesTo: ReadonlySet<string> | null;
   private readonly appUrl: string;
   readonly reconcileMs: number;
   private timer?: NodeJS.Timeout;
@@ -165,6 +167,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       throw new Error('Live billing needs the subscription-after-death decision first: see docs/billing.md §7 (BILLING_AFTER_DEATH_POLICY_APPROVED).');
     }
     this.policy = { enabled, enforceFrom };
+    this.salesTo = enabled ? salesAllowlist((key) => config.get<string>(key), stripe.livemode) : null;
     this.accessPolicy = billingAccessPolicy((key) => config.get<string>(key));
     // Updated Plans Step 6: explicit tier/interval price settings, validated here (a duplicate id fails start-up).
     this.prices = PriceCatalog.fromConfig((key) => config.get<string>(key));
@@ -332,10 +335,12 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const row = await this.row(userId);
     const a = this.state(row, now);
     const acct = row.billingAccount;
+    const enabled = this.salesOpen(row.email);
+    const checkoutOptions = enabled ? this.offered() : [];
     return {
-      enabled: this.policy.enabled,
+      enabled,
       ...a,
-      trialEligible: this.policy.enabled && a.trialEligible,
+      trialEligible: enabled && a.trialEligible,
       // Trial Step 3: the caps the create routes enforce (null = no trial cap); the app counts with the live lists.
       trialCaps: creationCaps(a),
       // Trial Step 5: question slots in use (My Story + My Wishes with written words), the count the saves enforce.
@@ -371,8 +376,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         : null,
       // Step 6: tier + interval pairs that can be bought now (billing on, Stripe configured, that price set). From
       // configuration only: no Stripe call on a read. `plans` (kept for existing consumers) = their intervals.
-      checkoutOptions: this.offered(),
-      plans: PLANS.filter((p) => this.offered().some((o) => o.interval === p)),
+      checkoutOptions,
+      plans: PLANS.filter((p) => checkoutOptions.some((o) => o.interval === p)),
       canManageSubscription: this.canOpenPortal(acct),
     };
   }
@@ -411,6 +416,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   async startTrial(userId: string, actor: AuditActor, now = new Date()) {
     if (!this.policy.enabled) throw new NotFoundException(NOT_AVAILABLE);
     const row = await this.row(userId);
+    if (!this.salesOpen(row.email)) throw new NotFoundException(NOT_AVAILABLE);
     if (row.trial) return this.status(userId, now);
     if (!this.state(row, now).trialEligible) throw new ConflictException('A free trial isn’t available for this account.');
     try {
@@ -432,6 +438,11 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       if (!isUniqueViolation(err)) throw err;
     }
     return this.status(userId, now);
+  }
+
+  /** Billing is on, and for this account (BILLING_SALES_ALLOWLIST). To anyone else it looks switched off. */
+  private salesOpen(email: string) {
+    return this.policy.enabled && (!this.salesTo || this.salesTo.has(email.toLowerCase()));
   }
 
   private offered() {
@@ -457,6 +468,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const price = this.prices.priceFor(tier, interval);
     if (!price) throw new BadRequestException('This plan isn’t available.');
     const row = await this.row(userId);
+    if (!this.salesOpen(row.email)) throw new ServiceUnavailableException(NOT_AVAILABLE);
     const a = this.state(row, now);
     // Step 8: payment_pending too. A first payment still being confirmed is a subscription; a second Checkout could be
     // paid as well (double charge). The Customer finishes or fixes it through Manage billing, or it expires.

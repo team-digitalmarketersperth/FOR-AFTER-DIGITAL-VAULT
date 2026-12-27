@@ -49,6 +49,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
   const run = Date.now();
   const password = 'StrongPassword123!';
   const email = (n: Name) => `unpaid.${n}.${run}@example.test`;
+  const unclaimed = `unpaid.unclaimed.${run}@example.test`; // on the sales list, but nobody has confirmed it
   const api = (p: string) => `/api/v1${p}`;
   const ENV = {
     BILLING_ENABLED: 'true',
@@ -71,6 +72,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
   let onSale: NestExpressApplication;
   let salesOff: NestExpressApplication;
   let noStripe: NestExpressApplication;
+  let qaOnly: NestExpressApplication;
   let on: Record<Name, Agent>;
   let off: Record<Name, Agent>;
 
@@ -126,9 +128,9 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
     }
     return agents;
   };
-  const send = (type: string, object: object) => {
+  const send = (type: string, object: object, app = onSale) => {
     const payload = JSON.stringify({ id: `evt_${randomUUID().replace(/-/g, '')}`, object: 'event', type, livemode: false, created: Math.floor(Date.now() / 1000), data: { object } });
-    return request(onSale.getHttpServer())
+    return request(app.getHttpServer())
       .post(api('/webhooks/stripe'))
       .set('Stripe-Signature', Stripe.webhooks.generateTestHeaderString({ payload, secret: WHSEC }))
       .set('Content-Type', 'application/json')
@@ -179,6 +181,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
     onSale = await boot();
     salesOff = await boot({ BILLING_ENABLED: 'false', BILLING_ENFORCE_FROM: '' });
     noStripe = await boot({ BILLING_ENABLED: 'false', BILLING_ENFORCE_FROM: '', STRIPE_SECRET_KEY: '' });
+    qaOnly = await boot({ BILLING_SALES_ALLOWLIST: `${email('trial')},${unclaimed}` });
     prisma = onSale.get(PrismaService);
     // fresh: the real registration and email confirmation. saved: an older account with content. trial: a trial in progress.
     await request(onSale.getHttpServer()).post(api('/auth/register')).send({ email: email('fresh'), password, firstName: 'Fresh', lastName: 'Test' }).expect(202);
@@ -205,6 +208,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
     await onSale?.close();
     await salesOff?.close();
     await noStripe?.close();
+    await qaOnly?.close();
   });
 
   it('a new account has nothing until it pays: opening, cancelling and failing a Checkout all leave it at zero', async () => {
@@ -311,5 +315,52 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
     await prisma.customerTrial.update({ where: { userId: ids.trial }, data: { endsAt: new Date(Date.now() - 1000) } });
     await expectNoAccess(on.trial, 'trial_expired'); // same signed-in sessions: nothing about access is cached
     await expectNoAccess(off.trial, 'trial_expired');
+  });
+
+  describe('BILLING_SALES_ALLOWLIST: sales open for named accounts only', () => {
+    const body = { tier: 'PREMIUM', interval: 'monthly', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION };
+    let qa: Record<Name, Agent>;
+    beforeAll(async () => {
+      qa = await signIn(qaOnly);
+    });
+    const stripeCalls = () => fake.createCheckout.mock.calls.length + fake.createCustomer.mock.calls.length;
+
+    it('a signed-in customer who is not listed is refused by the server, whatever address the request claims', async () => {
+      const calls = stripeCalls();
+      const listed = email('trial');
+      expect(await billing(qa.saved)).toMatchObject({ enabled: false, trialEligible: false, checkoutOptions: [], plans: [] });
+      await qa.saved.post(api('/billing/checkout')).send(body).expect(503);
+      await qa.saved.post(api('/billing/trial')).expect(404);
+      // The account comes from the session only.
+      await qa.saved.post(api(`/billing/checkout?email=${listed}`)).set('X-User-Email', listed).send(body).expect(503);
+      await qa.saved.post(api(`/billing/trial?email=${listed}`)).set('X-User-Email', listed).send({ email: listed, userId: ids.trial }).expect(404);
+      for (const extra of [{ email: listed }, { userId: ids.trial }]) await qa.saved.post(api('/billing/checkout')).send({ ...body, ...extra }).expect(400);
+      // Asking to change to a listed address is not enough: it counts only once that inbox has confirmed it.
+      await qa.saved.post(api('/auth/change-email')).send({ newEmail: unclaimed, currentPassword: password }).expect(202);
+      expect(await prisma.authToken.count({ where: { userId: ids.saved, newEmail: unclaimed } })).toBe(1);
+      await qa.saved.post(api('/billing/checkout')).send(body).expect(503);
+      await qa.saved.post(api('/billing/trial')).expect(404);
+      expect(stripeCalls()).toBe(calls);
+      expect(await prisma.customerTrial.count({ where: { userId: ids.saved } })).toBe(0);
+      expect(await prisma.checkoutAttempt.count({ where: { userId: ids.saved } })).toBe(0);
+    });
+
+    it('the listed account can buy', async () => {
+      fake.createCustomer.mockResolvedValueOnce({ id: `${cus}_qa`, livemode: false } as Stripe.Customer);
+      fake.listSubscriptions.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      expect(await billing(qa.trial)).toMatchObject({ enabled: true, checkoutOptions: [{ tier: 'PREMIUM', interval: 'monthly' }] });
+      await qa.trial.post(api('/billing/checkout')).send(body).expect(200);
+    });
+
+    it('webhooks, paid access and the portal of an unlisted subscriber do not depend on the list', async () => {
+      await subscribe('active');
+      subscription = { ...subscription, cancel_at_period_end: true } as Stripe.Subscription;
+      const before = await prisma.stripeEvent.count();
+      await send('customer.subscription.updated', { id: subscription.id, customer: cus }, qaOnly);
+      expect(await prisma.stripeEvent.count()).toBe(before + 1);
+      expect(await billing(qa.fresh)).toMatchObject({ enabled: false, state: 'cancellation_scheduled', hasAccess: true, canManageSubscription: true, productTier: { tier: 'PREMIUM' } });
+      await qa.fresh.post(api('/recipients')).send({ firstName: 'Still allowed' }).expect(201);
+      await qa.fresh.post(api('/billing/portal')).expect(200);
+    });
   });
 });
