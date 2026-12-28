@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { AfterDeathCase } from '@/lib/api/admin';
 import { json, renderWithClient, routeFetch } from '@/test/utils';
-import { AfterDeathPanel } from './after-death-case';
+import { AfterDeathPanel, CANCELLATION_REVIEW } from './after-death-case';
 
 const PATH = '/admin/death-verifications/c1/after-death';
 const DATE = '2027-01-20T00:00:00.000Z';
@@ -34,9 +34,30 @@ describe('After the verification (admin)', () => {
     await waitFor(() => expect(called('POST', `${PATH}/entries`)).toHaveLength(1));
     expect(called('POST', `${PATH}/entries`)[0]!.body).toEqual({
       kind: 'RENEWAL', decision: 'APPROVED', authority: 'EXECUTOR', note: 'Grant of probate checked.', renewalDate: DATE,
-      identityVerified: true, authorityVerified: true, scopeVerified: true, billingInformationShared: true,
+      identityVerified: true, authorityVerified: true, scopeVerified: true, billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW.version,
     });
     expect(await screen.findByText('This renewal is approved')).toBeInTheDocument();
+  });
+
+  it('the cancellation review explains Stripe’s limit, starts unticked, and is asked again after any change of decision or renewal date', async () => {
+    let current = record();
+    routeFetch({ [`GET ${PATH}`]: () => json(200, current) });
+    const { queryClient } = renderWithClient(<AfterDeathPanel caseId="c1" />);
+    await pick('What happened', 'RENEWAL');
+    expect(screen.queryByLabelText(CANCELLATION_REVIEW.statement)).toBeNull();
+    await pick('Decision', 'APPROVED');
+    const box = () => screen.getByLabelText(CANCELLATION_REVIEW.statement);
+    expect(box()).not.toBeChecked();
+    expect(screen.getByText(/can look the same there as the app’s own hold/)).toBeInTheDocument();
+    await userEvent.click(box());
+    expect(box()).toBeChecked();
+    await pick('Decision', 'DECLINED');
+    await pick('Decision', 'APPROVED');
+    expect(box()).not.toBeChecked();
+    await userEvent.click(box());
+    current = record({ date: '2027-02-20T00:00:00.000Z' });
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(box()).not.toBeChecked());
   });
 
   it('an admin without that right can’t approve a renewal and sees no amount; closing an account says nothing is deleted', async () => {

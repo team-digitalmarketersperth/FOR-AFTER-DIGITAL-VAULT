@@ -53,6 +53,11 @@ export class AfterDeathEntryDto {
   @IsBoolean()
   billingInformationShared?: boolean;
 
+  /** RENEWAL: the version of the cancellation review statement the reviewer confirmed (CANCELLATION_REVIEW_VERSION). */
+  @IsOptional()
+  @IsString()
+  cancellationReviewVersion?: string;
+
   /** RENEWAL: the date the reviewer saw; an approval never covers another one. */
   @IsOptional()
   @IsISO8601({ strict: true })

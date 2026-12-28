@@ -253,6 +253,8 @@ export type AfterDeathEntryInput = {
   authorityVerified?: true;
   scopeVerified?: true;
   billingInformationShared?: true;
+  /** The confirmed statement's version (CANCELLATION_REVIEW); the API refuses an approval without the current one. */
+  cancellationReviewVersion?: string;
   /** The renewal date shown to the reviewer; the API refuses any other. */
   renewalDate?: string;
   messageId?: string;

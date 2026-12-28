@@ -12,7 +12,7 @@ import {
 import { RELEASE_BLOCKED_STOP_APPROVED } from '../message-release/message-release.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AfterDeathCancellationService } from './after-death-cancellation.service.js';
-import { renewalStatus } from './after-death-case.js';
+import { CANCELLATION_REVIEW_VERSION, renewalStatus } from './after-death-case.js';
 import { subscriptionEnd } from './billing-access.js';
 import type { AfterDeathEntryDto } from './billing.dto.js';
 import { StripeGateway } from './stripe-gateway.js';
@@ -118,12 +118,35 @@ export class AfterDeathCaseService {
     if (approved && dto.kind === AfterDeathEntryKind.STOP_DELIVERY) effectiveAt = now;
 
     await this.prisma.$transaction(async (tx) => {
+      // One decision at a time, so an approval and a cancellation recorded together can't both pass.
+      await tx.$queryRaw`SELECT id FROM "AfterDeathCancellation" WHERE id = ${row.id}::uuid FOR UPDATE`;
+      let approvalWithdrawn = false;
       if (approved && dto.kind === AfterDeathEntryKind.RENEWAL) {
+        const asked = await tx.afterDeathCaseEntry.findFirst({
+          where: { cancellationId: row.id, kind: AfterDeathEntryKind.CANCEL_RENEWAL },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { decision: true },
+        });
+        if (asked?.decision === AfterDeathDecision.MORE_INFORMATION_NEEDED) {
+          throw new ConflictException('A request to cancel future renewals is still open. Decide it first.');
+        }
         const { count } = await tx.afterDeathCancellation.updateMany({
           where: { id: row.id, renewalCancelledAt: null },
           data: { renewalApprovedFor: effectiveAt, confirmedAt: null, nextAttemptAt: now },
         });
         if (!count) throw new ConflictException(CANCELLED);
+      }
+      // The latest decision counts: a renewal approved but still to come goes back on hold when its approval is declined or
+      // in question, or while a request to cancel is checked. One already made is kept.
+      if (
+        (dto.kind === AfterDeathEntryKind.RENEWAL && !approved) ||
+        (dto.kind === AfterDeathEntryKind.CANCEL_RENEWAL && dto.decision === AfterDeathDecision.MORE_INFORMATION_NEEDED)
+      ) {
+        const { count } = await tx.afterDeathCancellation.updateMany({
+          where: { id: row.id, renewalApprovedFor: { gt: now } },
+          data: { renewalApprovedFor: null, confirmedAt: null, nextAttemptAt: now },
+        });
+        approvalWithdrawn = count > 0;
       }
       if (approved && dto.kind === AfterDeathEntryKind.CANCEL_RENEWAL) {
         await tx.afterDeathCancellation.update({
@@ -157,7 +180,19 @@ export class AfterDeathCaseService {
         actor,
         subjectType: 'User',
         subjectId: row.userId,
-        metadata: { entryId: entry.id, kind: dto.kind, decision: dto.decision ?? null, messageId: dto.messageId ?? null, effectiveAt: effectiveAt?.toISOString() ?? null },
+        metadata: {
+          entryId: entry.id,
+          kind: dto.kind,
+          decision: dto.decision ?? null,
+          messageId: dto.messageId ?? null,
+          effectiveAt: effectiveAt?.toISOString() ?? null,
+          approvalWithdrawn,
+          // Which renewal (with effectiveAt, its date) and which statement the reviewer confirmed for it.
+          ...(approved && dto.kind === AfterDeathEntryKind.RENEWAL && {
+            subscriptionReference: row.user.billingAccount!.stripeSubscriptionId,
+            cancellationReviewVersion: CANCELLATION_REVIEW_VERSION,
+          }),
+        },
       });
     });
     return this.get(caseId, role);
@@ -167,6 +202,9 @@ export class AfterDeathCaseService {
   private async checkRenewal(row: Awaited<ReturnType<AfterDeathCaseService['row']>>, role: UserRole, dto: AfterDeathEntryDto, now: Date): Promise<Date> {
     if (role !== UserRole.SUPER_ADMIN) throw new ForbiddenException('Only a super admin can approve a renewal.');
     if (!dto.billingInformationShared) throw new BadRequestException('Share the renewal date and amount with the authorised person first.');
+    if (dto.cancellationReviewVersion !== CANCELLATION_REVIEW_VERSION) {
+      throw new BadRequestException('Confirm that you reviewed cancellation requests, including any made in Stripe. Reload the page if you don’t see this confirmation.');
+    }
     if (row.renewalCancelledAt) throw new ConflictException(CANCELLED);
     const id = row.user.billingAccount?.stripeSubscriptionId;
     if (!id || !row.heldSubscriptionIds.includes(id)) {
@@ -175,6 +213,8 @@ export class AfterDeathCaseService {
     if (!(await this.cancellations.releasesLeft(row.userId, now))) throw new ConflictException('No dated message is left to send, so the plan is not renewed.');
     const sub = await this.stripe.retrieveSubscription(id);
     if (sub.status !== 'active' || sub.pause_collection) throw new ConflictException('An unpaid invoice is under review. Settle it in Stripe first.');
+    // Our hold is always cancel_at_period_end, so an end on another date is someone else's cancellation.
+    if (subscriptionEnd(sub).ending && !sub.cancel_at_period_end) throw new ConflictException('The plan was cancelled in Stripe for another date, so it is not renewed.');
     const end = new Date((subscriptionEnd(sub).periodEnd ?? 0) * 1000);
     if (!dto.renewalDate || new Date(dto.renewalDate).getTime() !== end.getTime()) throw new ConflictException('The renewal date has changed. Reload the case and check it again.');
     if (end.getTime() - now.getTime() < APPROVE_BEFORE_MS) throw new ConflictException('It is too late to approve this renewal.');

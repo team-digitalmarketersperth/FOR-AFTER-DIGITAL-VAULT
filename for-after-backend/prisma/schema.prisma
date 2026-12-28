@@ -1712,7 +1712,8 @@ model AfterDeathCancellation {
   pausedInvoiceIds   String[]  @default([])
   // The staff member responsible: whoever verified the death, until someone else takes it.
   assignedToUserId    String?   @db.Uuid
-  // Subscriptions this app stopped from renewing. Only these may be allowed to renew again, never one cancelled before.
+  // Subscriptions whose cancellation is this app's own hold. Only these may be allowed to renew again. Taken off when an
+  // approved renewal is let through, so a cancellation made after that is someone else's and stays.
   heldSubscriptionIds String[]  @default([])
   // The one renewal (its period end) staff approved. The next renewal needs its own approval.
   renewalApprovedFor  DateTime?
@@ -1722,8 +1723,30 @@ model AfterDeathCancellation {
   renewalAmountCents  Int?
   renewalCurrency     String?
   entries             AfterDeathCaseEntry[]
+  notices             AfterDeathNotice[]
 
   @@index([confirmedAt, nextAttemptAt])
+}
+
+// Task 26: one email to staff (OPS_ALERT_EMAIL) about one event after a verified death, saved with that event and retried until
+// it is sent. References and dates only.
+model AfterDeathNotice {
+  id             String                 @id @default(uuid()) @db.Uuid
+  cancellationId String                 @db.Uuid
+  cancellation   AfterDeathCancellation @relation(fields: [cancellationId], references: [id], onDelete: Cascade)
+  // The event, so repeated work never writes a second one.
+  key            String
+  subject        String
+  body           String
+  // Also the send lease. null = a hold Stripe has not confirmed yet.
+  nextAttemptAt  DateTime?
+  failures       Int                    @default(0)
+  lastErrorCode  String?
+  sentAt         DateTime?
+  createdAt      DateTime               @default(now())
+
+  @@unique([cancellationId, key])
+  @@index([sentAt, nextAttemptAt])
 }
 
 // Append-only record of what staff were asked and did after a verified death. A request to cancel the renewal, stop a

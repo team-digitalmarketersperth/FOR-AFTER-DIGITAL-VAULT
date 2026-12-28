@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import Stripe from 'stripe';
 import { AfterDeathCancellationService } from '../src/billing/after-death-cancellation.service.js';
 import { AfterDeathCaseService } from '../src/billing/after-death-case.service.js';
+import { CANCELLATION_REVIEW_VERSION } from '../src/billing/after-death-case.js';
 import { AFTER_DEATH_POLICY_VERSION } from '../src/billing/billing-access.js';
 import { BillingService } from '../src/billing/billing.service.js';
 import { StripeGateway } from '../src/billing/stripe-gateway.js';
@@ -37,6 +38,7 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
   const subs = new Map<string, Stripe.Subscription>();
   const open = new Map<string, string[]>(); // subscription → unpaid invoices
   const drafts = new Map<string, string[]>(); // subscription → renewal invoices not charged yet
+  const paid = new Map<string, Stripe.Invoice[]>(); // subscription → paid invoices
   const sessions = new Map<string, { id: string; status: string; expires_at: number; url: string }>();
   const sec = (ms: number) => Math.floor(ms / 1000);
   const fake = {
@@ -62,7 +64,7 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
       recurring: { interval: id === PRICE.year ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' },
     }) as Stripe.Price),
     retrieveSubscription: vi.fn(async (id: string) => subs.get(id)!),
-    paidInvoices: vi.fn(async (): Promise<Stripe.Invoice[]> => []),
+    paidInvoices: vi.fn(async (id: string): Promise<Stripe.Invoice[]> => paid.get(id) ?? []),
     listSubscriptions: vi.fn(async (cus: string) => [...subs.values()].filter((s) => s.customer === cus)),
     openInvoices: vi.fn(async (id: string) => (open.get(id) ?? []).map((i) => ({ id: i }) as Stripe.Invoice)),
     draftRenewals: vi.fn(async (id: string) => (drafts.get(id) ?? []).map((i) => ({ id: i }) as Stripe.Invoice)),
@@ -193,7 +195,7 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
     const periodEnd = (p: { sub: string }) => new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString();
     const add = (s: ReturnType<typeof services>, p: Person, dto: object, role: UserRole = UserRole.SUPER_ADMIN) => s.cases.add(p.caseId, admin as never, role, dto as never);
     const approve = (s: ReturnType<typeof services>, p: Person & { sub: string }, over: object = {}, role?: UserRole) =>
-      add(s, p, { kind: 'RENEWAL', ...YES, billingInformationShared: true, renewalDate: periodEnd(p), ...over }, role);
+      add(s, p, { kind: 'RENEWAL', ...YES, billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW_VERSION, renewalDate: periodEnd(p), ...over }, role);
 
     it('messages still to come: the renewal is on hold, recorded and staff told; nothing is released, held or deleted by it', async () => {
       const p = await subscriber();
@@ -558,6 +560,544 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
       await Promise.all([services().cancellations.run(), services().cancellations.run()]);
       expect(fake.cancelAtPeriodEnd).toHaveBeenCalledTimes(1);
       expect((await request(p))!.confirmedAt).not.toBeNull();
+    });
+  });
+
+  describe('the latest renewal decision counts (Task 26)', () => {
+    const YES = { authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW_VERSION };
+    const decide = (s: ReturnType<typeof services>, p: Person & { sub: string }, decision: string, role: UserRole = UserRole.SUPER_ADMIN) =>
+      s.cases.add(p.caseId, admin as never, role, { kind: 'RENEWAL', decision, ...YES, renewalDate: new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString() } as never);
+    const soon = () => new Date(Date.now() + 1000);
+    const ends = (p: { sub: string }) => subs.get(p.sub)!.cancel_at_period_end;
+    /** Verified, on hold, and approved; the run that lets it through is the test's own. */
+    const approvedCase = async () => {
+      const p = await subscriber();
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + 400 * DAY) });
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      await decide(s, p, 'APPROVED');
+      return { p, s };
+    };
+
+    it.each(['DECLINED', 'MORE_INFORMATION_NEEDED'])('approved and let through, then %s: on hold again, kept on repeats, and history is kept', async (decision) => {
+      const { p, s } = await approvedCase();
+      await s.cancellations.run(soon());
+      expect(ends(p)).toBe(false);
+      await decide(s, p, decision, UserRole.ADMIN); // withdrawing needs no super admin
+      expect((await request(p))!.renewalApprovedFor).toBeNull();
+      await s.cancellations.run(soon());
+      await webhook(s.billing, 'customer.subscription.updated', { id: p.sub, customer: `cus_adp_${p.id}` });
+      await s.cancellations.run(new Date(Date.now() + 3 * 60 * MIN));
+      expect(ends(p)).toBe(true);
+      expect(fake.resumeRenewal).toHaveBeenCalledTimes(1);
+      expect(await prisma.afterDeathCaseEntry.count({ where: { cancellation: { userId: p.id } } })).toBe(2);
+      expect(await prisma.message.count({ where: { ownerUserId: p.id, status: 'SCHEDULED', schedule: { releaseBlockedAt: null } } })).toBe(1);
+      expect(await userStatus(p)).toBe('PASSED');
+      // It is our own hold, so a new valid approval still works, once.
+      await decide(s, p, 'APPROVED');
+      await s.cancellations.run(soon());
+      expect(ends(p)).toBe(false);
+    });
+
+    it('withdrawn before the run: Stripe is never asked to resume', async () => {
+      const { p, s } = await approvedCase();
+      await decide(s, p, 'DECLINED');
+      await s.cancellations.run(soon());
+      expect(fake.resumeRenewal).not.toHaveBeenCalled();
+      expect(ends(p)).toBe(true);
+    });
+
+    it.each(['before', 'after'])('withdrawn while the run is under way, just %s Stripe resumes it: ends on hold', async (when) => {
+      const { p, s } = await approvedCase();
+      const answer = fake.listSubscriptions.getMockImplementation()!;
+      if (when === 'before') {
+        fake.listSubscriptions.mockImplementationOnce(async (cus) => {
+          await decide(s, p, 'DECLINED');
+          return answer(cus);
+        });
+      } else {
+        fake.resumeRenewal.mockImplementationOnce(async (id: string) => {
+          Object.assign(subs.get(id)!, { cancel_at_period_end: false });
+          await decide(s, p, 'DECLINED');
+          return subs.get(id)!;
+        });
+      }
+      await s.cancellations.run(soon());
+      expect(ends(p)).toBe(true);
+      expect(fake.resumeRenewal).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
+      expect(await request(p)).toMatchObject({ confirmedAt: null, renewalApprovedFor: null, heldSubscriptionIds: [p.sub] });
+    });
+
+    it('cancelled in Stripe after the approval: kept, staff told once, and undoing it needs a new approval', async () => {
+      const { p, s } = await approvedCase();
+      await s.cancellations.run(soon());
+      subs.get(p.sub)!.cancel_at_period_end = true; // by hand, outside the app
+      s.email.sent.length = 0;
+      await webhook(s.billing, 'customer.subscription.updated', { id: p.sub, customer: `cus_adp_${p.id}` });
+      for (const hours of [2, 4, 6]) await s.cancellations.run(new Date(Date.now() + hours * 60 * MIN));
+      expect(ends(p)).toBe(true);
+      expect(fake.resumeRenewal).toHaveBeenCalledTimes(1);
+      expect(await request(p)).toMatchObject({ renewalApprovedFor: null, heldSubscriptionIds: [], confirmedAt: expect.any(Date) });
+      expect(s.email.sent.map((e) => e.subject)).toEqual(['Approved renewal will not go ahead after a verified death']);
+      await expect(decide(s, p, 'APPROVED')).rejects.toMatchObject({ status: 409 });
+      subs.get(p.sub)!.cancel_at_period_end = false; // undone by hand: back on hold, the old approval is gone
+      await webhook(s.billing, 'customer.subscription.updated', { id: p.sub, customer: `cus_adp_${p.id}` });
+      await s.cancellations.run(soon());
+      expect(ends(p)).toBe(true);
+    });
+
+    it.each([true, false])('Stripe failing on the approved renewal (applied anyway: %s): retried, and a later manual cancellation is still kept', async (applied) => {
+      const { p, s } = await approvedCase();
+      fake.resumeRenewal.mockImplementationOnce(async (id: string) => {
+        if (applied) subs.get(id)!.cancel_at_period_end = false;
+        throw Object.assign(new Error('timeout'), { type: 'StripeConnectionError' });
+      });
+      await s.cancellations.run(soon());
+      expect((await request(p))!.failures).toBe(applied ? 0 : 1);
+      await s.cancellations.run(new Date(Date.now() + 2 * 60 * MIN));
+      expect(ends(p)).toBe(false);
+      expect((await request(p))!.heldSubscriptionIds).toEqual([]);
+      subs.get(p.sub)!.cancel_at_period_end = true;
+      await s.cancellations.run(new Date(Date.now() + 4 * 60 * MIN));
+      expect(ends(p)).toBe(true);
+    });
+
+    it('stopping between giving up the hold and asking Stripe leaves the plan cancelled and staff told', async () => {
+      const { p, s } = await approvedCase();
+      await prisma.afterDeathCancellation.update({ where: { userId: p.id }, data: { heldSubscriptionIds: [] } });
+      s.email.sent.length = 0;
+      await s.cancellations.run(soon());
+      expect(ends(p)).toBe(true);
+      expect(fake.resumeRenewal).not.toHaveBeenCalled();
+      expect(s.email.sent).toHaveLength(1);
+    });
+
+    it('declining the next renewal does not touch the one already approved and made', async () => {
+      const { p, s } = await approvedCase();
+      await s.cancellations.run(soon());
+      const item = subs.get(p.sub)!.items.data[0]!;
+      await prisma.afterDeathCancellation.update({ where: { userId: p.id }, data: { renewalApprovedFor: new Date(sec(Date.now()) * 1000) } });
+      Object.assign(item, { current_period_start: sec(Date.now()), current_period_end: item.current_period_end + 30 * 86400 });
+      await decide(s, p, 'DECLINED');
+      drafts.set(p.sub, ['in_approved_made']);
+      await s.cancellations.run(new Date(Date.now() + 2 * 60 * MIN));
+      expect(fake.pauseInvoice).not.toHaveBeenCalled();
+      expect(ends(p)).toBe(true);
+    });
+  });
+
+  describe('a renewal that fails after the hold (Task 26)', () => {
+    const fails = (billing: BillingService, p: Person & { sub: string }, invoice: string) => {
+      subs.get(p.sub)!.status = 'past_due';
+      open.set(p.sub, [invoice]);
+      return webhook(billing, 'invoice.payment_failed', { id: invoice, customer: `cus_adp_${p.id}`, subscription: p.sub, billing_reason: 'subscription_cycle' });
+    };
+    const soon = () => new Date(Date.now() + 1000);
+
+    it.each([
+      ['no message left', false, 'true'],
+      ['messages left', true, 'true'],
+      ['no message left, billing off', false, 'false'],
+    ])('%s: paused at the next run, staff told once, duplicates change nothing', async (_name, dated, enabled) => {
+      const p = await subscriber();
+      if (dated) await message(p, { triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + 400 * DAY) });
+      await verify(p);
+      const s = services({ BILLING_ENABLED: enabled });
+      await s.cancellations.run();
+      expect(!!(await request(p))!.confirmedAt).toBe(!dated);
+      s.email.sent.length = 0;
+      await fails(s.billing, p, 'in_late');
+      await s.cancellations.run(soon()); // not an hour later
+      expect(fake.pauseCollection.mock.calls).toEqual([[p.sub]]);
+      expect(fake.pauseInvoice.mock.calls).toEqual([['in_late']]);
+      expect(await request(p)).toMatchObject({ pausedInvoiceIds: ['in_late'], collectionPausedAt: expect.any(Date) });
+      expect(s.email.sent.map((e) => e.subject)).toEqual(['Unpaid invoice needs review after a verified death']);
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+      // The next failure event, and a reviewer resuming collection: never paused twice.
+      await fails(s.billing, p, 'in_late');
+      await s.cancellations.run(soon());
+      subs.get(p.sub)!.pause_collection = null;
+      await fails(s.billing, p, 'in_late');
+      await s.cancellations.run(soon());
+      expect(fake.pauseInvoice).toHaveBeenCalledTimes(1);
+      expect(s.email.sent).toHaveLength(1);
+    });
+
+    it('Stripe refusing the pause: not recorded as paused, shown as failing, and retried until it works', async () => {
+      const p = await subscriber();
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      s.email.sent.length = 0;
+      fake.pauseInvoice.mockRejectedValueOnce(Object.assign(new Error('down'), { type: 'StripeAPIError' }));
+      await fails(s.billing, p, 'in_retry');
+      await s.cancellations.run(soon());
+      const row = (await request(p))!;
+      expect(row).toMatchObject({ pausedInvoiceIds: [], collectionPausedAt: null, confirmedAt: null, failures: 1, failingSince: expect.any(Date) });
+      expect(s.email.sent).toHaveLength(0);
+      await s.cancellations.run(row.nextAttemptAt);
+      expect(await request(p)).toMatchObject({ pausedInvoiceIds: ['in_retry'], confirmedAt: expect.any(Date), failures: 0 });
+      expect(s.email.sent).toHaveLength(1);
+    });
+
+    it('a renewal staff approved that then fails: paused, on hold for the next one, staff told', async () => {
+      const p = await subscriber();
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + 400 * DAY) });
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      // Stripe made the approved renewal just now: a new period, let through and no longer our hold.
+      const item = subs.get(p.sub)!.items.data[0]!;
+      Object.assign(item, { current_period_start: sec(Date.now()), current_period_end: item.current_period_end + 30 * 86400 });
+      subs.get(p.sub)!.cancel_at_period_end = false;
+      await prisma.afterDeathCancellation.update({ where: { userId: p.id }, data: { renewalApprovedFor: new Date(item.current_period_start * 1000), heldSubscriptionIds: [] } });
+      s.email.sent.length = 0;
+      await fails(s.billing, p, 'in_approved_failed');
+      await s.cancellations.run(soon());
+      expect(fake.pauseInvoice.mock.calls).toEqual([['in_approved_failed']]);
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+      expect(s.email.sent.map((e) => e.subject).sort()).toEqual(['Renewal on hold after a verified death', 'Unpaid invoice needs review after a verified death']);
+    });
+
+    it('a second subscription of the same Customer that fails is paused too', async () => {
+      const p = await subscriber();
+      const second = setSub(`sub_adp_second_${p.id}`, p.id, { end: Date.now() + 10 * DAY });
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      await webhook(s.billing, 'customer.subscription.updated', { id: p.sub, customer: `cus_adp_${p.id}` });
+      expect((await request(p))!.confirmedAt).not.toBeNull();
+      subs.get(second)!.status = 'past_due';
+      open.set(second, ['in_second']);
+      await webhook(s.billing, 'invoice.payment_failed', { id: 'in_second', customer: `cus_adp_${p.id}`, subscription: second });
+      await s.cancellations.run(soon());
+      expect(fake.pauseInvoice.mock.calls).toEqual([['in_second']]);
+    });
+
+    it('a living Customer’s failed renewal keeps Stripe’s ordinary retries', async () => {
+      const p = await subscriber();
+      const s = services();
+      await fails(s.billing, p, 'in_living');
+      await s.cancellations.run(soon());
+      expect(await request(p)).toBeNull();
+      expect(fake.pauseCollection).not.toHaveBeenCalled();
+      expect(fake.pauseInvoice).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a renewal paid after the recorded death (Task 26)', () => {
+    const REVIEW = 'Renewal payment needs review after a verified death';
+    // The recorded time of death is a day before this suite started.
+    const pays = (p: { sub: string }, id: string, at = Date.now(), over: object = {}) =>
+      paid.set(p.sub, [{ id, status: 'paid', billing_reason: 'subscription_cycle', amount_paid: 2199, status_transitions: { paid_at: sec(at) }, lines: { data: [] }, ...over } as unknown as Stripe.Invoice, ...(paid.get(p.sub) ?? [])]);
+    const reviews = (s: ReturnType<typeof services>) => s.email.sent.filter((e) => e.subject === REVIEW);
+    const soon = () => new Date(Date.now() + 1000);
+    const paidEvent = (s: ReturnType<typeof services>, p: Person & { sub: string }, id: string, reason = 'subscription_cycle') =>
+      webhook(s.billing, 'invoice.paid', { id, customer: `cus_adp_${p.id}`, subscription: p.sub, billing_reason: reason });
+
+    it('paid before the verification, no message left: one alert with references only', async () => {
+      const p = await subscriber();
+      pays(p, 'in_before', run + DAY / 24);
+      await verify(p);
+      const s = services({ BILLING_ENABLED: 'false' });
+      await s.cancellations.run();
+      expect(reviews(s)).toHaveLength(1);
+      const { text, to } = reviews(s)[0]!;
+      expect(to).toBe('ops@example.test');
+      for (const part of ['in_before', p.sub, p.id, new Date(run - DAY).toISOString(), 'does not mean the charge was wrong']) expect(text).toContain(part);
+      expect(text).not.toMatch(/@example\.test|Fictional|within a day/);
+      expect((await request(p))!.confirmedAt).not.toBeNull();
+      await paidEvent(s, p, 'in_before'); // the same payment again
+      await s.cancellations.run(soon());
+      expect(reviews(s)).toHaveLength(1);
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+    });
+
+    it('paid after the verification was settled: the payment’s webhook brings the alert', async () => {
+      const p = await subscriber();
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      expect((await request(p))!.confirmedAt).not.toBeNull();
+      expect(s.email.sent).toHaveLength(0);
+      pays(p, 'in_after', run + DAY / 24);
+      await paidEvent(s, p, 'in_after');
+      await s.cancellations.run(soon());
+      expect(reviews(s)).toHaveLength(1);
+      expect((await request(p))!.confirmedAt).not.toBeNull();
+    });
+
+    it('close to the recorded time of death, before or after it: reported as uncertain', async () => {
+      const p = await subscriber();
+      pays(p, 'in_close_before', run - DAY - 60 * MIN);
+      pays(p, 'in_close_after', run - DAY + 60 * MIN);
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      expect(reviews(s)).toHaveLength(2);
+      for (const e of reviews(s)) expect(e.text).toContain('check which came first');
+    });
+
+    it('a first purchase, a plan change, a manual or unpaid-for invoice, and a renewal well before the death: no alert', async () => {
+      const p = await subscriber();
+      for (const reason of ['subscription_create', 'subscription_update', 'manual']) pays(p, `in_${reason}`, run, { billing_reason: reason });
+      pays(p, 'in_free', run, { amount_paid: 0 });
+      pays(p, 'in_old', run - 3 * DAY);
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      await paidEvent(s, p, 'in_subscription_create', 'subscription_create');
+      expect((await request(p))!.confirmedAt).not.toBeNull(); // not even looked at again
+      expect(s.email.sent).toHaveLength(0);
+    });
+
+    it('a living Customer’s paid renewal: no alert', async () => {
+      const p = await subscriber();
+      const s = services();
+      pays(p, 'in_living_paid');
+      await paidEvent(s, p, 'in_living_paid');
+      await s.cancellations.run(soon());
+      expect(s.email.sent).toHaveLength(0);
+    });
+  });
+
+  describe('emails to staff are saved and retried (Task 26)', () => {
+    const YES = { decision: 'APPROVED', authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW_VERSION };
+    const soon = (min = 0) => new Date(Date.now() + 1000 + min * MIN);
+    const down = () => new EmailSendError('provider_down', true);
+    const notices = (p: Person) => prisma.afterDeathNotice.findMany({ where: { cancellation: { userId: p.id } }, orderBy: { createdAt: 'asc' } });
+    const renewal = (s: ReturnType<typeof services>, p: Person & { sub: string }, over: object = {}) =>
+      s.cases.add(p.caseId, admin as never, UserRole.SUPER_ADMIN, { kind: 'RENEWAL', ...YES, renewalDate: new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString(), ...over } as never);
+    const dated = async () => {
+      const p = await subscriber();
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + 400 * DAY) });
+      return p;
+    };
+
+    // Each makes its event happen and returns the subject expected.
+    const events: [string, (s: ReturnType<typeof services>) => Promise<[Person & { sub: string }, string]>][] = [
+      ['renewal on hold', async () => {
+        const p = await dated();
+        await verify(p);
+        return [p, 'Renewal on hold after a verified death'];
+      }],
+      ['invoice paused', async () => {
+        const p = await subscriber({ status: 'past_due' });
+        open.set(p.sub, ['in_mail_paused']);
+        await verify(p);
+        return [p, 'Unpaid invoice needs review after a verified death'];
+      }],
+      ['approval overtaken', async (s) => {
+        const p = await dated();
+        await verify(p);
+        await s.cancellations.run();
+        await renewal(s, p);
+        await s.cancellations.run(soon());
+        subs.get(p.sub)!.cancel_at_period_end = true;
+        await prisma.afterDeathCancellation.update({ where: { userId: p.id }, data: { nextAttemptAt: new Date() } }); // the hourly look
+        return [p, 'Approved renewal will not go ahead after a verified death'];
+      }],
+      ['renewal paid after the death', async () => {
+        const p = await subscriber();
+        paid.set(p.sub, [{ id: 'in_mail_paid', status: 'paid', billing_reason: 'subscription_cycle', amount_paid: 2199, status_transitions: { paid_at: sec(run) }, lines: { data: [] } } as unknown as Stripe.Invoice]);
+        await verify(p);
+        return [p, 'Renewal payment needs review after a verified death'];
+      }],
+    ];
+    it.each(events)('%s: a failing provider delays only the email, which is then sent once', async (_name, happen) => {
+      const s = services();
+      const [p, subject] = await happen(s);
+      s.email.sent.length = 0;
+      s.email.failures.push(down(), down());
+      await s.cancellations.run(soon(1));
+      // Billing work is done, whatever the email did.
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+      expect(await request(p)).toMatchObject({ failures: 0, failingSince: null });
+      const [n] = (await notices(p)).filter((x) => x.subject === subject);
+      expect(n).toMatchObject({ sentAt: null, failures: 1, lastErrorCode: 'provider_down' });
+      await s.cancellations.run(soon(1.5)); // not due yet
+      expect(s.email.failures).toHaveLength(1);
+      for (const min of [4, 10, 70, 140]) await s.cancellations.run(soon(min));
+      expect(s.email.sent.map((e) => e.subject)).toEqual([subject]);
+      expect(s.email.sent[0]!.text).not.toMatch(/@example\.test|Fictional/);
+    });
+
+    it('two API instances at once: one saved email and one sent for the hold', async () => {
+      const p = await dated();
+      await verify(p);
+      const [a, b] = [services(), services()];
+      const row = (await request(p))!;
+      const settle = (s: typeof a) => (s.cancellations as unknown as { settle(r: unknown, now: Date): Promise<unknown> }).settle({ ...row, heldSubscriptionIds: [] }, new Date());
+      await Promise.all([settle(a), settle(b)]);
+      expect(await notices(p)).toHaveLength(1);
+      await Promise.all([a.cancellations.run(soon()), b.cancellations.run(soon())]);
+      expect(a.email.sent.length + b.email.sent.length).toBe(1);
+    });
+
+    it('the hold email waits until Stripe shows the hold; one email for each time it is put on hold', async () => {
+      const p = await dated();
+      await verify(p);
+      const s = services();
+      fake.cancelAtPeriodEnd.mockRejectedValueOnce(Object.assign(new Error('down'), { type: 'StripeAPIError' }));
+      await s.cancellations.run();
+      expect(s.email.sent).toHaveLength(0);
+      for (const min of [5, 70, 140]) await s.cancellations.run(soon(min));
+      expect(s.email.sent).toHaveLength(1);
+      await renewal(s, p);
+      await s.cancellations.run(soon());
+      expect(s.email.sent).toHaveLength(1);
+      await renewal(s, p, { decision: 'DECLINED' });
+      for (const min of [1, 70, 140]) await s.cancellations.run(soon(min));
+      expect(s.email.sent.map((e) => e.subject)).toEqual(Array(2).fill('Renewal on hold after a verified death'));
+    });
+
+    it('without a staff address nothing is lost: it is sent once the setting is there', async () => {
+      const p = await dated();
+      await verify(p);
+      const without = services({ OPS_ALERT_EMAIL: '' });
+      await without.cancellations.run();
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+      expect((await notices(p))[0]).toMatchObject({ sentAt: null, lastErrorCode: 'no_staff_address' });
+      const s = services();
+      await s.cancellations.run(soon(5));
+      expect(s.email.sent).toHaveLength(1);
+    });
+  });
+
+  describe('the cancellation review a super admin confirms (Task 26)', () => {
+    const YES = { kind: 'RENEWAL', decision: 'APPROVED', authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true };
+    const CONFIRMED = { cancellationReviewVersion: CANCELLATION_REVIEW_VERSION };
+    const HOUR = 60 * MIN;
+    const end = (p: { sub: string }) => new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString();
+    const approve = (s: ReturnType<typeof services>, p: Person & { sub: string }, over: object, role: UserRole = UserRole.SUPER_ADMIN) =>
+      s.cases.add(p.caseId, admin as never, role, { ...YES, renewalDate: end(p), ...over } as never);
+    const onHold = async () => {
+      const p = await subscriber();
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + 400 * DAY) });
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      return { p, s };
+    };
+
+    it('missing, false or an older statement: refused, nothing recorded or approved', async () => {
+      const { p, s } = await onHold();
+      for (const cancellationReviewVersion of [undefined, null, false, true, '', '2026-01-01']) {
+        await expect(approve(s, p, { cancellationReviewVersion })).rejects.toMatchObject({ status: 400, message: expect.stringContaining('reviewed cancellation requests') });
+      }
+      expect((await request(p))!.renewalApprovedFor).toBeNull();
+      expect(await prisma.afterDeathCaseEntry.count({ where: { cancellation: { userId: p.id } } })).toBe(0);
+    });
+
+    it('confirmed, it still opens nothing else: role, authority, date, open request, final cancellation, unverified case', async () => {
+      const { p, s } = await onHold();
+      await expect(approve(s, p, CONFIRMED, UserRole.ADMIN)).rejects.toMatchObject({ status: 403 });
+      for (const missing of ['authority', 'identityVerified', 'authorityVerified', 'scopeVerified', 'billingInformationShared']) {
+        await expect(approve(s, p, { ...CONFIRMED, [missing]: undefined })).rejects.toMatchObject({ status: 400 });
+      }
+      await expect(approve(s, p, { ...CONFIRMED, renewalDate: new Date(Date.now() + 3 * DAY).toISOString() })).rejects.toMatchObject({ status: 409 });
+      await approve(s, p, { kind: 'CANCEL_RENEWAL', decision: 'MORE_INFORMATION_NEEDED' });
+      await expect(approve(s, p, CONFIRMED)).rejects.toMatchObject({ status: 409 });
+      await approve(s, p, { kind: 'CANCEL_RENEWAL' });
+      await expect(approve(s, p, CONFIRMED)).rejects.toMatchObject({ status: 409 });
+      const unverified = await subscriber();
+      await expect(approve(s, unverified, CONFIRMED)).rejects.toMatchObject({ status: 404 });
+      expect((await request(p))!.renewalApprovedFor).toBeNull();
+    });
+
+    it('recorded for that one renewal; the next one needs a fresh confirmation', async () => {
+      const { p, s } = await onHold();
+      const first = end(p);
+      await approve(s, p, CONFIRMED);
+      const log = () => prisma.auditLog.findMany({ where: { eventType: 'AFTER_DEATH_CASE_UPDATED', subjectId: p.id }, orderBy: { createdAt: 'asc' } });
+      expect(await log()).toMatchObject([{
+        actorUserId: admin.userId, createdAt: expect.any(Date),
+        metadata: { ...CONFIRMED, subscriptionReference: p.sub, effectiveAt: first, decision: 'APPROVED' },
+      }]);
+      await s.cancellations.run(new Date(Date.now() + 1000));
+      const item = subs.get(p.sub)!.items.data[0]!;
+      Object.assign(item, { current_period_start: item.current_period_end, current_period_end: item.current_period_end + 30 * 86400 });
+      await s.cancellations.run(new Date(Date.now() + 2 * HOUR));
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+      await expect(approve(s, p, {})).rejects.toMatchObject({ status: 400 });
+      await approve(s, p, { decision: 'DECLINED' }); // a refusal needs no confirmation, and claims none
+      expect((await log())[1]!.metadata).not.toHaveProperty('cancellationReviewVersion');
+      await approve(s, p, CONFIRMED);
+      expect((await log())[2]).toMatchObject({ metadata: { ...CONFIRMED, effectiveAt: end(p) } });
+    });
+  });
+
+  describe('a cancellation someone asked for (Task 26)', () => {
+    const YES = { authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW_VERSION };
+    const soon = () => new Date(Date.now() + 1000);
+    const decide = (s: ReturnType<typeof services>, p: Person & { sub: string }, kind: string, decision: string, role: UserRole = UserRole.SUPER_ADMIN, now?: Date) =>
+      s.cases.add(p.caseId, admin as never, role, { kind, decision, ...YES, renewalDate: new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString() } as never, now);
+    const onHold = async () => {
+      const p = await subscriber();
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + 400 * DAY) });
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      return { p, s };
+    };
+
+    it('still being checked: it takes the approval back and blocks a new one until it is decided; messages are untouched', async () => {
+      const { p, s } = await onHold();
+      await decide(s, p, 'RENEWAL', 'APPROVED');
+      await s.cancellations.run(soon());
+      await decide(s, p, 'CANCEL_RENEWAL', 'MORE_INFORMATION_NEEDED', UserRole.ADMIN);
+      await s.cancellations.run(soon());
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+      await expect(decide(s, p, 'RENEWAL', 'APPROVED')).rejects.toMatchObject({ status: 409, message: expect.stringContaining('still open') });
+      const log = await prisma.auditLog.findMany({ where: { eventType: 'AFTER_DEATH_CASE_UPDATED', subjectId: p.id }, orderBy: { createdAt: 'asc' } });
+      expect(log.map((l) => (l.metadata as { approvalWithdrawn: boolean }).approvalWithdrawn)).toEqual([false, true]);
+      expect(log.every((l) => l.actorUserId === admin.userId)).toBe(true);
+      expect(await prisma.messageSchedule.count({ where: { message: { ownerUserId: p.id }, releaseBlockedAt: null } })).toBe(1);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: p.id } })).deletedAt).toBeNull();
+      // Turned down (no authority): a renewal may be approved again.
+      await decide(s, p, 'CANCEL_RENEWAL', 'DECLINED');
+      expect((await decide(s, p, 'RENEWAL', 'APPROVED')).entries).toHaveLength(4);
+    });
+
+    it('approved while the run is letting the renewal through: the cancellation wins and is final', async () => {
+      const { p, s } = await onHold();
+      await decide(s, p, 'RENEWAL', 'APPROVED');
+      fake.resumeRenewal.mockImplementationOnce(async (id: string) => {
+        Object.assign(subs.get(id)!, { cancel_at_period_end: false });
+        await decide(s, p, 'CANCEL_RENEWAL', 'APPROVED');
+        return subs.get(id)!;
+      });
+      await s.cancellations.run(soon());
+      await s.cancellations.run(new Date(Date.now() + 2 * 60 * MIN));
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+      expect(await request(p)).toMatchObject({ renewalCancelledAt: expect.any(Date), renewalApprovedFor: null, confirmedAt: expect.any(Date) });
+      await expect(decide(s, p, 'RENEWAL', 'APPROVED')).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('recorded at the same moment as an approval: never approved with a request still open', async () => {
+      const { p, s } = await onHold();
+      await Promise.allSettled([decide(s, p, 'RENEWAL', 'APPROVED'), decide(s, p, 'CANCEL_RENEWAL', 'MORE_INFORMATION_NEEDED')]);
+      expect((await request(p))!.renewalApprovedFor).toBeNull();
+    });
+
+    it.each(['before', 'after'])('in Stripe during our hold, with another end date, %s the approval: kept', async (when) => {
+      const { p, s } = await onHold();
+      const cancelInStripe = () => Object.assign(subs.get(p.sub)!, { cancel_at_period_end: false, cancel_at: sec(Date.now() + 5 * DAY) });
+      if (when === 'before') {
+        cancelInStripe();
+        await expect(decide(s, p, 'RENEWAL', 'APPROVED')).rejects.toMatchObject({ status: 409 });
+      } else {
+        await decide(s, p, 'RENEWAL', 'APPROVED');
+        cancelInStripe();
+        s.email.sent.length = 0;
+        await s.cancellations.run(soon());
+        await s.cancellations.run(new Date(Date.now() + 2 * 60 * MIN));
+        expect(s.email.sent.map((e) => e.subject)).toEqual(['Approved renewal will not go ahead after a verified death']);
+        expect(await request(p)).toMatchObject({ renewalApprovedFor: null, heldSubscriptionIds: [] });
+      }
+      expect(fake.resumeRenewal).not.toHaveBeenCalled();
+      expect(subs.get(p.sub)).toMatchObject({ cancel_at: expect.any(Number) });
     });
   });
 

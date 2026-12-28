@@ -160,7 +160,7 @@ portal or invoice links.
 
 ## 7. After a verified death
 
-**Rule (product owner, 2026-12-26, Task 24; on the Task 24 branch, not deployed).** It replaces the 2026-12-23 rule that is still live, under which a
+**Rule (product owner, 2026-12-26, Task 24; deployed that day).** It replaces the 2026-12-23 rule, under which a
 verified death stopped every unreleased message.
 1. An unverified report changes nothing: no billing change, no delivery change.
 2. After an authorised admin verifies the death, scheduled messages are still released at their own times while the plan covers them (§10).
@@ -168,6 +168,10 @@ verified death stopped every unreleased message.
 4. Unpaid invoices: collection is paused for review. Nothing is voided or waived, and nobody else is asked to pay.
 5. Nothing is deleted, released or revoked by the hold, and there is no automatic refund. A plan already cancelled is never renewed.
 6. Recording a death never releases anything. Timing that starts from a death stays unavailable.
+
+**In a pull request, not deployed (Task 26, 2026-12-28):** what is marked *(Task 26)* below. Production still runs the earlier behaviour until that is approved and deployed.
+No policy changed. It adds one table (migration `20261228100000_after_death_notices`), no setting and no Stripe permission. Tested with a fake Stripe only.
+Deploy the API first, then the frontend: in between, or in an admin page opened before, a renewal can't be approved (400); every other entry works.
 
 **Checkout notice.** The plan page shows the approved notice with an unticked box above the plans; no plan can be bought until
 it is ticked. `POST /billing/checkout` requires `afterDeathPolicyVersion` equal to `AFTER_DEATH_POLICY_VERSION` (400 otherwise) and
@@ -194,6 +198,7 @@ release both together.
 - A failure is retried after 2, 4, 8 … at most 60 minutes. From the fifth failure `OPS_ALERT_EMAIL` gets at most one email a
   day per account, and Admin → Billing shows it.
 - A webhook showing a subscription that would renew (a late Checkout, or a cancellation undone in Stripe) reopens the request.
+  *(Task 26)* So does one showing an unpaid subscription Stripe is still collecting, or a renewal just paid.
 - The Stripe restricted key needs **Subscriptions: Write** for this, and **Invoices: Write** for the pause.
 
 **The renewal hold** (Task 24). Pausing collection is not enough: Stripe goes on making renewal invoices for a paused subscription. So the gate is `cancel_at_period_end: true`:
@@ -202,6 +207,29 @@ Stripe then makes no renewal invoice and no charge.
   start.** Its draft invoice is not charged for about an hour, and the same run stops it (`draftRenewals`, then `auto_advance: false`). If Stripe is down for longer, a charge can happen; staff correct it.
 - *What it leaves alone:* messages, their timing, the content and the paid time. It only means that messages dated after the paid period are held as `PLAN_ENDED`, saved, not sent.
 - *Whose hold:* `heldSubscriptionIds` is written before Stripe is called. Only those can be renewed again, never one the customer had cancelled.
+  *(Task 26)* The id is taken off just before an approved renewal is let through, so a cancellation made in Stripe after that is kept: the approval is dropped, staff get one email, and undoing the
+  cancellation puts the renewal back on hold.
+- *Withdrawal (Task 26):* the latest decision on a coming renewal counts. "Declined" or "More information needed" after an approval puts it back on hold at the next run, also when it was recorded
+  while a run was under way. A renewal already made is not affected.
+  - *Why "More information needed" withdraws:* it records that identity, authority or scope is in question, and the rule holds a renewal while charging authority is unresolved. It is not a refusal: a super admin can approve again.
+  - *Why any admin may withdraw:* the case already lets any admin record a decision and keeps only the approval, which can charge a card, for super admins. Withdrawing can only stop a charge. Each decision is an append-only entry with its
+    reviewer, and the audit row says whether it took an approval back (`approvalWithdrawn`).
+- *A request to cancel (Task 26):* "Cancel future renewals" approved is final. While it is "More information needed", an approval already given is taken back and a new one is refused until the request is approved or declined.
+  It never stops a message or closes the account.
+- *Cancelled in Stripe during our hold (Task 26):*
+
+  | Made in Stripe during the hold | Can the app tell? | Result |
+  |---|---|---|
+  | Cancelled at once | Yes, the subscription has ended | Kept |
+  | Set to end on another date | Yes, ours is always `cancel_at_period_end` | Kept, approval refused or dropped |
+  | Cancelled at the period end, the same as our hold | **No.** The flag is already set and Stripe names nobody | **Not detected: a later approval can still renew it** |
+
+  `canceled_at` is documented as the time of the latest update request, but not what a repeated, identical request does to it, so it is not relied on. **So staff record every request to cancel in the case, not only in Stripe** (the "on hold"
+  email says so).
+- *Cancellation review (Task 26):* approving a renewal needs one more confirmation, unticked for every approval and asked again when the decision or renewal date changes: "I reviewed cancellation requests for this customer, including any made
+  directly in Stripe during the hold. None is known or unresolved for this renewal." The API refuses an approval without the current `CANCELLATION_REVIEW_VERSION` (400), and every other check still applies. The audit row holds the
+  reviewer, the time, the subscription, the renewal date (`effectiveAt`) and the version. If a cancellation is known or unclear, staff use "Cancel future renewals". The confirmation is a person's statement: it does not detect a
+  cancellation in Stripe and says nothing about legal authority. Change its words and version in `after-death-case.ts` and the frontend's `after-death-case.tsx` together.
 - *Approval:* `renewalApprovedFor` is one period end of the account's current subscription. The run then sets `cancel_at_period_end: false`. The next period end no longer matches, so the hold comes back by itself, usually
   from the webhook of that renewal. An approval lapses if the last message goes out first, and is refused in the last hour before the date.
 - *Stripe permission:* **Subscriptions: Write** and **Invoices: Write**, both present on the live key. Nothing new is needed.
@@ -219,13 +247,24 @@ It shows the date, the listed amount (super admins only; empty when a discount o
 | Communication, escalation, responsibility | None |
 
 An approval needs all of: the kind of authority (executor, estate administrator, or other proven legal authority), and the reviewer's confirmation of identity, authority and scope. A renewal also needs that the date and
-amount were shared, and must name the date on screen. A representative gets no sign-in, no access to content and no customer credentials. The app stores no documents here, and the note says not to paste any.
+amount were shared, the cancellation review *(Task 26)*, and must name the date on screen. A representative gets no sign-in, no access to content and no customer credentials. The app stores no documents here, and the note says not to paste any.
 
 **Unpaid invoices.** For a `past_due` or `unpaid` subscription, each open invoice gets `auto_advance: false` (no more retries or reminders) and the subscription
 `pause_collection: keep_as_draft` (later renewals stay uncollected drafts). Each invoice is paused once (`pausedInvoiceIds`), so a reviewer who resumes it is not
 overruled. Recorded as `collectionPausedAt`, audit `AFTER_DEATH_COLLECTION_PAUSED`, one operator email and a note in Admin → Billing. While paused, cover is what paid
-invoices cover plus the 7-day grace (`coverageFromInvoices`), so unpaid periods never count as paid. An invoice that fails after the request is confirmed
-is not paused: by then the subscription no longer renews.
+invoices cover plus the 7-day grace (`coverageFromInvoices`), so unpaid periods never count as paid. *(Task 26)* An invoice that fails later, also after the
+request was confirmed and with no message left, is paused the same way: its webhook asks for a look, which comes at the next run (default 60 seconds). A pause Stripe refuses is not recorded and is retried.
+
+**A renewal paid after the recorded death (Task 26).** At every look, renewals (`billing_reason: subscription_cycle`, an amount above zero) paid after `User.passedAt` are reported to `OPS_ALERT_EMAIL`, whether or not a message is left. That
+covers one paid before the verification and one paid after it. Each invoice once. It is for review only: nothing is refunded, and it does not say the charge was wrong. An approved renewal is reported too, without saying the rest of the case is
+finished: the email sends staff to the case to see whether it was approved and what is still open.
+*Why a day either side:* staff must enter a date and a time, sent with the offset of their own browser and stored as one UTC instant. A certificate often gives only a date, the place of death may be in another timezone, and the record can't say it is an
+estimate. So payments up to 24 hours before or after that instant are reported with "check which came first", never as before or after. The window only decides which payments staff look at; it changes no date, access or charge.
+
+**Emails to staff (Task 26, `AfterDeathNotice`).** On hold, invoice paused, approval overtaken and renewal paid are saved in the same transaction as their event (the "on hold" one is sent only once Stripe shows the hold) and sent by the same timer, apart from
+the billing work: a failing provider never delays or fails a hold or a pause. A failure is retried after 2, 4, 8 … at most 60 minutes until sent, also when `OPS_ALERT_EMAIL` was missing. One row per event: the invoice for a pause or a payment, and
+each actual change to "on hold" (a repeat look or an overlapping run finds the id already in `heldSubscriptionIds` and writes nothing). A renewal put on hold again after an approval is a new event. Sending is at least once: a crash, or a
+lost answer from the provider, right after a send can repeat that one email. The daily "keeps failing" alert is as before (`alertedAt`).
 
 **Three different things, never mixed:**
 
@@ -238,14 +277,14 @@ is not paused: by then the subscription no longer renews.
 | Ends with | Payment, or read-only | A reviewer collects, corrects or writes it off. Nothing is waived by itself | Read-only |
 
 **Notices after a verified death.** No billing email goes to the customer, a relative, a Recipient or a Trusted Contact. A renewal reminder, failed payment
-or price-increase notice that falls due goes to `OPS_ALERT_EMAIL` instead (`deceasedBillingNotice`, account id only), so a person can decide before the date. A renewal on hold gets the 3-day and 1-day reminders too, and one email when it is first put on hold. **An internal reminder is not permission to charge a saved card.** Without
+or price-increase notice that falls due goes to `OPS_ALERT_EMAIL` instead (`deceasedBillingNotice`, account id only), so a person can decide before the date. A renewal on hold gets the 3-day and 1-day reminders too, and one email each time it is put on hold. **An internal reminder is not permission to charge a saved card.** Without
 that setting the notice is `suppressed` (`no_staff_address`) and an error is logged.
 
 **Accounts verified under the old rule.** The migration `20261226110000` holds their unreleased messages as `DEATH_REVIEW`: those people were told a verified death stops everything,
 so nothing may start going out by itself. A held message is never released, retried or counted; Admin → Releases shows why. Releasing one needs an owner decision
 and a separate, reviewed change.
 
-**Known limits:** a renewal charged before the verification is kept, so an annual plan can run up to a further year; Stripe refuses
+**Known limits:** a renewal charged before the verification is kept (staff are told, Task 26), so an annual plan can run up to a further year; Stripe refuses
 the change on a subscription controlled by a subscription schedule (this app creates none), which ends in the alert above.
 
 **Timing withdrawn.** The API refuses new `ON_DEATH`, `AFTER_DEATH` and `ANNUAL_AFTER_DEATH` schedules (400, [api.md](api.md)); existing
