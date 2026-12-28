@@ -171,6 +171,7 @@ verified death stopped every unreleased message.
 
 **In a pull request, not deployed (Task 26, 2026-12-28):** what is marked *(Task 26)* below. Production still runs the earlier behaviour until that is approved and deployed.
 No policy changed. It adds one table (migration `20261228100000_after_death_notices`), no setting and no Stripe permission. Tested with a fake Stripe only.
+Deploy the API first, then the frontend: in between, or in an admin page opened before, a renewal can't be approved (400); every other entry works.
 
 **Checkout notice.** The plan page shows the approved notice with an unticked box above the plans; no plan can be bought until
 it is ticked. `POST /billing/checkout` requires `afterDeathPolicyVersion` equal to `AFTER_DEATH_POLICY_VERSION` (400 otherwise) and
@@ -224,7 +225,11 @@ Stripe then makes no renewal invoice and no charge.
   | Cancelled at the period end, the same as our hold | **No.** The flag is already set and Stripe names nobody | **Not detected: a later approval can still renew it** |
 
   `canceled_at` is documented as the time of the latest update request, but not what a repeated, identical request does to it, so it is not relied on. **So staff record every request to cancel in the case, not only in Stripe** (the "on hold"
-  email says so), and before approving a renewal the super admin asks whether anyone cancelled in Stripe during the hold.
+  email says so).
+- *Cancellation review (Task 26):* approving a renewal needs one more confirmation, unticked for every approval and asked again when the decision or renewal date changes: "I reviewed cancellation requests for this customer, including any made
+  directly in Stripe during the hold. None is known or unresolved for this renewal." The API refuses an approval without the current `CANCELLATION_REVIEW_VERSION` (400), and every other check still applies. The audit row holds the
+  reviewer, the time, the subscription, the renewal date (`effectiveAt`) and the version. If a cancellation is known or unclear, staff use "Cancel future renewals". The confirmation is a person's statement: it does not detect a
+  cancellation in Stripe and says nothing about legal authority. Change its words and version in `after-death-case.ts` and the frontend's `after-death-case.tsx` together.
 - *Approval:* `renewalApprovedFor` is one period end of the account's current subscription. The run then sets `cancel_at_period_end: false`. The next period end no longer matches, so the hold comes back by itself, usually
   from the webhook of that renewal. An approval lapses if the last message goes out first, and is refused in the last hour before the date.
 - *Stripe permission:* **Subscriptions: Write** and **Invoices: Write**, both present on the live key. Nothing new is needed.
@@ -242,7 +247,7 @@ It shows the date, the listed amount (super admins only; empty when a discount o
 | Communication, escalation, responsibility | None |
 
 An approval needs all of: the kind of authority (executor, estate administrator, or other proven legal authority), and the reviewer's confirmation of identity, authority and scope. A renewal also needs that the date and
-amount were shared, and must name the date on screen. A representative gets no sign-in, no access to content and no customer credentials. The app stores no documents here, and the note says not to paste any.
+amount were shared, the cancellation review *(Task 26)*, and must name the date on screen. A representative gets no sign-in, no access to content and no customer credentials. The app stores no documents here, and the note says not to paste any.
 
 **Unpaid invoices.** For a `past_due` or `unpaid` subscription, each open invoice gets `auto_advance: false` (no more retries or reminders) and the subscription
 `pause_collection: keep_as_draft` (later renewals stay uncollected drafts). Each invoice is paused once (`pausedInvoiceIds`), so a reviewer who resumes it is not

@@ -26,6 +26,13 @@ const RENEWAL: Record<AfterDeathCase['renewal']['status'], { label: string; tone
   ENDING: { label: 'Will not renew', tone: 'neutral', action: 'None. No renewal is waiting for a decision.' },
 };
 
+/** Shown and confirmed for every approval of a renewal. Change `version` with the words, together with the backend's CANCELLATION_REVIEW_VERSION. */
+export const CANCELLATION_REVIEW = {
+  version: '2026-12-28',
+  why: 'A cancellation made in Stripe during the hold can look the same there as the app’s own hold, so the app may not detect it. If someone cancelled, or it isn’t clear, don’t approve. Record “Request: cancel future renewals” instead.',
+  statement: 'I reviewed cancellation requests for this customer, including any made directly in Stripe during the hold. None is known or unresolved for this renewal.',
+};
+
 const KINDS: { value: AfterDeathKind; label: string; hint: string; request?: boolean }[] = [
   { value: 'COMMUNICATION', label: 'Communication', hint: 'Who was contacted, how, and what they were told. Contact only a person whose authority is verified.' },
   { value: 'ESCALATION', label: 'Escalation', hint: 'Who it was passed to, and the outcome.' },
@@ -139,18 +146,21 @@ function EntryForm({ c, caseId }: { c: AfterDeathCase; caseId: string }) {
   const [authority, setAuthority] = useState<'' | keyof typeof AUTHORITY>('');
   const [messageId, setMessageId] = useState('');
   const [checks, setChecks] = useState({ identityVerified: false, authorityVerified: false, scopeVerified: false, billingInformationShared: false });
+  // The renewal date it was ticked for, so a tick never carries over to another renewal.
+  const [reviewedFor, setReviewedFor] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const chosen = KINDS.find((k) => k.value === kind)!;
   const approving = !!chosen.request && decision === 'APPROVED';
   const renewing = approving && kind === 'RENEWAL';
   const refused = renewing && !c.renewal.canApprove;
+  const reviewed = !!reviewedFor && reviewedFor === c.renewal.date;
   const ready =
     !!note.trim() &&
     note.length <= NOTE_MAX &&
     (!chosen.request || !!decision) &&
     (kind !== 'STOP_DELIVERY' || !!messageId) &&
     (!approving || (!!authority && checks.identityVerified && checks.authorityVerified && checks.scopeVerified)) &&
-    (!renewing || (checks.billingInformationShared && !refused));
+    (!renewing || (checks.billingInformationShared && reviewed && !refused));
   const tick = (key: keyof typeof checks) => (v: boolean) => setChecks((x) => ({ ...x, [key]: v }));
   const submit = () => {
     const input: AfterDeathEntryInput = {
@@ -159,7 +169,7 @@ function EntryForm({ c, caseId }: { c: AfterDeathCase; caseId: string }) {
       ...(chosen.request && { decision: decision || undefined }),
       ...(kind === 'STOP_DELIVERY' && { messageId }),
       ...(approving && { authority: authority || undefined, identityVerified: true, authorityVerified: true, scopeVerified: true }),
-      ...(renewing && { billingInformationShared: true, renewalDate: c.renewal.date ?? undefined }),
+      ...(renewing && { billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW.version, renewalDate: c.renewal.date ?? undefined }),
     };
     add.mutate(input, { onSuccess: () => toast('Saved to the case record') });
   };
@@ -173,7 +183,7 @@ function EntryForm({ c, caseId }: { c: AfterDeathCase; caseId: string }) {
       }}
     >
       <h3 id="new-entry" className="text-lg">Add to the record</h3>
-      <SelectField id="entry-kind" label="What happened" value={kind} onChange={(e) => { setKind(e.target.value as AfterDeathKind); setDecision(''); }} options={KINDS} />
+      <SelectField id="entry-kind" label="What happened" value={kind} onChange={(e) => { setKind(e.target.value as AfterDeathKind); setDecision(''); setReviewedFor(null); }} options={KINDS} />
       <p className="text-sm text-foreground-muted">{chosen.hint}</p>
       {kind === 'STOP_DELIVERY' && (
         <SelectField
@@ -188,7 +198,7 @@ function EntryForm({ c, caseId }: { c: AfterDeathCase; caseId: string }) {
         />
       )}
       {chosen.request && (
-        <SelectField id="entry-decision" label="Decision" value={decision} onChange={(e) => setDecision(e.target.value as typeof decision)} options={[{ value: '', label: 'Choose one' }, ...options(DECISION)]} />
+        <SelectField id="entry-decision" label="Decision" value={decision} onChange={(e) => { setDecision(e.target.value as typeof decision); setReviewedFor(null); }} options={[{ value: '', label: 'Choose one' }, ...options(DECISION)]} />
       )}
       {approving && (
         <>
@@ -202,6 +212,12 @@ function EntryForm({ c, caseId }: { c: AfterDeathCase; caseId: string }) {
         <Check id="check-billing" checked={checks.billingInformationShared} onChange={tick('billingInformationShared')}>
           They were told the renewal date and amount, and agreed to this charge to the saved payment method.
         </Check>
+      )}
+      {renewing && (
+        <>
+          <p className="text-sm text-foreground-muted">{CANCELLATION_REVIEW.why}</p>
+          <Check id="check-cancellations" checked={reviewed} onChange={(v) => setReviewedFor(v ? c.renewal.date : null)}>{CANCELLATION_REVIEW.statement}</Check>
+        </>
       )}
       {refused && <p className="text-sm text-warning">Only a super admin can approve a renewal. Record an escalation instead.</p>}
       <TextAreaField

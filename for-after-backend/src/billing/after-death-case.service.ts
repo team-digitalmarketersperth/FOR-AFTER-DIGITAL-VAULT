@@ -12,7 +12,7 @@ import {
 import { RELEASE_BLOCKED_STOP_APPROVED } from '../message-release/message-release.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AfterDeathCancellationService } from './after-death-cancellation.service.js';
-import { renewalStatus } from './after-death-case.js';
+import { CANCELLATION_REVIEW_VERSION, renewalStatus } from './after-death-case.js';
 import { subscriptionEnd } from './billing-access.js';
 import type { AfterDeathEntryDto } from './billing.dto.js';
 import { StripeGateway } from './stripe-gateway.js';
@@ -180,7 +180,19 @@ export class AfterDeathCaseService {
         actor,
         subjectType: 'User',
         subjectId: row.userId,
-        metadata: { entryId: entry.id, kind: dto.kind, decision: dto.decision ?? null, messageId: dto.messageId ?? null, effectiveAt: effectiveAt?.toISOString() ?? null, approvalWithdrawn },
+        metadata: {
+          entryId: entry.id,
+          kind: dto.kind,
+          decision: dto.decision ?? null,
+          messageId: dto.messageId ?? null,
+          effectiveAt: effectiveAt?.toISOString() ?? null,
+          approvalWithdrawn,
+          // Which renewal (with effectiveAt, its date) and which statement the reviewer confirmed for it.
+          ...(approved && dto.kind === AfterDeathEntryKind.RENEWAL && {
+            subscriptionReference: row.user.billingAccount!.stripeSubscriptionId,
+            cancellationReviewVersion: CANCELLATION_REVIEW_VERSION,
+          }),
+        },
       });
     });
     return this.get(caseId, role);
@@ -190,6 +202,9 @@ export class AfterDeathCaseService {
   private async checkRenewal(row: Awaited<ReturnType<AfterDeathCaseService['row']>>, role: UserRole, dto: AfterDeathEntryDto, now: Date): Promise<Date> {
     if (role !== UserRole.SUPER_ADMIN) throw new ForbiddenException('Only a super admin can approve a renewal.');
     if (!dto.billingInformationShared) throw new BadRequestException('Share the renewal date and amount with the authorised person first.');
+    if (dto.cancellationReviewVersion !== CANCELLATION_REVIEW_VERSION) {
+      throw new BadRequestException('Confirm that you reviewed cancellation requests, including any made in Stripe. Reload the page if you don’t see this confirmation.');
+    }
     if (row.renewalCancelledAt) throw new ConflictException(CANCELLED);
     const id = row.user.billingAccount?.stripeSubscriptionId;
     if (!id || !row.heldSubscriptionIds.includes(id)) {

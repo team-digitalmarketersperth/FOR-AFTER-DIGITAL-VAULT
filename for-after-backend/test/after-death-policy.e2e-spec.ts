@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import Stripe from 'stripe';
 import { AfterDeathCancellationService } from '../src/billing/after-death-cancellation.service.js';
 import { AfterDeathCaseService } from '../src/billing/after-death-case.service.js';
+import { CANCELLATION_REVIEW_VERSION } from '../src/billing/after-death-case.js';
 import { AFTER_DEATH_POLICY_VERSION } from '../src/billing/billing-access.js';
 import { BillingService } from '../src/billing/billing.service.js';
 import { StripeGateway } from '../src/billing/stripe-gateway.js';
@@ -194,7 +195,7 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
     const periodEnd = (p: { sub: string }) => new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString();
     const add = (s: ReturnType<typeof services>, p: Person, dto: object, role: UserRole = UserRole.SUPER_ADMIN) => s.cases.add(p.caseId, admin as never, role, dto as never);
     const approve = (s: ReturnType<typeof services>, p: Person & { sub: string }, over: object = {}, role?: UserRole) =>
-      add(s, p, { kind: 'RENEWAL', ...YES, billingInformationShared: true, renewalDate: periodEnd(p), ...over }, role);
+      add(s, p, { kind: 'RENEWAL', ...YES, billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW_VERSION, renewalDate: periodEnd(p), ...over }, role);
 
     it('messages still to come: the renewal is on hold, recorded and staff told; nothing is released, held or deleted by it', async () => {
       const p = await subscriber();
@@ -563,7 +564,7 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
   });
 
   describe('the latest renewal decision counts (Task 26)', () => {
-    const YES = { authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true };
+    const YES = { authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW_VERSION };
     const decide = (s: ReturnType<typeof services>, p: Person & { sub: string }, decision: string, role: UserRole = UserRole.SUPER_ADMIN) =>
       s.cases.add(p.caseId, admin as never, role, { kind: 'RENEWAL', decision, ...YES, renewalDate: new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString() } as never);
     const soon = () => new Date(Date.now() + 1000);
@@ -862,7 +863,7 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
   });
 
   describe('emails to staff are saved and retried (Task 26)', () => {
-    const YES = { decision: 'APPROVED', authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true };
+    const YES = { decision: 'APPROVED', authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW_VERSION };
     const soon = (min = 0) => new Date(Date.now() + 1000 + min * MIN);
     const down = () => new EmailSendError('provider_down', true);
     const notices = (p: Person) => prisma.afterDeathNotice.findMany({ where: { cancellation: { userId: p.id } }, orderBy: { createdAt: 'asc' } });
@@ -964,8 +965,71 @@ describe('After-death policy (e2e, PostgreSQL, Stripe faked)', () => {
     });
   });
 
+  describe('the cancellation review a super admin confirms (Task 26)', () => {
+    const YES = { kind: 'RENEWAL', decision: 'APPROVED', authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true };
+    const CONFIRMED = { cancellationReviewVersion: CANCELLATION_REVIEW_VERSION };
+    const HOUR = 60 * MIN;
+    const end = (p: { sub: string }) => new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString();
+    const approve = (s: ReturnType<typeof services>, p: Person & { sub: string }, over: object, role: UserRole = UserRole.SUPER_ADMIN) =>
+      s.cases.add(p.caseId, admin as never, role, { ...YES, renewalDate: end(p), ...over } as never);
+    const onHold = async () => {
+      const p = await subscriber();
+      await message(p, { triggerType: 'FIXED_DATE', scheduledFor: new Date(Date.now() + 400 * DAY) });
+      await verify(p);
+      const s = services();
+      await s.cancellations.run();
+      return { p, s };
+    };
+
+    it('missing, false or an older statement: refused, nothing recorded or approved', async () => {
+      const { p, s } = await onHold();
+      for (const cancellationReviewVersion of [undefined, null, false, true, '', '2026-01-01']) {
+        await expect(approve(s, p, { cancellationReviewVersion })).rejects.toMatchObject({ status: 400, message: expect.stringContaining('reviewed cancellation requests') });
+      }
+      expect((await request(p))!.renewalApprovedFor).toBeNull();
+      expect(await prisma.afterDeathCaseEntry.count({ where: { cancellation: { userId: p.id } } })).toBe(0);
+    });
+
+    it('confirmed, it still opens nothing else: role, authority, date, open request, final cancellation, unverified case', async () => {
+      const { p, s } = await onHold();
+      await expect(approve(s, p, CONFIRMED, UserRole.ADMIN)).rejects.toMatchObject({ status: 403 });
+      for (const missing of ['authority', 'identityVerified', 'authorityVerified', 'scopeVerified', 'billingInformationShared']) {
+        await expect(approve(s, p, { ...CONFIRMED, [missing]: undefined })).rejects.toMatchObject({ status: 400 });
+      }
+      await expect(approve(s, p, { ...CONFIRMED, renewalDate: new Date(Date.now() + 3 * DAY).toISOString() })).rejects.toMatchObject({ status: 409 });
+      await approve(s, p, { kind: 'CANCEL_RENEWAL', decision: 'MORE_INFORMATION_NEEDED' });
+      await expect(approve(s, p, CONFIRMED)).rejects.toMatchObject({ status: 409 });
+      await approve(s, p, { kind: 'CANCEL_RENEWAL' });
+      await expect(approve(s, p, CONFIRMED)).rejects.toMatchObject({ status: 409 });
+      const unverified = await subscriber();
+      await expect(approve(s, unverified, CONFIRMED)).rejects.toMatchObject({ status: 404 });
+      expect((await request(p))!.renewalApprovedFor).toBeNull();
+    });
+
+    it('recorded for that one renewal; the next one needs a fresh confirmation', async () => {
+      const { p, s } = await onHold();
+      const first = end(p);
+      await approve(s, p, CONFIRMED);
+      const log = () => prisma.auditLog.findMany({ where: { eventType: 'AFTER_DEATH_CASE_UPDATED', subjectId: p.id }, orderBy: { createdAt: 'asc' } });
+      expect(await log()).toMatchObject([{
+        actorUserId: admin.userId, createdAt: expect.any(Date),
+        metadata: { ...CONFIRMED, subscriptionReference: p.sub, effectiveAt: first, decision: 'APPROVED' },
+      }]);
+      await s.cancellations.run(new Date(Date.now() + 1000));
+      const item = subs.get(p.sub)!.items.data[0]!;
+      Object.assign(item, { current_period_start: item.current_period_end, current_period_end: item.current_period_end + 30 * 86400 });
+      await s.cancellations.run(new Date(Date.now() + 2 * HOUR));
+      expect(subs.get(p.sub)!.cancel_at_period_end).toBe(true);
+      await expect(approve(s, p, {})).rejects.toMatchObject({ status: 400 });
+      await approve(s, p, { decision: 'DECLINED' }); // a refusal needs no confirmation, and claims none
+      expect((await log())[1]!.metadata).not.toHaveProperty('cancellationReviewVersion');
+      await approve(s, p, CONFIRMED);
+      expect((await log())[2]).toMatchObject({ metadata: { ...CONFIRMED, effectiveAt: end(p) } });
+    });
+  });
+
   describe('a cancellation someone asked for (Task 26)', () => {
-    const YES = { authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true };
+    const YES = { authority: 'EXECUTOR', identityVerified: true, authorityVerified: true, scopeVerified: true, note: 'Fictional check.', billingInformationShared: true, cancellationReviewVersion: CANCELLATION_REVIEW_VERSION };
     const soon = () => new Date(Date.now() + 1000);
     const decide = (s: ReturnType<typeof services>, p: Person & { sub: string }, kind: string, decision: string, role: UserRole = UserRole.SUPER_ADMIN, now?: Date) =>
       s.cases.add(p.caseId, admin as never, role, { kind, decision, ...YES, renewalDate: new Date(subs.get(p.sub)!.items.data[0]!.current_period_end * 1000).toISOString() } as never, now);
