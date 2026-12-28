@@ -832,8 +832,9 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       throw new BadRequestException('Subscription does not belong to this customer.');
     }
     const now = new Date();
+    const all = listed.includes(named) ? listed : [...listed, named];
     const candidates = await Promise.all(
-      (listed.includes(named) ? listed : [...listed, named])
+      all
         .filter((s) => s.livemode === account.livemode)
         .map(async (s) => {
           const snap = this.snapshot(s);
@@ -886,7 +887,16 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       // A correction means a webhook never arrived: worth an operator's look.
       this.logger.warn(`billing_reconcile_corrected user ${account.userId} status ${account.subscriptionStatus} -> ${best.status}`);
     }
+    // After-death policy: what a confirmed request must look at again. A subscription that would still renew (a Checkout that
+    // completed late, or a cancellation undone in Stripe), an unpaid renewal Stripe is still collecting, or a renewal just paid.
+    const uncollected = all.some((s) => (s.status === 'past_due' || s.status === 'unpaid') && !s.pause_collection);
+    const invoice = event?.type === 'invoice.paid' || event?.type === 'invoice.payment_succeeded' ? event.data.object : null;
+    const reopens = uncollected || invoice?.billing_reason === 'subscription_cycle' || candidates.some((c) => isLiveSubscription(c.status) && !c.cancelAtPeriodEnd);
+    // Only accounts with a verified death have this row.
+    const reopen = (db: Prisma.TransactionClient) =>
+      db.afterDeathCancellation.updateMany({ where: { userId: account.userId }, data: { confirmedAt: null, nextAttemptAt: now } });
     if (!current && unchanged) {
+      if (reopens) await reopen(this.prisma);
       // An event about a subscription the account has moved on from: nothing applied, so no sync audit row.
       if (event) await this.markProcessed(event);
       this.logger.log(`billing_webhook_superseded event ${ref} user ${account.userId}`);
@@ -913,11 +923,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         },
       });
       if (!count) throw new SyncConflict(); // rolls back the event id too, so this event is still processed
-      // After-death policy: a subscription that would still renew (a Checkout that completed late, or a cancellation
-      // undone in Stripe) reopens the request. Only accounts with a verified death have this row.
-      if (candidates.some((c) => isLiveSubscription(c.status) && !c.cancelAtPeriodEnd)) {
-        await tx.afterDeathCancellation.updateMany({ where: { userId: account.userId }, data: { confirmedAt: null, nextAttemptAt: now } });
-      }
+      if (reopens) await reopen(tx);
       // Step 3 billing emails: cancelled for non-payment is recorded when it happens, in this transaction (the account
       // stores no cancellation time, so a later planner could not tell a new cancellation from an old one).
       if (best.status === 'canceled' && best.graceEndsAt && best.currentPeriodEnd && account.subscriptionStatus !== 'canceled') {

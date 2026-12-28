@@ -125,6 +125,13 @@ export class AfterDeathCaseService {
         });
         if (!count) throw new ConflictException(CANCELLED);
       }
+      if (isRequest && !approved && dto.kind === AfterDeathEntryKind.RENEWAL) {
+        // The latest decision counts: a renewal approved but still to come goes back on hold. One already made is kept.
+        await tx.afterDeathCancellation.updateMany({
+          where: { id: row.id, renewalApprovedFor: { gt: now } },
+          data: { renewalApprovedFor: null, confirmedAt: null, nextAttemptAt: now },
+        });
+      }
       if (approved && dto.kind === AfterDeathEntryKind.CANCEL_RENEWAL) {
         await tx.afterDeathCancellation.update({
           where: { id: row.id },

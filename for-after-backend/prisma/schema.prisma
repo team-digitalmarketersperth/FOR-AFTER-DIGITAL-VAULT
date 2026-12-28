@@ -1710,9 +1710,12 @@ model AfterDeathCancellation {
   // Task 24: unpaid invoices whose collection was paused for review (each once, so a reviewer can resume it).
   collectionPausedAt DateTime?
   pausedInvoiceIds   String[]  @default([])
+  // Task 26: renewal invoices paid after the recorded death that staff were told about (each once).
+  alertedPaymentIds  String[]  @default([])
   // The staff member responsible: whoever verified the death, until someone else takes it.
   assignedToUserId    String?   @db.Uuid
-  // Subscriptions this app stopped from renewing. Only these may be allowed to renew again, never one cancelled before.
+  // Subscriptions whose cancellation is this app's own hold. Only these may be allowed to renew again. Taken off when an
+  // approved renewal is let through, so a cancellation made after that is someone else's and stays.
   heldSubscriptionIds String[]  @default([])
   // The one renewal (its period end) staff approved. The next renewal needs its own approval.
   renewalApprovedFor  DateTime?

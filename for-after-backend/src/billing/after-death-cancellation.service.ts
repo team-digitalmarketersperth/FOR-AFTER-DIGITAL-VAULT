@@ -33,6 +33,8 @@ const CHECKOUT_SETTLE_MS = 10 * MINUTE;
 // Retries after 2, 4, 8, 16 … 60 minutes: the first alert comes after about half an hour of failures.
 const ALERT_AFTER_FAILURES = 5;
 const ALERT_EVERY_MS = 24 * 60 * MINUTE;
+// Staff always enter a time of death, and nothing says how exact it is: a payment this close to it is reported as uncertain.
+const DEATH_TIME_UNCERTAIN_MS = 24 * 60 * MINUTE;
 
 const renewsAt = (s: Stripe.Subscription) => (subscriptionEnd(s).periodEnd ?? 0) * 1000;
 
@@ -153,20 +155,22 @@ export class AfterDeathCancellationService implements OnApplicationBootstrap, On
     const account = await this.prisma.billingAccount.findUnique({ where: { userId } });
     if (!account) return open ? ('waiting' as const) : [];
     if (account.livemode !== this.stripe.livemode) throw new Error('billing account belongs to another Stripe environment');
-    const live = async () => (await this.stripe.listSubscriptions(account.stripeCustomerId)).filter((s) => isLiveSubscription(s.status));
+    const list = () => this.stripe.listSubscriptions(account.stripeCustomerId);
+    const isLive = (s: Stripe.Subscription) => isLiveSubscription(s.status);
     // An incomplete subscription's first payment is still open: Stripe expires it within a day, or it becomes active.
     const renewing = (s: Stripe.Subscription) => s.status !== 'incomplete' && !subscriptionEnd(s).ending;
-    const subs = await live();
-    // A refused pause (a missing key permission) is retried and alerted, but never keeps the subscription renewing.
-    let pauseError: unknown;
-    await this.pauseCollection(row, subs, now).catch((err: unknown) => (pauseError = err));
+    const every = await list();
+    const subs = every.filter(isLive);
+    // A refused pause (a missing key permission) or an unsent alert is retried and alerted, but never keeps the subscription renewing.
+    let laterError: unknown;
+    await this.pauseCollection(row, subs, now).catch((err: unknown) => (laterError = err));
     const ended = subs.filter((s) => row.heldSubscriptionIds.includes(s.id) && s.cancel_at_period_end);
     // Unpaid past its grace: nothing can be sent, so a renewal has nothing to keep going.
     const lapsed = !!account.graceEndsAt && account.graceEndsAt <= now;
     const wanted = !row.renewalCancelledAt && !lapsed && (await this.releasesLeft(userId, now));
     // Exactly the renewal staff approved, of the one subscription they saw. The next period end is a new decision.
-    const approved = (s: Stripe.Subscription) =>
-      wanted && s.id === account.stripeSubscriptionId && !s.pause_collection && !!row.renewalApprovedFor && renewsAt(s) === row.renewalApprovedFor.getTime();
+    const approvedDate = (s: Stripe.Subscription) => s.id === account.stripeSubscriptionId && !!row.renewalApprovedFor && renewsAt(s) === row.renewalApprovedFor.getTime();
+    const approved = (s: Stripe.Subscription) => wanted && !s.pause_collection && approvedDate(s);
     const toHold = subs.filter((s) => renewing(s) && !approved(s));
     const fresh = toHold.filter((s) => !row.heldSubscriptionIds.includes(s.id));
     const current = subs.find((s) => s.id === account.stripeSubscriptionId);
@@ -181,12 +185,19 @@ export class AfterDeathCancellationService implements OnApplicationBootstrap, On
       // One that Stripe refuses never keeps the others renewing.
       await this.stripe.cancelAtPeriodEnd(s.id).catch((err: unknown) => (error ??= err));
     }
-    for (const s of ended.filter(approved)) await this.stripe.resumeRenewal(s.id).catch((err: unknown) => (error ??= err));
-    const after = await live();
+    let resumeError: unknown;
+    for (const s of ended.filter(approved)) await this.resume(row, s.id).catch((err: unknown) => (resumeError = err));
+    const after = (await list()).filter(isLive);
     if (after.some((s) => renewing(s) && !approved(s))) throw error ?? new Error('Stripe still shows a renewing subscription');
-    if (after.some((s) => approved(s) && !renewing(s) && row.heldSubscriptionIds.includes(s.id))) {
-      throw error ?? new Error('Stripe has not resumed the approved renewal');
+    const through = after.filter((s) => approved(s) && renewing(s)).map((s) => s.id);
+    if (resumeError && !through.length) throw resumeError;
+    if (through.some((id) => row.heldSubscriptionIds.includes(id))) {
+      // Stripe resumed it although its answer was lost: our hold is over here too, unless the approval was withdrawn since.
+      row.heldSubscriptionIds = row.heldSubscriptionIds.filter((id) => !through.includes(id));
+      await this.prisma.afterDeathCancellation.updateMany({ where: { id: row.id, renewalApprovedFor: row.renewalApprovedFor }, data: { heldSubscriptionIds: row.heldSubscriptionIds } });
     }
+    const cancelled = after.find((s) => approvedDate(s) && !renewing(s) && !row.heldSubscriptionIds.includes(s.id));
+    if (cancelled) await this.approvalOvertaken(row, cancelled.id);
     if (wanted && fresh.length) {
       const date = current && renewsAt(current);
       await this.alert(
@@ -195,10 +206,96 @@ export class AfterDeathCancellationService implements OnApplicationBootstrap, On
         `The plan will not renew by itself after this verified death, and dated messages are still to be sent.\n\nAccount: ${userId}\nPaid until: ${date ? new Date(date).toISOString() : 'see Stripe'}\n\nMessages dated after that are not sent unless the renewal is approved in time. In Admin > Death verification, open the case: verify who has legal authority for this customer, share the billing information they may have, and record the decision. This email is not permission to charge the saved card.`,
       );
     }
-    if (pauseError) throw pauseError;
+    await this.reportPayments(row, every).catch((err: unknown) => (laterError ??= err));
+    if (laterError) throw laterError;
     if (open || after.some((s) => s.status === 'incomplete')) return 'waiting' as const;
-    if (wanted && after.some((s) => row.heldSubscriptionIds.includes(s.id))) return 'held' as const;
+    if (wanted && after.some((s) => row.heldSubscriptionIds.includes(s.id) || through.includes(s.id))) return 'held' as const;
     return after.map((s) => ({ id: s.id, endsAt: subscriptionEnd(s).endsAt ?? subscriptionEnd(s).periodEnd }));
+  }
+
+  /**
+   * Lets the approved renewal through. The hold is given up before Stripe is asked, so any cancellation seen afterwards is
+   * someone else's and stays. Stopping between the two leaves the plan cancelled, never renewed: approvalOvertaken tells staff.
+   */
+  private async resume(row: AfterDeathCancellation, id: string): Promise<void> {
+    const held = row.heldSubscriptionIds;
+    const holds = async (ids: string[]) => {
+      await this.prisma.afterDeathCancellation.update({ where: { id: row.id }, data: { heldSubscriptionIds: ids } });
+      row.heldSubscriptionIds = ids;
+    };
+    const standing = { id: row.id, renewalApprovedFor: row.renewalApprovedFor };
+    const released = held.filter((h) => h !== id);
+    const { count } = await this.prisma.afterDeathCancellation.updateMany({ where: standing, data: { heldSubscriptionIds: released } });
+    if (!count) {
+      row.renewalApprovedFor = null; // withdrawn since this attempt read it: still on hold
+      return;
+    }
+    row.heldSubscriptionIds = released;
+    try {
+      if ((await this.stripe.resumeRenewal(id)).cancel_at_period_end) throw new Error('Stripe has not resumed the approved renewal');
+    } catch (err) {
+      await holds(held);
+      throw err;
+    }
+    // Withdrawn while Stripe was answering: hold it again here, as another attempt may have looked before Stripe changed.
+    if (await this.prisma.afterDeathCancellation.count({ where: standing })) return;
+    row.renewalApprovedFor = null;
+    await holds(held);
+    await this.stripe.cancelAtPeriodEnd(id);
+  }
+
+  /** An approved renewal cancelled outside this app: the cancellation stays, and undoing it later needs a new approval. */
+  private async approvalOvertaken(row: AfterDeathCancellation, subscription: string): Promise<void> {
+    const { count } = await this.prisma.afterDeathCancellation.updateMany({ where: { id: row.id, renewalApprovedFor: row.renewalApprovedFor }, data: { renewalApprovedFor: null } });
+    row.renewalApprovedFor = null;
+    if (!count) return;
+    this.logger.warn(`after_death_approval_overtaken user ${row.userId} subscription ${subscription}`);
+    await this.alert(
+      row,
+      'Approved renewal will not go ahead after a verified death',
+      `The plan is set to end in Stripe although staff approved its next renewal, so the cancellation was kept and the approval no longer counts.\n\nAccount: ${row.userId}\nSubscription: ${subscription}\n\nIf the plan should still renew, undo the cancellation in Stripe. The renewal then goes back on hold and needs a new approval.`,
+    );
+  }
+
+  /**
+   * Tells staff once about each renewal paid after the recorded death, whether or not a message is left to send. For
+   * review only: nothing is refunded or changed. The lock and the stored ids keep repeated or overlapping attempts to one
+   * email; an email that could not be sent is tried again.
+   */
+  private async reportPayments(row: AfterDeathCancellation, subs: Stripe.Subscription[]): Promise<void> {
+    const { passedAt } = await this.prisma.user.findUniqueOrThrow({ where: { id: row.userId }, select: { passedAt: true } });
+    if (!passedAt) return;
+    const found: { id: string; paidAt: number; subscription: string }[] = [];
+    for (const s of subs) {
+      // shortcut: newest 100 paid invoices, over 8 years of monthly renewals.
+      for (const i of await this.stripe.paidInvoices(s.id, 100)) {
+        const paidAt = (i.status_transitions?.paid_at ?? 0) * 1000;
+        // subscription_cycle: a renewal, never a first purchase, a plan change or a manual invoice.
+        if (i.billing_reason !== 'subscription_cycle' || !(i.amount_paid > 0) || paidAt <= passedAt.getTime() - DEATH_TIME_UNCERTAIN_MS) continue;
+        if (!row.alertedPaymentIds.includes(i.id!)) found.push({ id: i.id!, paidAt, subscription: s.id });
+      }
+    }
+    if (!found.length) return;
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`after-death-payment:${row.id}`}))`;
+        const { alertedPaymentIds } = await tx.afterDeathCancellation.findUniqueOrThrow({ where: { id: row.id }, select: { alertedPaymentIds: true } });
+        const fresh = found.filter((f) => !alertedPaymentIds.includes(f.id));
+        if (!fresh.length) return;
+        const lines = fresh.map((f) => {
+          const near = Math.abs(f.paidAt - passedAt.getTime()) < DEATH_TIME_UNCERTAIN_MS;
+          return `Invoice: ${f.id}\nSubscription: ${f.subscription}\nPaid: ${new Date(f.paidAt).toISOString()}${near ? '\nThis is within a day of the recorded time of death, so check which came first.' : ''}`;
+        });
+        const sent = await this.alert(
+          row,
+          'Renewal payment needs review after a verified death',
+          `A plan renewal was paid around or after the recorded time of death.\n\nAccount: ${row.userId}\nRecorded time of death: ${passedAt.toISOString()}\nDeath verified: ${row.requestedAt.toISOString()}\n\n${lines.join('\n\n')}\n\nThis is for staff review. It does not mean the charge was wrong or that a refund is due. If staff approved this renewal, nothing more is needed. Nothing was refunded or changed.`,
+        );
+        if (sent) await tx.afterDeathCancellation.update({ where: { id: row.id }, data: { alertedPaymentIds: { push: fresh.map((f) => f.id) } } });
+        else if (this.alertTo) throw new Error('renewal payment alert not sent');
+      },
+      { timeout: MINUTE },
+    );
   }
 
   /**

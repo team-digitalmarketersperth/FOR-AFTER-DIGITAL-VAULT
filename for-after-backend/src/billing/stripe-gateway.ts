@@ -134,8 +134,8 @@ export class StripeGateway {
   }
 
   /** S2-002: the subscription's paid invoices, newest first. shortcut: newest 10, ample to reach the last renewal. */
-  async paidInvoices(subscription: string) {
-    return (await this.client().invoices.list({ subscription, status: 'paid', limit: 10 })).data;
+  async paidInvoices(subscription: string, limit = 10) {
+    return (await this.client().invoices.list({ subscription, status: 'paid', limit })).data;
   }
 
   /** Newest first, every status. shortcut: first 100 only, far more than one customer should ever hold. */
