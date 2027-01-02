@@ -56,9 +56,22 @@ unverified death report. Account, sign-in, security and release emails are separ
 `POLICY_BLOCKERS` is empty because each rule is implemented; the policy version is `optional-consent-v1-2026-11-03`
 (runs confirmed under another version stop as BLOCKED).
 
-- **Consent:** `User.marketingConsentAt`, null by default (registration never grants it). Only the Customer sets it:
-  Account settings → Email preferences → "Product news and updates from For After". Grant/withdraw audited
-  (`MARKETING_CONSENT_GRANTED/_WITHDRAWN`, source + wording version `product-news-v1`).
+- **Consent:** `User.marketingConsentAt`, null by default. Only the Customer sets it: the optional, unticked box on the
+  sign-up form, or Account settings → Email preferences. Grant/withdraw audited
+  (`MARKETING_CONSENT_GRANTED/_WITHDRAWN`, source + wording version). Signing in never changes it.
+- **Consent wording** (the evidence for each version; never edit a past row):
+
+  | Version | Sign-up form | Account settings |
+  | --- | --- | --- |
+  | `product-news-v1` | none | "Product news and updates from For After. Occasional emails about new features and improvements. You can change this at any time, or use the unsubscribe link in any of these emails." |
+  | `product-news-v2` | "Email me news, product updates and offers from For After. Optional. You can turn this off in Account settings or unsubscribe from any of these emails." | "News, product updates and offers from For After. Occasional marketing emails. You can turn this off here at any time, or use the unsubscribe link in any of these emails." |
+
+  A v1 consent did **not** mention offers. Nothing in the send path separates v1 from v2: before the first email that
+  contains an offer, check the audit log for Customers whose latest grant is v1.
+- **Sign-up edge cases:** registering an address that already has an account changes nothing, whichever box was ticked.
+  A suppressed address never gets consent at sign-up (sign-up is anonymous, so it cannot undo an unsubscribe). If an
+  unverified account is claimed through a password reset, the sign-up consent is cleared, because someone else may have
+  ticked it (source `unverified_registration_claimed`); the Customer can turn it on in Account settings.
 - **Unsubscribe:** every announcement email (HTML and text) ends with "You're receiving this because you chose to hear
   news from For After. Unsubscribe" — a per-recipient signed link (account + hash of the address it was sent to; key
   derived from `SESSION_SECRET`, so rotating that secret invalidates old links). The `/unsubscribe` page only acts on its

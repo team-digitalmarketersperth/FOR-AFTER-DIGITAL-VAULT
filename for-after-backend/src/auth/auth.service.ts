@@ -111,9 +111,9 @@ export class AuthService {
    * gets one "you already have an account" email a day at most, carrying a
    * reset link: the way back in for a forgotten password or a lost
    * verification email. The registrant's password never touches an existing
-   * account.
+   * account, and neither does their marketing choice.
    */
-  async register(dto: RegisterDto): Promise<{ message: string }> {
+  async register(dto: RegisterDto, meta: RequestMeta = {}): Promise<{ message: string }> {
     const email = dto.email.toLowerCase();
     if (
       this.registrationAllowlist.length &&
@@ -134,6 +134,7 @@ export class AuthService {
         passwordHash,
         firstName: dto.firstName,
         lastName: dto.lastName,
+        ...(dto.productNews && { marketingConsentFrom: meta }),
       });
       void this.tokens.sendVerification(user);
     } catch (err) {

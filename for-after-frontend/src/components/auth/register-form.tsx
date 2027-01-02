@@ -14,7 +14,7 @@ export function RegisterForm() {
   const registerUser = useRegister();
   const form = useForm<RegisterValues>({
     resolver: zodResolver(registerSchema),
-    defaultValues: { firstName: '', lastName: '', email: '', password: '' },
+    defaultValues: { firstName: '', lastName: '', email: '', password: '', productNews: false },
   });
   const { errors } = form.formState;
 
@@ -66,6 +66,22 @@ export function RegisterForm() {
           error={errors.password?.message}
           {...form.register('password')}
         />
+        {/* Marketing consent: optional and never pre-ticked. This text is evidence: when it changes, bump
+            CONSENT_WORDING in the API and add the new text to docs/notification-centre.md §4. */}
+        <label className="flex cursor-pointer items-start gap-3">
+          <input
+            type="checkbox"
+            aria-describedby="product-news-hint"
+            className="mt-1 size-4 shrink-0 accent-primary"
+            {...form.register('productNews')}
+          />
+          <span className="grid gap-1">
+            <span>Email me news, product updates and offers from For After</span>
+            <span id="product-news-hint" className="text-sm text-foreground-muted">
+              Optional. You can turn this off in Account settings or unsubscribe from any of these emails.
+            </span>
+          </span>
+        </label>
       </fieldset>
 
       <Button type="submit" size="lg" className="mt-1 w-full" disabled={registerUser.isPending}>

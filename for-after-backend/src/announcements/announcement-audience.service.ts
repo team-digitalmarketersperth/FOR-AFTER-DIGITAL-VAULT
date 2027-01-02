@@ -38,7 +38,7 @@ export class AnnouncementPolicy {
  *   email_not_verified   no emailVerifiedAt (an email change sets it only when confirmed)
  *   open_death_report    an open, unverified death report (until it is resolved)
  *   suppressed           the address unsubscribed, hard-bounced or complained
- *   no_consent           no opt-in to optional product news (registration never grants it)
+ *   no_consent           no opt-in to optional product news (the box at sign-up or Account settings)
  *   pass
  * Billing (trial, paid, expired) is deliberately not a rule. Used by review
  * counts, pilot status and run preparation; skipReason mirrors it at send time.

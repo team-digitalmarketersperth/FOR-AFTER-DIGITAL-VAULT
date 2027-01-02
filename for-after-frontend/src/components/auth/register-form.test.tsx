@@ -50,8 +50,21 @@ describe('RegisterForm', () => {
       lastName: 'Lovelace',
       email: 'ada@example.com',
       password: 'a long enough phrase',
+      productNews: false,
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('marketing consent is optional, never pre-ticked, and sent as true only when the person ticks it', async () => {
+    const fetchMock = mockFetch(json(202, { message: 'Check your email to finish setting up your account.' }));
+    const box = screen.getByRole('checkbox', { name: /Email me news, product updates and offers from For After/ });
+    expect(box).not.toBeChecked();
+    expect(box).not.toBeRequired();
+    expect(box).toHaveAccessibleDescription(/^Optional\. You can turn this off in Account settings or unsubscribe/);
+    await userEvent.click(box);
+    await fill();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ productNews: true });
   });
 
   it('a refused request (rate limit) shows the friendly limit message and stays on the form', async () => {

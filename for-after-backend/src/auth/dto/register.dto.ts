@@ -1,8 +1,10 @@
 import { applyDecorators } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import {
+  IsBoolean,
   IsEmail,
   IsNotEmpty,
+  IsOptional,
   IsString,
   MaxLength,
   MinLength,
@@ -23,7 +25,7 @@ export const normalizeEmail = ({ value }: { value: unknown }) =>
 export const IsNewPassword = () =>
   applyDecorators(IsString(), MinLength(12), MaxLength(128));
 
-// Only these four fields are accepted; the global ValidationPipe rejects
+// Only these fields are accepted; the global ValidationPipe rejects
 // anything else (role, status, ...).
 export class RegisterDto {
   @Transform(normalizeEmail)
@@ -45,4 +47,9 @@ export class RegisterDto {
   @IsNotEmpty()
   @MaxLength(100)
   lastName: string;
+
+  // The optional, unticked-by-default marketing box. Absent or false = no consent.
+  @IsOptional()
+  @IsBoolean()
+  productNews?: boolean;
 }

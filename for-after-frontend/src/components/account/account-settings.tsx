@@ -473,8 +473,8 @@ function ChangeEmailDialog() {
 }
 
 /**
- * Step 7: the Customer's own opt-in to optional product news. Off until they
- * choose it (signing up is not consent); every announcement email also has an
+ * Step 7: the Customer's own opt-in to optional marketing email. Off until they
+ * choose it, here or with the box at sign-up (same wording version); every announcement email also has an
  * unsubscribe link. Account, sign-in and delivery emails are not affected.
  */
 function EmailPreferencesSection() {
@@ -509,10 +509,9 @@ function EmailPreferencesSection() {
               className="mt-1 size-4 shrink-0 accent-primary"
             />
             <span className="grid gap-1">
-              <span className="font-semibold">Product news and updates from For After</span>
+              <span className="font-semibold">News, product updates and offers from For After</span>
               <span id="product-news-hint" className="text-[15px] text-foreground-muted">
-                Occasional emails about new features and improvements. You can change this at any time, or use the unsubscribe link in any of
-                these emails.
+                Occasional marketing emails. You can turn this off here at any time, or use the unsubscribe link in any of these emails.
               </span>
             </span>
           </label>

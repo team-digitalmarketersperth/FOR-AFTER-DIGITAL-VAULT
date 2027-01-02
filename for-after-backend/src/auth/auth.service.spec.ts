@@ -94,6 +94,18 @@ describe('AuthService', () => {
     expect(await argon2.verify(passwordHash, PASSWORD)).toBe(true);
   });
 
+  it('passes on marketing consent only when the box was ticked, and never for an address that already has an account', async () => {
+    const from = { ip: '203.0.113.9', userAgent: 'test' };
+    for (const [productNews, expected] of [[true, from], [false, undefined], [undefined, undefined]] as const) {
+      const { users, auth } = serviceWith(null);
+      await auth.register({ ...registerDto, productNews }, from);
+      expect((users.createUser.mock.calls[0][0] as { marketingConsentFrom?: unknown }).marketingConsentFrom).toEqual(expected);
+    }
+    const taken = serviceWith(await storedUser());
+    await taken.auth.register({ ...registerDto, productNews: true }, from);
+    expect(taken.users.createUser).not.toHaveBeenCalled();
+  });
+
   it('REGISTRATION_ALLOWLIST: only listed addresses or @domains register; others get one answer and no email', async () => {
     const env = { REGISTRATION_ALLOWLIST: ' Reviewer@Demo.test , @team.example ' };
     for (const found of [null, await storedUser()]) {
