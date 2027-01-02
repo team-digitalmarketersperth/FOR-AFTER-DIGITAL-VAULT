@@ -59,6 +59,11 @@ unverified death report. Account, sign-in, security and release emails are separ
 - **Consent:** `User.marketingConsentAt`, null by default. Only the Customer sets it: the optional, unticked box on the
   sign-up form, or Account settings → Email preferences. Grant/withdraw audited
   (`MARKETING_CONSENT_GRANTED/_WITHDRAWN`, source + wording version). Signing in never changes it.
+- **Which version is recorded:** the page names the wording it showed (`productNewsWording`); the API accepts only the
+  versions below. Account settings pages from before v2 name none, so no version means v1, never v2. A ticked sign-up
+  must name v2 (the form never showed v1). Turning it on while it is already on changes nothing, so a v1 consent stays
+  v1. The unsubscribe link and a claimed account show no consent wording, so those rows name none (rows written before
+  this rule carry the version current at the time).
 - **Consent wording** (the evidence for each version; never edit a past row):
 
   | Version | Sign-up form | Account settings |

@@ -8,9 +8,12 @@ import { PrismaService } from '../prisma/prisma.service.js';
 /** sha256 of the lower-cased address: how suppressions and broadcast recipients refer to an address. */
 export const emailHash = (email: string) => createHash('sha256').update(email.toLowerCase(), 'utf8').digest('hex');
 
-// Bumped only if the consent wording (sign-up form and Account settings) changes meaningfully. The exact text of each
-// version is in docs/notification-centre.md §4. v1 did not mention offers.
-export const CONSENT_WORDING = 'product-news-v2';
+// The consent wordings a page may have shown; their exact text is in docs/notification-centre.md §4. The page names the
+// one it showed, because pages older than the API stay open. Add a version when the text changes; never remove one.
+// v1 did not mention offers and was never on the sign-up form.
+export const CONSENT_WORDINGS = ['product-news-v1', 'product-news-v2'] as const;
+export const SIGN_UP_CONSENT_WORDINGS = ['product-news-v2'] as const;
+export type ConsentWording = (typeof CONSENT_WORDINGS)[number];
 export const INVALID_UNSUBSCRIBE = 'This unsubscribe link is not valid. You can change email preferences in your Account settings.';
 
 const unsubscribeKey = (secret: string) => createHmac('sha256', secret).update('announcement-unsubscribe/v1').digest();
@@ -82,7 +85,8 @@ export class CommunicationsService {
     return { productNews: !!user.marketingConsentAt, since: user.marketingConsentAt };
   }
 
-  async setProductNews(userId: string, productNews: boolean, actor: AuditActor) {
+  /** `wording`: what the page said it showed. Account settings pages from before v2 say nothing, so none means v1. */
+  async setProductNews(userId: string, productNews: boolean, actor: AuditActor, wording?: ConsentWording | null) {
     await this.prisma.$transaction(async (tx) => {
       // Conditional write, so simultaneous requests record one change, not two.
       const [user] = await tx.user.updateManyAndReturn({
@@ -98,7 +102,7 @@ export class CommunicationsService {
         actor,
         subjectType: 'User',
         subjectId: userId,
-        metadata: { source: 'account_settings', wording: CONSENT_WORDING },
+        metadata: { source: 'account_settings', wording: wording ?? 'product-news-v1' },
       });
     });
     return this.preferences(userId);
@@ -117,7 +121,7 @@ export class CommunicationsService {
           actor: { type: AuditActorType.SYSTEM, userId: null },
           subjectType: 'User',
           subjectId: user.id,
-          metadata: { source: 'unsubscribe_link', wording: CONSENT_WORDING },
+          metadata: { source: 'unsubscribe_link' },
         });
       }
       await suppress(tx, { emailHash: claims.h, reason: 'UNSUBSCRIBED', userId: user?.id ?? null });

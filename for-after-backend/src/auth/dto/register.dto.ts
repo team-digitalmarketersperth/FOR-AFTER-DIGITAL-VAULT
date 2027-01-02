@@ -3,12 +3,15 @@ import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsEmail,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
   MaxLength,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
+import { type ConsentWording, SIGN_UP_CONSENT_WORDINGS } from '../../communications/communications.service.js';
 
 export const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -52,4 +55,9 @@ export class RegisterDto {
   @IsOptional()
   @IsBoolean()
   productNews?: boolean;
+
+  // Which wording that box showed: required with a tick, so consent is never recorded under a guessed one.
+  @ValidateIf((dto: RegisterDto) => !!dto.productNews || dto.productNewsWording !== undefined)
+  @IsIn(SIGN_UP_CONSENT_WORDINGS)
+  productNewsWording?: ConsentWording;
 }

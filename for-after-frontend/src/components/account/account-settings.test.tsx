@@ -390,7 +390,7 @@ describe('Account settings: email preferences (Step 7)', () => {
     expect(api.called('PUT', '/users/me/communication-preferences')).toHaveLength(0);
   });
 
-  it('product news is off by default and only changes when the Customer ticks it; the choice is sent as a boolean only', async () => {
+  it('product news is off by default and only changes when the Customer ticks it; the choice is sent with the wording shown', async () => {
     let productNews = false;
     const { api } = await renderPage({
       'GET /users/me/communication-preferences': () => json(200, { productNews, since: null }),
@@ -401,11 +401,15 @@ describe('Account settings: email preferences (Step 7)', () => {
     });
     const section = within(await screen.findByRole('region', { name: 'Email preferences' }));
     const box = await section.findByRole('checkbox', { name: /News, product updates and offers from For After/ });
+    // The exact text of product-news-v2, the version sent with the choice.
+    expect(box).toHaveAccessibleDescription(
+      'Occasional marketing emails. You can turn this off here at any time, or use the unsubscribe link in any of these emails.',
+    );
     expect(box).not.toBeChecked();
     expect(api.called('PUT', '/users/me/communication-preferences')).toHaveLength(0); // never on page load
     await userEvent.click(box);
     await waitFor(() => expect(box).toBeChecked());
-    expect(api.called('PUT', '/users/me/communication-preferences')[0]!.body).toEqual({ productNews: true });
+    expect(api.called('PUT', '/users/me/communication-preferences')[0]!.body).toEqual({ productNews: true, productNewsWording: 'product-news-v2' });
     expect(screen.getByText(/Important emails about your account, sign-in and messages are always sent/)).toBeInTheDocument();
   });
 });

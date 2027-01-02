@@ -148,7 +148,7 @@ describe('Announcement consent, suppression and pilot audience (e2e, Step 7, pro
       ['MARKETING_CONSENT_GRANTED', 'CUSTOMER'],
       ['MARKETING_CONSENT_WITHDRAWN', 'CUSTOMER'],
     ]);
-    expect(events[0]!.metadata).toEqual({ source: 'account_settings', wording: 'product-news-v2' });
+    expect(events[0]!.metadata).toEqual({ source: 'account_settings', wording: 'product-news-v1' }) // the request names no version;
   });
 
   it('pilot group: SUPER_ADMIN only, Customers only by exact address, at most 10, per-member status; audit ids not addresses', async () => {

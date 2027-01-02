@@ -28,6 +28,8 @@ describe('Marketing consent at registration (e2e)', () => {
   const run = Date.now();
   const password = 'StrongPassword123!';
   const PREFS = '/api/v1/users/me/communication-preferences';
+  // What the sign-up form sends when the box is ticked.
+  const TICKED = { productNews: true, productNewsWording: 'product-news-v2' };
   const used: string[] = [];
   const at = (n: string) => {
     const email = `consent.${n}.${run}@example.test`;
@@ -51,6 +53,13 @@ describe('Marketing consent at registration (e2e)', () => {
         orderBy: { createdAt: 'asc' },
       })
     ).map((e) => `${e.eventType.replace('MARKETING_CONSENT_', '')} ${(e.metadata as { source: string }).source}`);
+  const wordings = async (email: string) =>
+    (
+      await prisma.auditLog.findMany({
+        where: { subjectId: (await row(email)).id, eventType: { in: ['MARKETING_CONSENT_GRANTED', 'MARKETING_CONSENT_WITHDRAWN'] } },
+        orderBy: { createdAt: 'asc' },
+      })
+    ).map((e) => (e.metadata as { wording?: string }).wording);
   /** The one rule every marketing audience and send uses. */
   const audience = async (email: string) =>
     (await prisma.$queryRaw<{ reason: string }[]>(Prisma.sql`SELECT ${reasonSql()} AS reason FROM "User" u WHERE u.email = ${email}`))[0]!.reason;
@@ -81,7 +90,7 @@ describe('Marketing consent at registration (e2e)', () => {
 
   it('ticked: on from the first sign-in, recorded once with its evidence, and only mailable once the address is verified', async () => {
     const email = at('yes');
-    expect((await register(email, { productNews: true }).expect(202)).body).toEqual({ message: REGISTRATION_RECEIVED });
+    expect((await register(email, TICKED).expect(202)).body).toEqual({ message: REGISTRATION_RECEIVED });
     expect(await audience(email)).toBe('email_not_verified');
     await verifyEmail(email);
     expect(await audience(email)).toBe('pass');
@@ -118,11 +127,11 @@ describe('Marketing consent at registration (e2e)', () => {
 
   it('withdrawing stays withdrawn through sign-in and a repeated sign-up; service email still goes out; opting in again is explicit', async () => {
     const email = at('life');
-    await register(email, { productNews: true }).expect(202);
+    await register(email, TICKED).expect(202);
     await verifyEmail(email);
     const agent = await signIn(email);
     await agent.put(PREFS).send({ productNews: false }).expect(200);
-    await register(email, { productNews: true }).expect(202); // anyone can send this: it must not opt them back in
+    await register(email, TICKED).expect(202); // anyone can send this: it must not opt them back in
     await agent.patch('/api/v1/users/me').send({ firstName: 'New', lastName: 'Name' }).expect(200);
     expect((await (await signIn(email)).get(PREFS).expect(200)).body).toEqual({ productNews: false, since: null });
     expect(await audience(email)).toBe('no_consent');
@@ -132,7 +141,7 @@ describe('Marketing consent at registration (e2e)', () => {
     const token = signUnsubscribe((await row(email)).id, emailHash(email), process.env.SESSION_SECRET!);
     await post('/communications/unsubscribe', { token }).expect(200);
     await resetThrottle();
-    await register(email, { productNews: true }).expect(202);
+    await register(email, TICKED).expect(202);
     expect((await (await signIn(email)).get(PREFS).expect(200)).body.productNews).toBe(false);
     expect(await audience(email)).toBe('suppressed');
 
@@ -154,7 +163,7 @@ describe('Marketing consent at registration (e2e)', () => {
 
   it('an unticked repeat of a sign-up does not change an existing choice', async () => {
     const email = at('keep');
-    await register(email, { productNews: true }).expect(202);
+    await register(email, TICKED).expect(202);
     await verifyEmail(email);
     const before = await row(email);
     await register(email, { productNews: false }).expect(202);
@@ -163,7 +172,7 @@ describe('Marketing consent at registration (e2e)', () => {
 
   it('simultaneous sign-ups and simultaneous switches each record one consent', async () => {
     const email = at('race');
-    await Promise.all(Array.from({ length: 4 }, () => register(email, { productNews: true }).expect(202)));
+    await Promise.all(Array.from({ length: 4 }, () => register(email, TICKED).expect(202)));
     expect(await history(email)).toEqual(['GRANTED registration']);
     await verifyEmail(email);
     const agent = await signIn(email);
@@ -171,10 +180,63 @@ describe('Marketing consent at registration (e2e)', () => {
     expect(await history(email)).toEqual(['GRANTED registration', 'WITHDRAWN account_settings']);
   });
 
+  it('records the wording the page showed: v1 when a page names no version, the named version otherwise, never an unknown one', async () => {
+    const email = at('wording');
+    await register(email).expect(202); // the sign-up form before the box existed
+    await verifyEmail(email);
+    const agent = await signIn(email);
+    const set = (body: object) => agent.put(PREFS).send(body);
+    await set({ productNews: true }).expect(200); // Account settings before v2, or a cached copy of it
+    // Already on: seeing the newer wording does not upgrade the older consent.
+    const since = (await row(email)).marketingConsentAt;
+    await set(TICKED).expect(200);
+    expect((await row(email)).marketingConsentAt).toEqual(since);
+    expect(await wordings(email)).toEqual(['product-news-v1']);
+    await set({ productNews: false }).expect(200);
+    await set({ productNews: true, productNewsWording: null }).expect(200);
+    await set({ productNews: false, productNewsWording: 'product-news-v2' }).expect(200);
+    await resetThrottle();
+    await set(TICKED).expect(200);
+    const token = signUnsubscribe((await row(email)).id, emailHash(email), process.env.SESSION_SECRET!);
+    await post('/communications/unsubscribe', { token }).expect(200);
+    // The unsubscribe link shows no consent wording, so its row names none.
+    const recorded = ['product-news-v1', 'product-news-v1', 'product-news-v1', 'product-news-v2', 'product-news-v2', undefined];
+    expect(await wordings(email)).toEqual(recorded);
+
+    for (const productNewsWording of ['product-news-v3', 'Send me everything', '', 2, ['product-news-v2']]) {
+      await set({ productNews: true, productNewsWording }).expect(400);
+    }
+    expect((await row(email)).marketingConsentAt).toBeNull();
+    expect(await wordings(email)).toEqual(recorded);
+  });
+
+  it('a ticked sign-up must name the wording the form showed; v1 never had a sign-up form', async () => {
+    const email = at('signup-wording');
+    for (const extra of [{}, { productNewsWording: null }, { productNewsWording: 'product-news-v1' }, { productNewsWording: 'product-news-v9' }]) {
+      await register(email, { productNews: true, ...extra }).expect(400);
+    }
+    expect(await prisma.user.count({ where: { email } })).toBe(0);
+    await resetThrottle();
+    await register(email, { productNews: false, productNewsWording: 'product-news-v2' }).expect(202);
+    expect((await row(email)).marketingConsentAt).toBeNull();
+    expect(await history(email)).toEqual([]);
+  });
+
+  it('old and new pages switching on together record one consent, under the wording of one of them', async () => {
+    const email = at('mixed-race');
+    await register(email).expect(202);
+    await verifyEmail(email);
+    const agent = await signIn(email);
+    await Promise.all([{ productNews: true }, TICKED, { productNews: true }, TICKED].map((b) => agent.put(PREFS).send(b).expect(200)));
+    const recorded = await wordings(email);
+    expect(recorded).toHaveLength(1);
+    expect(['product-news-v1', 'product-news-v2']).toContain(recorded[0]);
+  });
+
   it.each(['UNSUBSCRIBED', 'HARD_BOUNCE', 'COMPLAINT'] as const)('an address already on the never-email list (%s) is not opted back in by a sign-up', async (reason) => {
     const email = at(`listed-${reason.toLowerCase()}`);
     await prisma.emailSuppression.create({ data: { emailHash: emailHash(email), reason } });
-    await register(email, { productNews: true }).expect(202);
+    await register(email, TICKED).expect(202);
     expect((await row(email)).marketingConsentAt).toBeNull();
     expect(await history(email)).toEqual([]);
     expect(await prisma.emailSuppression.findUnique({ where: { emailHash: emailHash(email) } })).toMatchObject({ reason });
@@ -182,7 +244,7 @@ describe('Marketing consent at registration (e2e)', () => {
 
   it('claiming an unverified account by password reset drops a tick someone else may have made; a later reset keeps the choice', async () => {
     const email = at('claimed');
-    await register(email, { productNews: true }).expect(202);
+    await register(email, TICKED).expect(202);
     const reset = async (newPassword: string) => {
       await post('/auth/forgot-password', { email }).expect(202);
       await settle();

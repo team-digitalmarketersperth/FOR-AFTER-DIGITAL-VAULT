@@ -9,6 +9,20 @@ import { Button } from '@/components/ui/button';
 import { useRegister } from '@/hooks/use-auth';
 import { PASSWORD_HINT, registerSchema, type RegisterValues } from '@/schemas/auth';
 
+function PolicyLink({ href, children }: { href: string; children: string }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="rounded-sm font-semibold text-primary underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+    >
+      {children}
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
 export function RegisterForm() {
   const router = useRouter();
   const registerUser = useRegister();
@@ -66,8 +80,8 @@ export function RegisterForm() {
           error={errors.password?.message}
           {...form.register('password')}
         />
-        {/* Marketing consent: optional and never pre-ticked. This text is evidence: when it changes, bump
-            CONSENT_WORDING in the API and add the new text to docs/notification-centre.md §4. */}
+        {/* Marketing consent: optional and never pre-ticked. This text is evidence: when it changes, change
+            productNewsWording in lib/api/auth.ts as described there. */}
         <label className="flex cursor-pointer items-start gap-3">
           <input
             type="checkbox"
@@ -88,6 +102,12 @@ export function RegisterForm() {
         {registerUser.isPending && <Spinner />}
         {registerUser.isPending ? 'Creating your account…' : 'Create account'}
       </Button>
+
+      {/* Information only: no acceptance. A new tab keeps what has been typed. */}
+      <p className="text-sm text-foreground-muted">
+        Read our <PolicyLink href="https://forafter.com.au/terms-conditions/">Terms and Conditions</PolicyLink> and{' '}
+        <PolicyLink href="https://forafter.com.au/privacy-policy/">Privacy Policy</PolicyLink>.
+      </p>
     </form>
   );
 }

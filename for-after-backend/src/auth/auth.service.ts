@@ -134,7 +134,7 @@ export class AuthService {
         passwordHash,
         firstName: dto.firstName,
         lastName: dto.lastName,
-        ...(dto.productNews && { marketingConsentFrom: meta }),
+        ...(dto.productNews && dto.productNewsWording && { marketingConsentFrom: { ...meta, wording: dto.productNewsWording } }),
       });
       void this.tokens.sendVerification(user);
     } catch (err) {

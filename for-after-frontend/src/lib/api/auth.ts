@@ -31,6 +31,9 @@ export type RegisterInput = LoginInput & { firstName: string; lastName: string; 
 // Step 22: the only editable profile fields. Email is read-only (no verified change flow yet).
 export type ProfileInput = { firstName: string; lastName: string };
 export type ChangePasswordInput = { currentPassword: string; newPassword: string };
+// Names the consent text this build shows on the sign-up form and in Account settings, so the API records what the
+// person read. When either text changes: a new version here, in the API's CONSENT_WORDINGS and in docs/notification-centre.md §4.
+const productNewsWording = 'product-news-v2';
 export type CommunicationPreferences = { productNews: boolean; since: string | null };
 export type ResetPasswordInput = { token: string; newPassword: string };
 export type ChangeEmailInput = { newEmail: string; currentPassword: string };
@@ -43,7 +46,7 @@ export const authApi = {
   /** Creates a Customer. Does not sign in: the backend creates no session. */
   register: (input: RegisterInput) =>
     // PROD-006: 202 with the same message for new and existing emails; no user, no session.
-    apiRequest<{ message: string }>('/auth/register', { method: 'POST', body: input }),
+    apiRequest<{ message: string }>('/auth/register', { method: 'POST', body: { ...input, productNewsWording } }),
 
   login: (input: LoginInput) =>
     apiRequest<CurrentUser | AdminMfaChallenge>('/auth/login', {
@@ -64,7 +67,7 @@ export const authApi = {
   communicationPreferences: (signal?: AbortSignal) =>
     apiRequest<CommunicationPreferences>('/users/me/communication-preferences', { signal }),
   setProductNews: (productNews: boolean) =>
-    apiRequest<CommunicationPreferences>('/users/me/communication-preferences', { method: 'PUT', body: { productNews } }),
+    apiRequest<CommunicationPreferences>('/users/me/communication-preferences', { method: 'PUT', body: { productNews, productNewsWording } }),
   // Public: the link in every announcement email (POST only; opening the page changes nothing).
   unsubscribe: (token: string) => apiRequest<{ unsubscribed: true }>('/communications/unsubscribe', { method: 'POST', body: { token } }),
 

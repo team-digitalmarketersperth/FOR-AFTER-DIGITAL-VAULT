@@ -96,13 +96,14 @@ describe('AuthService', () => {
 
   it('passes on marketing consent only when the box was ticked, and never for an address that already has an account', async () => {
     const from = { ip: '203.0.113.9', userAgent: 'test' };
-    for (const [productNews, expected] of [[true, from], [false, undefined], [undefined, undefined]] as const) {
+    const productNewsWording = 'product-news-v2' as const;
+    for (const [productNews, expected] of [[true, { ...from, wording: productNewsWording }], [false, undefined], [undefined, undefined]] as const) {
       const { users, auth } = serviceWith(null);
-      await auth.register({ ...registerDto, productNews }, from);
+      await auth.register({ ...registerDto, productNews, productNewsWording }, from);
       expect((users.createUser.mock.calls[0][0] as { marketingConsentFrom?: unknown }).marketingConsentFrom).toEqual(expected);
     }
     const taken = serviceWith(await storedUser());
-    await taken.auth.register({ ...registerDto, productNews: true }, from);
+    await taken.auth.register({ ...registerDto, productNews: true, productNewsWording }, from);
     expect(taken.users.createUser).not.toHaveBeenCalled();
   });
 

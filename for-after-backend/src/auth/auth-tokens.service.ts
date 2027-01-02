@@ -6,7 +6,6 @@ import {
   type AuditEntry,
   writeAuditLog,
 } from '../audit/audit-log.service.js';
-import { CONSENT_WORDING } from '../communications/communications.service.js';
 import { EmailProvider } from '../email/email-provider.js';
 import {
   accountExists,
@@ -284,7 +283,7 @@ export class AuthTokensService {
             actor: { type: AuditActorType.SYSTEM, userId: null },
             subjectType: 'User',
             subjectId: id,
-            metadata: { source: 'unverified_registration_claimed', wording: CONSENT_WORDING },
+            metadata: { source: 'unverified_registration_claimed' },
           });
         }
       }
