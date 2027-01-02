@@ -60,7 +60,7 @@ All responses are returned in JSON format. The standard error format includes th
 ### Auth Endpoints
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `POST` | `/auth/register` | Create account (body: `email`, `password`, `firstName`, `lastName`) |
+| `POST` | `/auth/register` | Create account (body: `email`, `password`, `firstName`, `lastName`, optional boolean `productNews` = marketing consent) |
 | `POST` | `/auth/login` | Customer: session cookie + user. **Admin (Step 16): `{mfaRequired: true, mfaSetupRequired, challengeId, expiresInSeconds}`, no cookie** |
 | `POST` | `/auth/logout` | Ends the Customer session only. Admins use `POST /admin-auth/logout` (audited `ADMIN_LOGOUT`) |
 | `GET` | `/auth/me` | Current user profile (also the profile read for account settings, Step 22) |

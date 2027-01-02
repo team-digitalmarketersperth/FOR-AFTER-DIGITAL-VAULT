@@ -41,7 +41,7 @@ model User {
   // Phase 08: the same for a confirmed email change (sign in again).
   emailChangedAt    DateTime?
   // Notification centre: the Customer's own opt-in to optional product news (announcements).
-  // Null = no consent (the default; registration never grants it). Changes are audited.
+  // Null = no consent (the default). Set by the optional box at sign-up or in Account settings. Changes are audited.
   marketingConsentAt DateTime?
 
   createdAt DateTime  @default(now())

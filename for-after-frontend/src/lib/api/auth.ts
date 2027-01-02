@@ -27,7 +27,7 @@ export type AdminMfaChallenge = {
 };
 
 export type LoginInput = { email: string; password: string };
-export type RegisterInput = LoginInput & { firstName: string; lastName: string };
+export type RegisterInput = LoginInput & { firstName: string; lastName: string; productNews: boolean };
 // Step 22: the only editable profile fields. Email is read-only (no verified change flow yet).
 export type ProfileInput = { firstName: string; lastName: string };
 export type ChangePasswordInput = { currentPassword: string; newPassword: string };

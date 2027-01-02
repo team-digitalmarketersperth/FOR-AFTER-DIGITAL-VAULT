@@ -1,7 +1,8 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { type AuditActor, writeAuditLog } from '../audit/audit-log.service.js';
-import { AuditEventType, Prisma } from '../generated/prisma/client.js';
+import { AuditActorType, AuditEventType, Prisma } from '../generated/prisma/client.js';
 import { recordActivity } from '../activity/customer-activity.js';
+import { CONSENT_WORDING, emailHash } from '../communications/communications.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 // The only User fields that may leave the API. passwordHash is never selected
@@ -25,6 +26,8 @@ export interface CreateUserInput {
   passwordHash: string;
   firstName: string;
   lastName: string;
+  /** Set only when the optional marketing box was ticked at sign-up: where that came from, for the audit row. */
+  marketingConsentFrom?: { ip?: string; userAgent?: string };
 }
 
 // The only fields a Customer may change on their own account (Step 22).
@@ -143,14 +146,32 @@ export class UsersService {
   // Role and status are deliberately not inputs: DB defaults (CUSTOMER/ACTIVE) apply.
   async createUser(input: CreateUserInput): Promise<SafeUser> {
     try {
-      return await this.prisma.user.create({
-        data: {
-          email: input.email,
-          passwordHash: input.passwordHash,
-          firstName: input.firstName,
-          lastName: input.lastName,
-        },
-        select: safeUserSelect,
+      return await this.prisma.$transaction(async (tx) => {
+        // Sign-up is anonymous, so it never lifts an earlier unsubscribe, bounce or complaint for this address: the
+        // preference stays off, and the signed-in Customer can turn it on in Account settings.
+        const consents =
+          !!input.marketingConsentFrom &&
+          !(await tx.emailSuppression.findUnique({ where: { emailHash: emailHash(input.email) }, select: { id: true } }));
+        const user = await tx.user.create({
+          data: {
+            email: input.email,
+            passwordHash: input.passwordHash,
+            firstName: input.firstName,
+            lastName: input.lastName,
+            ...(consents && { marketingConsentAt: new Date() }),
+          },
+          select: safeUserSelect,
+        });
+        if (consents) {
+          await writeAuditLog(tx, {
+            eventType: AuditEventType.MARKETING_CONSENT_GRANTED,
+            actor: { type: AuditActorType.CUSTOMER, userId: user.id, ...input.marketingConsentFrom },
+            subjectType: 'User',
+            subjectId: user.id,
+            metadata: { source: 'registration', wording: CONSENT_WORDING },
+          });
+        }
+        return user;
       });
     } catch (err) {
       // Unique-email race between the caller's existence check and this insert.

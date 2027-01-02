@@ -69,8 +69,8 @@ export class AuthController {
   @HttpCode(202)
   @UseGuards(ThrottlerGuard)
   @Throttle(FIVE_PER_MINUTE)
-  register(@Body() dto: RegisterDto): Promise<{ message: string }> {
-    return this.auth.register(dto);
+  register(@Body() dto: RegisterDto, @Req() req: Request): Promise<{ message: string }> {
+    return this.auth.register(dto, meta(req));
   }
 
   // Phase 04. PROD-006: a Customer signs in only with a verified email

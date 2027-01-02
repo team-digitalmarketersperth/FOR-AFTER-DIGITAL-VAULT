@@ -6,6 +6,7 @@ import {
   type AuditEntry,
   writeAuditLog,
 } from '../audit/audit-log.service.js';
+import { CONSENT_WORDING } from '../communications/communications.service.js';
 import { EmailProvider } from '../email/email-provider.js';
 import {
   accountExists,
@@ -266,10 +267,27 @@ export class AuthTokensService {
       // PROD-006: the link proved the inbox, so the address is verified. Any
       // other reset or verification link dies with it: a verification link for
       // a password someone else registered can no longer activate it.
-      await tx.user.updateMany({
+      const { count: firstProof } = await tx.user.updateMany({
         where: { id, emailVerifiedAt: null },
         data: { emailVerifiedAt: now },
       });
+      // The sign-up, and its marketing tick, may have been someone else's (this is how the owner of an address claims
+      // an account another person registered). Not valid consent from this person: they choose in Account settings.
+      if (firstProof) {
+        const { count } = await tx.user.updateMany({
+          where: { id, marketingConsentAt: { not: null } },
+          data: { marketingConsentAt: null },
+        });
+        if (count) {
+          await writeAuditLog(tx, {
+            eventType: AuditEventType.MARKETING_CONSENT_WITHDRAWN,
+            actor: { type: AuditActorType.SYSTEM, userId: null },
+            subjectType: 'User',
+            subjectId: id,
+            metadata: { source: 'unverified_registration_claimed', wording: CONSENT_WORDING },
+          });
+        }
+      }
       await tx.authToken.updateMany({
         where: {
           userId: id,

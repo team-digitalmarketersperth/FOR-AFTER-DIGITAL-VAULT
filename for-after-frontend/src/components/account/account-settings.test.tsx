@@ -381,6 +381,15 @@ describe('Account menu', () => {
 });
 
 describe('Account settings: email preferences (Step 7)', () => {
+  it('shows a choice already saved at sign-up, without asking again', async () => {
+    const { api } = await renderPage({
+      'GET /users/me/communication-preferences': () => json(200, { productNews: true, since: '2027-01-02T00:00:00.000Z' }),
+    });
+    const section = within(await screen.findByRole('region', { name: 'Email preferences' }));
+    expect(await section.findByRole('checkbox', { name: /News, product updates and offers/ })).toBeChecked();
+    expect(api.called('PUT', '/users/me/communication-preferences')).toHaveLength(0);
+  });
+
   it('product news is off by default and only changes when the Customer ticks it; the choice is sent as a boolean only', async () => {
     let productNews = false;
     const { api } = await renderPage({
@@ -391,7 +400,7 @@ describe('Account settings: email preferences (Step 7)', () => {
       },
     });
     const section = within(await screen.findByRole('region', { name: 'Email preferences' }));
-    const box = await section.findByRole('checkbox', { name: /Product news and updates from For After/ });
+    const box = await section.findByRole('checkbox', { name: /News, product updates and offers from For After/ });
     expect(box).not.toBeChecked();
     expect(api.called('PUT', '/users/me/communication-preferences')).toHaveLength(0); // never on page load
     await userEvent.click(box);

@@ -132,7 +132,7 @@ describe('Announcement consent, suppression and pilot audience (e2e, Step 7, pro
     await app?.close();
   });
 
-  it('consent: off by default (registration is not consent); only the Customer changes it; every change audited without content', async () => {
+  it('consent: off by default (signing up without ticking the box is not consent); only the Customer changes it; every change audited without content', async () => {
     const pref = () => agents.cara!.get(api('/users/me/communication-preferences'));
     expect((await pref().expect(200)).body).toEqual({ productNews: false, since: null });
     await request(app.getHttpServer()).get(api('/users/me/communication-preferences')).expect(401);
@@ -148,7 +148,7 @@ describe('Announcement consent, suppression and pilot audience (e2e, Step 7, pro
       ['MARKETING_CONSENT_GRANTED', 'CUSTOMER'],
       ['MARKETING_CONSENT_WITHDRAWN', 'CUSTOMER'],
     ]);
-    expect(events[0]!.metadata).toEqual({ source: 'account_settings', wording: 'product-news-v1' });
+    expect(events[0]!.metadata).toEqual({ source: 'account_settings', wording: 'product-news-v2' });
   });
 
   it('pilot group: SUPER_ADMIN only, Customers only by exact address, at most 10, per-member status; audit ids not addresses', async () => {

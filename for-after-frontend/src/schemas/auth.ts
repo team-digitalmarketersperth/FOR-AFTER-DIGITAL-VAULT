@@ -39,6 +39,7 @@ export const registerSchema = z.object({
   lastName: name('last name'),
   email,
   password: newPassword,
+  productNews: z.boolean(),
 });
 
 // UpdateProfileDto: name only, trimmed, 1–100 characters.

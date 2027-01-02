@@ -8,8 +8,9 @@ import { PrismaService } from '../prisma/prisma.service.js';
 /** sha256 of the lower-cased address: how suppressions and broadcast recipients refer to an address. */
 export const emailHash = (email: string) => createHash('sha256').update(email.toLowerCase(), 'utf8').digest('hex');
 
-// Bumped only if the consent wording in Account settings changes meaningfully.
-export const CONSENT_WORDING = 'product-news-v1';
+// Bumped only if the consent wording (sign-up form and Account settings) changes meaningfully. The exact text of each
+// version is in docs/notification-centre.md §4. v1 did not mention offers.
+export const CONSENT_WORDING = 'product-news-v2';
 export const INVALID_UNSUBSCRIBE = 'This unsubscribe link is not valid. You can change email preferences in your Account settings.';
 
 const unsubscribeKey = (secret: string) => createHmac('sha256', secret).update('announcement-unsubscribe/v1').digest();
@@ -60,8 +61,8 @@ export async function suppress(
 
 /**
  * Notification centre Step 7: a Customer's consent to optional product news,
- * and the public unsubscribe link. Registration never grants consent; only the
- * Customer can (Account settings). Withdrawing (settings or link) is immediate;
+ * and the public unsubscribe link. Only the Customer grants it: the optional box
+ * at sign-up (UsersService.createUser) or Account settings. Withdrawing (settings or link) is immediate;
  * the link also suppresses the address it was sent to.
  */
 @Injectable()
@@ -83,9 +84,13 @@ export class CommunicationsService {
 
   async setProductNews(userId: string, productNews: boolean, actor: AuditActor) {
     await this.prisma.$transaction(async (tx) => {
-      const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { marketingConsentAt: true, email: true } });
-      if (!!user.marketingConsentAt === productNews) return; // no change, no audit row
-      await tx.user.update({ where: { id: userId }, data: { marketingConsentAt: productNews ? new Date() : null }, select: { id: true } });
+      // Conditional write, so simultaneous requests record one change, not two.
+      const [user] = await tx.user.updateManyAndReturn({
+        where: { id: userId, marketingConsentAt: productNews ? null : { not: null } },
+        data: { marketingConsentAt: productNews ? new Date() : null },
+        select: { email: true },
+      });
+      if (!user) return; // no change, no audit row
       // Opting in again lifts the Customer's own unsubscribe, never a bounce or complaint.
       if (productNews) await tx.emailSuppression.deleteMany({ where: { emailHash: emailHash(user.email), reason: 'UNSUBSCRIBED' } });
       await writeAuditLog(tx, {
