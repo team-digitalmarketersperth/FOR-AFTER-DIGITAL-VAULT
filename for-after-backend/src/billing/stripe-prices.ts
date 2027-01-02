@@ -12,10 +12,10 @@ export const TIER_PRICE_SETTINGS = {
   PREMIUM: { monthly: 'STRIPE_PRICE_PREMIUM_MONTHLY', annual: 'STRIPE_PRICE_PREMIUM_ANNUAL' },
   COMPLETE: { monthly: 'STRIPE_PRICE_COMPLETE_MONTHLY', annual: 'STRIPE_PRICE_COMPLETE_ANNUAL' },
 } as const satisfies Record<PaidTier, Record<BillingInterval, string>>;
-/** Task 28: owner-approved final AUD totals in cents, nothing added on top. Checkout refuses a configured price that differs (a gate, never a tier mapping). */
+/** Owner-approved (2027-01-02, original prices restored) final AUD totals in cents, nothing added on top. Checkout refuses a configured price that differs (a gate, never a tier mapping). */
 export const APPROVED_AMOUNT_CENTS = {
-  PREMIUM: { monthly: 659, annual: 6490 },
-  COMPLETE: { monthly: 2199, annual: 10890 },
+  PREMIUM: { monthly: 599, annual: 5900 },
+  COMPLETE: { monthly: 1999, annual: 9900 },
 } as const satisfies Record<PaidTier, Record<BillingInterval, number>>;
 export const LEGACY_PRICE_SETTINGS = { monthly: 'STRIPE_PRICE_MONTHLY', annual: 'STRIPE_PRICE_ANNUAL' } as const satisfies Record<BillingInterval, string>;
 
@@ -45,7 +45,7 @@ export class PriceCatalog {
       for (const interval of ['monthly', 'annual'] as const) {
         const setting = TIER_PRICE_SETTINGS[tier][interval];
         add(setting, tier, interval);
-        // Superseded prices (e.g. Premium A$5.99 → A$6.59): existing subscriptions keep their tier; never sold again.
+        // Superseded prices (e.g. Premium A$6.59 → A$5.99): existing subscriptions keep their tier; never sold again.
         get(`${setting}_PREVIOUS`)
           ?.split(',')
           .map((v) => v.trim())

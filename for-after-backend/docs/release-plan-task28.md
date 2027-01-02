@@ -1,5 +1,9 @@
 # Task 28: pricing cutover
 
+> **Superseded, 2027-01-02:** the owner restored the original totals, 5.99 / 59.00 / 19.99 / 99.00. The code approves those
+> amounts once this note is merged; production settings and website prices change in a separate, coordinated cutover. What
+> follows is the history of the 6.59 / 64.90 / 21.99 / 108.90 release. Do not repeat its release steps.
+
 **Status: pricing configuration and publication complete, 2026-12-27.** Billing and public registration are still off.
 No real payment or invoice has been verified: that is Task 22.
 

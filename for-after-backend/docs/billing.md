@@ -942,8 +942,8 @@ values).
 
 | Setting | Means | Sold by Checkout |
 |---|---|---|
-| `STRIPE_PRICE_PREMIUM_MONTHLY` / `_ANNUAL` | PREMIUM + that interval | yes, when set (AUD 6.59 / 64.90) |
-| `STRIPE_PRICE_COMPLETE_MONTHLY` / `_ANNUAL` | COMPLETE + that interval | yes, when set (AUD 21.99 / 108.90) |
+| `STRIPE_PRICE_PREMIUM_MONTHLY` / `_ANNUAL` | PREMIUM + that interval | yes, when set (AUD 5.99 / 59.00) |
+| `STRIPE_PRICE_COMPLETE_MONTHLY` / `_ANNUAL` | COMPLETE + that interval | yes, when set (AUD 19.99 / 99.00) |
 | any of these four + `_PREVIOUS` (comma-separated) | the same tier and interval, for replaced prices | no |
 | `STRIPE_PRICE_MONTHLY` / `STRIPE_PRICE_ANNUAL` (legacy) | an interval only, **no tier** (the existing unmapped behaviour) | no |
 
@@ -958,7 +958,7 @@ values).
 - The server picks the configured price. An unconfigured pair is 400.
 - Before creating a session, the price is read from Stripe and must be active, recurring, of that interval (count 1),
   licensed and in this mode, in AUD, not tax-exclusive, and exactly the approved amount for that tier and interval
-  (659 / 6490 / 2199 / 10890 cents; `wrong_amount` otherwise) (Task 28, 2026-12-27: approved prices are final ordinary
+  (599 / 5900 / 1999 / 9900 cents; `wrong_amount` otherwise) (original prices restored by the owner, 2027-01-02: approved prices are final ordinary
   totals; Checkout sends one line item, no automatic tax, no tax rates and no fees; create live prices with
   `tax_behavior=inclusive`). Otherwise the request gets 503 "This plan isn't available right now", and the log gets
   `billing_price_rejected` with the reason. This is the only Stripe call added; `GET /billing` reads configuration
