@@ -88,7 +88,7 @@ describe('Unpaid customers get no default access (e2e, PostgreSQL, Stripe faked)
     }),
     retrieveCheckout: vi.fn(async (id: string) => sessions.get(id)!),
     expireCheckout: vi.fn(async (id: string) => Object.assign(sessions.get(id)!, { status: 'expired' })),
-    retrievePrice: vi.fn(async (id: string) => ({ id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: 659, recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price),
+    retrievePrice: vi.fn(async (id: string) => ({ id, active: true, livemode: false, type: 'recurring', currency: 'aud', unit_amount: 599, recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } }) as Stripe.Price),
     retrieveSubscription: vi.fn(async () => subscription),
     listSubscriptions: vi.fn(async () => (subscription ? [subscription] : [])),
     createPortal: vi.fn(async (_customer: string, _returnUrl: string) => ({ url: PORTAL_URL }) as Stripe.BillingPortal.Session),

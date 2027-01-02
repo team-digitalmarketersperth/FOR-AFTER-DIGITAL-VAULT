@@ -1,6 +1,6 @@
 # Tasks 22 and 27: controlled live purchase
 
-**Status: prepared, not started.** Each numbered stage needs the owner's go-ahead. One Premium monthly purchase at AUD 6.59 by one
+**Status: prepared, not started.** Each numbered stage needs the owner's go-ahead. One Premium monthly purchase at AUD 5.99 by one
 QA account on `https://app.forafter.com.au`. Public registration stays closed. No second purchase, trial or plan change.
 
 ## What must be true first
@@ -9,7 +9,7 @@ QA account on `https://app.forafter.com.au`. Public registration stays closed. N
 |---|---|
 | The API release with `BILLING_SALES_ALLOWLIST` is live, billing still off | Owner approves, then CLI |
 | One existing, email-verified customer account chosen as the QA account: no subscription, not an admin, no open death report | Owner |
-| A card whose holder agrees to one real charge of AUD 6.59 | Owner |
+| A card whose holder agrees to one real charge of AUD 5.99 | Owner |
 | `BILLING_AFTER_DEATH_POLICY_APPROVED=true` for the length of the test. The API refuses live billing without it. It is one switch for the whole API, not for one account: see below. It is removed at the end | Owner |
 | Stripe, read only: webhook endpoint Active at `https://app.forafter.com.au/api/v1/webhooks/stripe`, sending `checkout.session.completed`, `checkout.session.expired`, `customer.subscription.created`, `.updated`, `.deleted`, `invoice.paid` and `invoice.payment_failed`; portal allows cancelling at period end; no subscription exists | Chrome |
 | [`live-test-evidence.sql`](live-test-evidence.sql) run once: right account, nobody else has a subscription or an open checkout | Chrome, in Railway's database view |
@@ -38,7 +38,7 @@ available. If the second account is offered a plan, go to "Close" at once.
 ## 2. Purchase (QA account, owner present)
 
 1. Settings → Plan → choose Premium monthly, tick the notice, continue to Stripe.
-2. **Before paying:** the page is Stripe's, the total is A$6.59 now and A$6.59 a month, with no tax, GST or fee line. Anything else: stop and close.
+2. **Before paying:** the page is Stripe's, the total is A$5.99 now and A$5.99 a month, with no tax, GST or fee line. Anything else: stop and close.
 3. Use Stripe's back link. Expect `/settings/plan?checkout=cancelled`, no subscription and no access.
 4. Choose Premium monthly again (the same session is reused). Pay **once**. Expect `/settings/plan?checkout=success`, then the active plan.
 5. If the page is slow, wait and refresh. **Never pay again.**
@@ -47,8 +47,8 @@ available. If the second account is offered a plan, go to "Close" at once.
 
 | Check | Expected |
 |---|---|
-| Stripe invoice | One, paid: subtotal 6.59, no tax or fee, total and amount paid AUD 6.59 |
-| Stripe subscription | One, active, one item at `price_1UrGVfEG3fkiBvWSyLG59rHn`, one month |
+| Stripe invoice | One, paid: subtotal 5.99, no tax or fee, total and amount paid AUD 5.99 |
+| Stripe subscription | One, active, one item at the id in `STRIPE_PRICE_PREMIUM_MONTHLY`, one month |
 | Webhook deliveries | Each event for this purchase answered 200 at the app domain |
 | Saved events (query part 5) | The same event ids as in Stripe, live |
 | Saved subscription (part 3) | Same customer, subscription, price and period end as Stripe; `PREMIUM`, `monthly`, `active`, price resolved, no other subscription |
@@ -58,7 +58,7 @@ available. If the second account is offered a plan, go to "Close" at once.
 
 ## 4. Portal, and stop the second renewal (same sitting)
 
-1. Settings → Plan → Manage billing. The portal opens, shows the 6.59 invoice and both policy links.
+1. Settings → Plan → Manage billing. The portal opens, shows the 5.99 invoice and both policy links.
 2. Cancel the plan there. Expect the end of the paid month, not an immediate end. Return to `/settings/plan`.
 3. Confirm in three places: the plan page shows the end date and no renewal; Stripe shows the subscription cancelling on that date with **no upcoming
    invoice**; the query shows `will end: true`, with the matching `customer.subscription.updated` event.

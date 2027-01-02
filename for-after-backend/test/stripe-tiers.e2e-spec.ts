@@ -90,7 +90,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
           livemode: false,
           type: 'recurring',
           currency: 'aud',
-          unit_amount: id.includes('premium') ? (id.endsWith('_year') ? 6490 : 659) : id.endsWith('_year') ? 10890 : 2199,
+          unit_amount: id.includes('premium') ? (id.endsWith('_year') ? 5900 : 599) : id.endsWith('_year') ? 9900 : 1999,
           recurring: { interval: id.endsWith('_year') ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' },
           ...priceOverrides.get(id),
         }) as Stripe.Price,
@@ -198,7 +198,7 @@ describe('Stripe tier mapping and Checkout (e2e, PostgreSQL, Stripe faked)', () 
     for (const body of [{ tier: 'COMPLETE', interval: 'monthly', price: PRICE.pm }, { tier: 'COMPLETE', interval: 'monthly', priceId: PRICE.cm }, { tier: 'complete', interval: 'monthly' }, { interval: 'annual' }, { tier: 'COMPLETE', interval: 'annual', metadata: { tier: 'COMPLETE' } }])
       await agents.cara.post(api('/billing/checkout')).send({ ...body, afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(400);
     // A configured price that Stripe says is unusable: 503, logged for operators, no Checkout session.
-    for (const bad of [{ active: false }, { recurring: { interval: 'month', interval_count: 1 } }, { livemode: true }, { type: 'one_time', recurring: null }, { unit_amount: 9900 }, { currency: 'usd' }, { tax_behavior: 'exclusive' }] as Partial<Stripe.Price>[]) {
+    for (const bad of [{ active: false }, { recurring: { interval: 'month', interval_count: 1 } }, { livemode: true }, { type: 'one_time', recurring: null }, { unit_amount: 10890 }, { currency: 'usd' }, { tax_behavior: 'exclusive' }] as Partial<Stripe.Price>[]) {
       priceOverrides.set(PRICE.ca, bad);
       await agents.cara.post(api('/billing/checkout')).send({ tier: 'COMPLETE', interval: 'annual', afterDeathPolicyVersion: AFTER_DEATH_POLICY_VERSION }).expect(503);
     }
